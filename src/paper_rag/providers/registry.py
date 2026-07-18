@@ -1,0 +1,260 @@
+"""One shared, provenance-aware call path for all provider transports."""
+
+from __future__ import annotations
+
+import logging
+import time
+from collections.abc import Iterable, Mapping
+
+from paper_rag.config import (
+    SAMPLING_PARAMETERS,
+    AppConfig,
+    idempotency_key,
+    stable_hash,
+)
+from paper_rag.db.repos import JobsRepo, ProviderCallsRepo
+from paper_rag.domain.errors import UnsupportedParameterError
+from paper_rag.errors import ConfigError, ProviderError
+from paper_rag.providers.models import GenerationRequest, GenerationResult, LLMProvider
+from paper_rag.providers.retry import RetryPolicy
+
+logger = logging.getLogger(__name__)
+
+
+def _estimated_cost(
+    config: AppConfig,
+    model_id: str,
+    input_tokens: int | None,
+    output_tokens: int | None,
+) -> float | None:
+    pricing = config.models[model_id].pricing
+    if pricing is None or input_tokens is None or output_tokens is None:
+        return None
+    return (
+        input_tokens * pricing.input_usd_per_mtok + output_tokens * pricing.output_usd_per_mtok
+    ) / 1_000_000
+
+
+class ProviderRegistry:
+    """Resolve a logical model, call its transport, and persist every attempt.
+
+    Clients remain transport-only. This class owns parameter validation, retries,
+    idempotent job identity, token/cost accounting, and redacted provenance records.
+    """
+
+    def __init__(
+        self,
+        config: AppConfig,
+        jobs: JobsRepo,
+        calls: ProviderCallsRepo,
+        clients: Mapping[str, LLMProvider],
+        *,
+        project_id: str,
+        retry: RetryPolicy | None = None,
+        prompt_version: str = "v1",
+        secret_values: Iterable[str] = (),
+    ):
+        self._config = config
+        self._jobs = jobs
+        self._calls = calls
+        self._clients = dict(clients)
+        self._project_id = project_id
+        self._retry = retry if retry is not None else RetryPolicy()
+        self._prompt_version = prompt_version
+        self._secret_values = tuple(value for value in secret_values if value)
+
+    def _redact(self, text: str) -> str:
+        redacted = text
+        for secret in self._secret_values:
+            redacted = redacted.replace(secret, "[REDACTED]")
+        return redacted
+
+    def generate(
+        self,
+        model_id: str,
+        request: GenerationRequest,
+        *,
+        fallback_used: bool = False,
+    ) -> GenerationResult:
+        if model_id not in self._config.models:
+            raise ProviderError(f"unknown model_id '{model_id}' (not in config.models)")
+        model = self._config.models[model_id]
+        provider_cfg = self._config.providers[model.provider]
+        client = self._clients.get(model.provider)
+        if client is None:
+            raise ProviderError(
+                f"no client registered for provider '{model.provider}' (model '{model_id}')"
+            )
+
+        params = {**model.params, **request.params}
+        unsupported = sorted(SAMPLING_PARAMETERS.intersection(params))
+        if unsupported and not model.sampling_parameters:
+            raise UnsupportedParameterError(
+                f"model '{model_id}' does not allow sampling parameters: {unsupported}"
+            )
+        if request.tools and not model.tool_calling:
+            raise UnsupportedParameterError(f"model '{model_id}' does not support tools")
+
+        resolved = request.model_copy(
+            update={
+                "params": params,
+                "max_tokens": request.max_tokens or model.max_tokens_default,
+            }
+        )
+        request_fingerprint = {
+            "task": request.task,
+            "system_hash": stable_hash(request.system),
+            "messages_hash": stable_hash([m.model_dump() for m in request.messages]),
+            "tools_hash": stable_hash(request.tools or []),
+            "metadata_hash": stable_hash(request.metadata),
+        }
+        input_hash = stable_hash(request_fingerprint)
+        job_key = idempotency_key(
+            task_name=request.task,
+            input_content_hash=input_hash,
+            prompt_version=self._prompt_version,
+            requested_model_id=model_id,
+            generation_parameters={
+                "max_tokens": resolved.max_tokens,
+                "params": resolved.params,
+                "timeout_s": resolved.timeout_s,
+            },
+            relevant_config_hash=self._config.config_hash,
+        )
+        job_id, _ = self._jobs.get_or_create(
+            project_id=self._project_id,
+            task_name=request.task,
+            idempotency_key=job_key,
+            requested_model_id=model_id,
+            prompt_version=self._prompt_version,
+            config_hash=self._config.config_hash,
+            input_content_hash=input_hash,
+            metadata={"request_fingerprint": request_fingerprint},
+        )
+
+        attempt_latency_ms = 0
+
+        def invoke() -> GenerationResult:
+            nonlocal attempt_latency_ms
+            started = time.perf_counter()
+            try:
+                return client.generate(model.model_name or model_id, resolved)
+            finally:
+                attempt_latency_ms = int((time.perf_counter() - started) * 1000)
+
+        def record_error(attempt: int, error: ProviderError, will_retry: bool) -> None:
+            safe_error = self._redact(str(error))
+            error.args = (safe_error,)
+            self._calls.insert(
+                job_id=job_id,
+                provider_name=model.provider,
+                protocol=provider_cfg.type,
+                requested_model_id=model_id,
+                effective_model_id=None,
+                status="error",
+                input_tokens=None,
+                output_tokens=None,
+                estimated_cost_usd=None,
+                pricing_snapshot=model.pricing.model_dump() if model.pricing else None,
+                latency_ms=attempt_latency_ms,
+                fallback_used=fallback_used,
+                error_type=type(error).__name__,
+                error_message=safe_error,
+                request_metadata={
+                    "attempt": attempt,
+                    "will_retry": will_retry,
+                    "input_hash": input_hash,
+                    "params_hash": stable_hash(resolved.params),
+                },
+            )
+
+        try:
+            raw = self._retry.call(invoke, on_error=record_error)
+        except ProviderError as exc:
+            self._jobs.finish(
+                job_id,
+                status="failed",
+                fallback_used=fallback_used,
+                error_code=type(exc).__name__,
+                error_message=str(exc),
+            )
+            raise
+
+        effective_model_id = (
+            model_id if raw.model_id == (model.model_name or model_id) else raw.model_id
+        )
+        cost = _estimated_cost(
+            self._config,
+            model_id,
+            raw.input_tokens,
+            raw.output_tokens,
+        )
+        response_metadata = {
+            **raw.raw_metadata,
+            "stop_reason": raw.stop_reason,
+        }
+        if cost is None:
+            response_metadata["cost_unknown_reason"] = (
+                "pricing snapshot or provider token usage unavailable"
+            )
+        record_id = self._calls.insert(
+            job_id=job_id,
+            provider_name=model.provider,
+            protocol=provider_cfg.type,
+            requested_model_id=model_id,
+            effective_model_id=effective_model_id,
+            provider_request_id=raw.provider_request_id,
+            status="ok",
+            input_tokens=raw.input_tokens,
+            output_tokens=raw.output_tokens,
+            estimated_cost_usd=cost,
+            pricing_snapshot=model.pricing.model_dump() if model.pricing else None,
+            latency_ms=raw.latency_ms,
+            fallback_used=fallback_used,
+            request_metadata={
+                "input_hash": input_hash,
+                "params_hash": stable_hash(resolved.params),
+            },
+            response_metadata=response_metadata,
+        )
+        self._jobs.finish(
+            job_id,
+            status="succeeded",
+            effective_model_id=effective_model_id,
+            fallback_used=fallback_used,
+        )
+        return raw.model_copy(
+            update={
+                "model_id": effective_model_id,
+                "requested_model_id": model_id,
+                "provider": model.provider,
+                "record_id": record_id,
+                "job_id": job_id,
+                "estimated_cost_usd": cost,
+            }
+        )
+
+
+def build_provider_clients(
+    config: AppConfig,
+    env: Mapping[str, str],
+) -> dict[str, LLMProvider]:
+    """Build exactly the two SDK transport families declared by the config."""
+    from paper_rag.providers.anthropic_client import AnthropicMessagesProvider
+    from paper_rag.providers.openai_compatible import OpenAICompatibleProvider
+
+    clients: dict[str, LLMProvider] = {}
+    for name, provider in config.providers.items():
+        env_name = config.api_key_env_for(name)
+        api_key = env.get(env_name, "").strip()
+        if provider.requires_api_key and not api_key:
+            raise ConfigError(f"provider '{name}' requires environment variable {env_name}")
+        if provider.type == "anthropic-messages":
+            clients[name] = AnthropicMessagesProvider.from_config(name, provider, api_key)
+        else:
+            clients[name] = OpenAICompatibleProvider.from_config(
+                name,
+                provider,
+                api_key or "not-required",
+            )
+    return clients
