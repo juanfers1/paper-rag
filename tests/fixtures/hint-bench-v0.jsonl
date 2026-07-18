@@ -1,0 +1,2 @@
+{"id":"hint-001","example_type":"hint_problem","payload":{"statement":"Show that the Yoneda correspondence is natural.","user_progress":"I identified the representable functor.","expected_technique":"universal_property","requested_level":1},"split":"dev","metadata":{}}
+{"id":"hint-002","example_type":"hint_problem","payload":{"statement":"Prove a compact metric space is sequentially compact.","user_progress":"","expected_technique":"diagonal_subsequence","requested_level":2},"split":"dev","metadata":{}}
