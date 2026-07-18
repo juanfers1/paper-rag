@@ -1,0 +1,205 @@
+"""Config schema (spec §7, ADR-004). Non-secret, fully validated at startup.
+
+Secrets never enter these models: they are read from the environment at the point of
+client construction only, so no repr/log/hash of the config can leak them.
+"""
+
+from collections.abc import Mapping
+from pathlib import Path
+from typing import Any, Literal
+
+import yaml
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+
+from paper_rag.config.hashing import stable_hash
+from paper_rag.errors import ConfigError
+
+RetentionClass = Literal["local-only", "zero-retention", "account-dependent", "required-30-days"]
+
+# Parameters that count as sampling parameters (spec §7.2: unsupported parameters are
+# rejected before any call; see providers/registry.py).
+SAMPLING_PARAMETERS = {"temperature", "top_p", "top_k"}
+
+
+class ProviderConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    type: Literal["anthropic-messages", "openai-compatible"]
+    base_url: str | None = None
+    # Env var holding this provider's API key; defaults to <PROVIDER>_API_KEY.
+    api_key_env: str | None = None
+    requires_api_key: bool = True  # local endpoints may not need one
+
+
+class PricingSnapshot(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    input_usd_per_mtok: float = Field(ge=0)
+    output_usd_per_mtok: float = Field(ge=0)
+
+
+class ModelConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid", protected_namespaces=())
+
+    provider: str
+    # Provider-side model name; defaults to the part after the first '/' of the id.
+    model_name: str | None = None
+    tool_calling: bool = False
+    tool_execution: bool = False
+    structured_output: bool = False
+    sampling_parameters: bool = True
+    retention_class: RetentionClass
+    supports_zdr: bool | Literal["account-dependent"] = False
+    context_window: int | None = Field(default=None, gt=0)
+    max_tokens_default: int = Field(default=1024, ge=1)
+    params: dict[str, Any] = Field(default_factory=dict)
+    # spec §8.4: never invent prices; None means "cost unknown" -> stored as null.
+    pricing: PricingSnapshot | None = None
+
+
+class TaskConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    models: list[str] = Field(default_factory=list)  # ordered chain; first is primary
+    fallback_disabled: bool = False
+    max_cost_per_request_usd: float | None = Field(default=None, gt=0)
+    max_cost_per_job_usd: float | None = Field(default=None, gt=0)
+    on_exhaustion: Literal["fail", "pause"] = "fail"
+    require_tool_calling: bool = False
+    require_structured_output: bool = False
+    require_tool_execution: bool = False
+
+
+class CollectionConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    visibility: Literal["private", "project", "public"] = "private"
+    # Explicit ids or fnmatch patterns like "local/*". None = no model restriction.
+    allowed_models: list[str] | None = None
+    allowed_retention_classes: list[RetentionClass] | None = None
+    require_zdr: bool = False
+
+
+class ChunkingConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    size: int = Field(default=1000, gt=0)
+    overlap: int = Field(default=200, ge=0)
+
+    @model_validator(mode="after")
+    def _overlap_smaller_than_size(self) -> "ChunkingConfig":
+        if self.overlap >= self.size:
+            raise ValueError(f"chunking.overlap ({self.overlap}) must be < size ({self.size})")
+        return self
+
+
+class RetrievalConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    top_k: int = Field(default=5, gt=0)
+    embedder: str = "bge-small-en-v1.5"
+
+
+class PathsConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    db: Path = Path("data/paper_rag.sqlite3")
+    chroma: Path = Path("data/chroma_db")
+    raw_pdfs: Path = Path("data/raw_pdfs")
+    golden: Path = Path("data/golden")
+    reports: Path = Path("reports")
+
+
+class AppConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    providers: dict[str, ProviderConfig]
+    models: dict[str, ModelConfig]
+    tasks: dict[str, TaskConfig]
+    collections: dict[str, CollectionConfig] = Field(default_factory=dict)
+    chunking: ChunkingConfig = ChunkingConfig()
+    retrieval: RetrievalConfig = RetrievalConfig()
+    paths: PathsConfig = PathsConfig()
+
+    @model_validator(mode="after")
+    def _cross_references(self) -> "AppConfig":
+        problems: list[str] = []
+        for model_id, m in self.models.items():
+            if m.provider not in self.providers:
+                problems.append(
+                    f"models.{model_id}.provider '{m.provider}' is not defined in providers "
+                    f"(known: {sorted(self.providers)})"
+                )
+            if m.model_name is None:
+                # "anthropic/claude-sonnet-5" -> provider-side name "claude-sonnet-5"
+                m.model_name = model_id.split("/", 1)[1] if "/" in model_id else model_id
+        for task_name, t in self.tasks.items():
+            for model_id in t.models:
+                if model_id not in self.models:
+                    problems.append(
+                        f"tasks.{task_name} references unknown model '{model_id}' "
+                        f"(known: {sorted(self.models)})"
+                    )
+            if not t.models and not t.fallback_disabled:
+                problems.append(
+                    f"tasks.{task_name} has no models; only settings-only tasks with "
+                    "fallback_disabled: true may omit them (spec §7.1 'evaluation')"
+                )
+            if (task_name == "evaluation" or task_name.startswith("eval")) and (
+                not t.fallback_disabled
+            ):
+                problems.append(
+                    f"tasks.{task_name}: evaluation tasks must set fallback_disabled: true "
+                    "(spec §4.2)"
+                )
+        for coll_name, c in self.collections.items():
+            for pattern in c.allowed_models or []:
+                if "*" not in pattern and "?" not in pattern and pattern not in self.models:
+                    problems.append(
+                        f"collections.{coll_name} allows unknown model '{pattern}' "
+                        f"(known: {sorted(self.models)})"
+                    )
+        if problems:
+            raise ValueError("; ".join(problems))
+        return self
+
+    @property
+    def config_hash(self) -> str:
+        """sha256 over the canonical JSON dump of the validated non-secret config."""
+        return stable_hash(self.model_dump(mode="json"))
+
+    def api_key_env_for(self, provider_name: str) -> str:
+        p = self.providers[provider_name]
+        if p.api_key_env:
+            return p.api_key_env
+        return provider_name.upper().replace("-", "_") + "_API_KEY"
+
+    @classmethod
+    def load(cls, path: Path, env: Mapping[str, str]) -> "AppConfig":
+        # ``env`` is deliberately accepted by the public interface but never merged
+        # into the non-secret model. Secrets are consumed only when clients are built.
+        del env
+        if not path.exists():
+            raise ConfigError(f"config file not found: {path}")
+        try:
+            raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+        except yaml.YAMLError as exc:
+            raise ConfigError(f"config file {path} is not valid YAML: {exc}") from exc
+        if not isinstance(raw, dict):
+            raise ConfigError(f"config file {path} must contain a YAML mapping at top level")
+        try:
+            return cls.model_validate(raw)
+        except ValidationError as exc:
+            raise ConfigError(f"invalid config {path}: {exc}") from exc
+
+
+def missing_provider_secrets(config: AppConfig, env: Mapping[str, str]) -> list[str]:
+    """Names of required api-key env vars that are unset/empty (spec §7.2)."""
+    missing: list[str] = []
+    for name, p in config.providers.items():
+        if not p.requires_api_key:
+            continue
+        var = config.api_key_env_for(name)
+        if not env.get(var, "").strip():
+            missing.append(var)
+    return missing

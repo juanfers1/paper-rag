@@ -1,0 +1,129 @@
+from pathlib import Path
+
+import pytest
+
+from paper_rag.config import AppConfig, missing_provider_secrets
+from paper_rag.errors import ConfigError
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+
+VALID = """
+providers:
+  anthropic: {type: anthropic-messages, base_url: https://api.anthropic.com}
+  local: {type: openai-compatible, base_url: http://localhost:8000/v1, requires_api_key: false}
+models:
+  anthropic/sonnet:
+    provider: anthropic
+    retention_class: account-dependent
+    tool_calling: true
+    sampling_parameters: false
+    pricing: {input_usd_per_mtok: 3.0, output_usd_per_mtok: 15.0}
+  local/llama:
+    provider: local
+    retention_class: local-only
+tasks:
+  ask: {models: [anthropic/sonnet, local/llama]}
+  evaluation: {fallback_disabled: true}
+collections:
+  confidential: {allowed_models: ["local/*"]}
+  open: {allowed_retention_classes: [local-only, account-dependent]}
+"""
+
+
+def write(tmp_path: Path, text: str) -> Path:
+    p = tmp_path / "config.yaml"
+    p.write_text(text)
+    return p
+
+
+def test_committed_default_config_is_valid() -> None:
+    cfg = AppConfig.load(REPO_ROOT / "config.yaml", env={})
+    assert "ask" in cfg.tasks
+    assert cfg.tasks["evaluation"].fallback_disabled
+
+
+def test_valid_config_loads_and_derives_model_names(tmp_path: Path) -> None:
+    cfg = AppConfig.load(write(tmp_path, VALID), env={})
+    assert cfg.models["anthropic/sonnet"].model_name == "sonnet"  # derived from id
+    assert len(cfg.config_hash) == 64
+
+
+def test_hash_stable_across_key_order(tmp_path: Path) -> None:
+    reordered = VALID.replace(
+        "anthropic: {type: anthropic-messages, base_url: https://api.anthropic.com}\n"
+        "  local: {type: openai-compatible, base_url: http://localhost:8000/v1, "
+        "requires_api_key: false}",
+        "local: {type: openai-compatible, base_url: http://localhost:8000/v1, "
+        "requires_api_key: false}\n"
+        "  anthropic: {type: anthropic-messages, base_url: https://api.anthropic.com}",
+    )
+    a = AppConfig.load(write(tmp_path, VALID), env={})
+    b = AppConfig.load(write(tmp_path, reordered), env={})
+    assert a.config_hash == b.config_hash
+
+
+def test_unknown_top_level_key_rejected(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError, match="surprise"):
+        AppConfig.load(write(tmp_path, VALID + "\nsurprise: 1\n"), env={})
+
+
+def test_unknown_provider_type_rejected(tmp_path: Path) -> None:
+    bad = VALID.replace("type: anthropic-messages", "type: grpc-magic")
+    with pytest.raises(ConfigError):
+        AppConfig.load(write(tmp_path, bad), env={})
+
+
+def test_model_referencing_missing_provider(tmp_path: Path) -> None:
+    bad = VALID.replace("provider: local\n", "provider: nowhere\n")
+    with pytest.raises(ConfigError, match="'nowhere' is not defined in providers"):
+        AppConfig.load(write(tmp_path, bad), env={})
+
+
+def test_task_referencing_missing_model(tmp_path: Path) -> None:
+    bad = VALID.replace(
+        "models: [anthropic/sonnet, local/llama]", "models: [anthropic/sonnet, ghost/model]"
+    )
+    with pytest.raises(ConfigError, match="unknown model 'ghost/model'"):
+        AppConfig.load(write(tmp_path, bad), env={})
+
+
+def test_standard_task_without_models_fails(tmp_path: Path) -> None:
+    bad = VALID.replace("ask: {models: [anthropic/sonnet, local/llama]}", "ask: {models: []}")
+    with pytest.raises(ConfigError, match="has no models"):
+        AppConfig.load(write(tmp_path, bad), env={})
+
+
+def test_evaluation_with_fallback_enabled_fails(tmp_path: Path) -> None:
+    bad = VALID.replace(
+        "evaluation: {fallback_disabled: true}",
+        "evaluation: {fallback_disabled: false, models: [local/llama]}",
+    )
+    with pytest.raises(ConfigError, match="fallback_disabled"):
+        AppConfig.load(write(tmp_path, bad), env={})
+
+
+def test_collection_with_unknown_explicit_model_fails(tmp_path: Path) -> None:
+    bad = VALID.replace('allowed_models: ["local/*"]', 'allowed_models: ["ghost/model"]')
+    with pytest.raises(ConfigError, match="unknown model 'ghost/model'"):
+        AppConfig.load(write(tmp_path, bad), env={})
+
+
+def test_invalid_retention_class_fails(tmp_path: Path) -> None:
+    bad = VALID.replace("retention_class: local-only", "retention_class: forever")
+    with pytest.raises(ConfigError):
+        AppConfig.load(write(tmp_path, bad), env={})
+
+
+def test_secrets_never_in_config_repr(tmp_path: Path) -> None:
+    secret = "sk-super-secret-value"
+    cfg = AppConfig.load(write(tmp_path, VALID), env={"ANTHROPIC_API_KEY": secret})
+    assert secret not in repr(cfg)
+    assert secret not in cfg.model_dump_json()
+    assert secret not in cfg.config_hash
+
+
+def test_missing_provider_secrets_respects_requires_api_key(tmp_path: Path) -> None:
+    cfg = AppConfig.load(write(tmp_path, VALID), env={})
+    # 'local' has requires_api_key: false -> only anthropic's var is reported.
+    assert missing_provider_secrets(cfg, {}) == ["ANTHROPIC_API_KEY"]
+    assert missing_provider_secrets(cfg, {"ANTHROPIC_API_KEY": "x"}) == []
