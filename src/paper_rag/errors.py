@@ -31,3 +31,7 @@ class IngestError(PaperRagError):
 
 class EvalError(PaperRagError):
     """Golden-set import or evaluation run failed."""
+
+
+class CardError(PaperRagError):
+    """Technique-card extraction or validation failed."""

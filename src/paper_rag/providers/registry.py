@@ -8,6 +8,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 
 from paper_rag.config import (
+    PARSER_VERSION,
     SAMPLING_PARAMETERS,
     AppConfig,
     ModelConfig,
@@ -142,7 +143,16 @@ class ProviderRegistry:
             "tools_hash": stable_hash(request.tools or []),
             "metadata_hash": stable_hash(request.metadata),
         }
-        input_hash = stable_hash(request_fingerprint)
+        default_input_hash = stable_hash(request_fingerprint)
+        declared_input_hash = request.metadata.get(
+            "input_content_hash",
+            request.metadata.get("content_hash", default_input_hash),
+        )
+        input_hash = (
+            declared_input_hash if isinstance(declared_input_hash, str) else default_input_hash
+        )
+        parser_version = request.metadata.get("parser_version", PARSER_VERSION)
+        taxonomy_version = request.metadata.get("taxonomy_version", "")
         job_key = idempotency_key(
             task_name=request.task,
             input_content_hash=input_hash,
@@ -153,6 +163,8 @@ class ProviderRegistry:
                 "params": resolved.params,
                 "timeout_s": resolved.timeout_s,
             },
+            parser_version=(parser_version if isinstance(parser_version, str) else PARSER_VERSION),
+            taxonomy_version=(taxonomy_version if isinstance(taxonomy_version, str) else ""),
             relevant_config_hash=self._config.config_hash,
         )
         return _PreparedCall(
