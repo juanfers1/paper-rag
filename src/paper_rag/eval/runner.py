@@ -10,13 +10,15 @@ from collections import defaultdict
 from pathlib import Path
 
 from paper_rag.config import AppConfig, stable_hash
-from paper_rag.core import VectorStore
-from paper_rag.db import EvaluationExamplesRepo, EvaluationRunsRepo
+from paper_rag.core import Hit, VectorStore
+from paper_rag.db import EvaluationExamplesRepo, EvaluationRunsRepo, ProofUnitsRepo
 from paper_rag.errors import EvalError, PaperRagError
 from paper_rag.eval.importer import dataset_parts
 from paper_rag.eval.metrics import compute_retrieval_metrics
 from paper_rag.eval.schemas import (
+    AnalogyEvaluation,
     AnalogyExample,
+    AnalogyExampleV1,
     EvaluationExample,
     parse_example,
 )
@@ -56,16 +58,36 @@ def _load_examples(
 
 
 def _query_text(example: EvaluationExample) -> str:
-    if isinstance(example, AnalogyExample):
+    if isinstance(example, (AnalogyExample, AnalogyExampleV1)):
         return example.target_statement
     return f"{example.payload.statement}\n{example.payload.user_progress}".strip()
 
 
-def _positive_match(example: AnalogyExample, paper_id: str, text: str) -> bool:
-    for source in example.relevant_sources:
-        if source.paper_id != paper_id:
+def _positive_match(
+    example: AnalogyEvaluation,
+    hit: Hit,
+    proof_units_repo: ProofUnitsRepo | None,
+) -> bool:
+    if isinstance(example, AnalogyExample):
+        for paper_source in example.relevant_sources:
+            if paper_source.paper_id != hit.paper_id:
+                continue
+            if (
+                paper_source.span_hint is None
+                or paper_source.span_hint.casefold() in hit.text.casefold()
+            ):
+                return True
+        return False
+    if proof_units_repo is None:
+        raise EvalError("analogies-v1 retrieval requires a ProofUnitsRepo")
+    hit_end = hit.start_index + len(hit.text)
+    for proof_source in example.relevant_sources:
+        unit = proof_units_repo.get(proof_source.proof_id)
+        if unit is None or unit["status"] != "validated":
             continue
-        if source.span_hint is None or source.span_hint.casefold() in text.casefold():
+        if unit["paper_id"] != hit.paper_id or unit["parser_version"] != hit.parser_version:
+            continue
+        if max(hit.start_index, int(unit["char_start"])) < min(hit_end, int(unit["char_end"])):
             return True
     return False
 
@@ -78,17 +100,27 @@ def run_retrieval_baseline(
     runs_repo: EvaluationRunsRepo,
     config: AppConfig,
     split: str = "dev",
-    signal: str = "baseline_v0",
+    signal: str | None = None,
     prompt_version: str = "retrieval-v0",
     repo_root: Path | None = None,
+    proof_units_repo: ProofUnitsRepo | None = None,
 ) -> int:
-    if signal != "baseline_v0":
-        raise EvalError(f"unsupported PR-0 retrieval signal: {signal}")
     dataset_name, dataset_version = dataset_parts(dataset_id)
+    expected_signal = "baseline_v1" if dataset_version == "v1" else "baseline_v0"
+    signal = signal or expected_signal
+    if signal != expected_signal:
+        raise EvalError(
+            f"dataset {dataset_id} requires retrieval signal {expected_signal}, got {signal}"
+        )
     examples = _load_examples(examples_repo, dataset_name, dataset_version, split)
-    if not all(isinstance(example, AnalogyExample) for example in examples):
+    if not all(isinstance(example, (AnalogyExample, AnalogyExampleV1)) for example in examples):
         raise EvalError("retrieval baseline requires analogy examples")
-    analogy_examples = [example for example in examples if isinstance(example, AnalogyExample)]
+    analogy_examples = [
+        example for example in examples if isinstance(example, (AnalogyExample, AnalogyExampleV1))
+    ]
+    if any(isinstance(example, AnalogyExampleV1) for example in analogy_examples):
+        if proof_units_repo is None:
+            raise EvalError("analogies-v1 retrieval requires a ProofUnitsRepo")
 
     resumable = runs_repo.find_resumable(
         dataset_name,
@@ -145,9 +177,11 @@ def run_retrieval_baseline(
                     score=hit.score,
                     signal=signal,
                     metadata={
-                        "positive_match": _positive_match(example, hit.paper_id, hit.text),
+                        "positive_match": _positive_match(example, hit, proof_units_repo),
                         "fallback_used": False,
                         "start_index": hit.start_index,
+                        "end_index": hit.start_index + len(hit.text),
+                        "parser_version": hit.parser_version,
                     },
                 )
         except Exception as exc:  # noqa: BLE001 - isolate one eval example

@@ -42,6 +42,38 @@ class AnalogyExample(BaseModel):
         return self
 
 
+class RelevantProofSource(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    proof_id: str = Field(min_length=1)
+    relevance: Relevance
+
+
+class AnalogyExampleV1(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    schema_version: Literal["v1"]
+    id: str = Field(min_length=1)
+    example_type: Literal["analogy"] = "analogy"
+    domain: str = Field(min_length=1)
+    target_statement: str = Field(min_length=1)
+    expected_techniques: list[str] = Field(min_length=1)
+    relevant_sources: list[RelevantProofSource] = Field(default_factory=list)
+    hard_negatives: list[str] = Field(default_factory=list)
+    no_match: bool = False
+    pedagogical_rationale: str = Field(min_length=1)
+    split: Split
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def _positive_consistency(self) -> AnalogyExampleV1:
+        if self.no_match and self.relevant_sources:
+            raise ValueError("no_match: true cannot include relevant_sources")
+        if not self.no_match and not self.relevant_sources:
+            raise ValueError("no_match: false requires at least one relevant source")
+        return self
+
+
 class HintProblemPayload(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -61,12 +93,15 @@ class HintProblemExample(BaseModel):
     metadata: dict[str, Any] = Field(default_factory=dict)
 
 
-EvaluationExample = AnalogyExample | HintProblemExample
+AnalogyEvaluation = AnalogyExample | AnalogyExampleV1
+EvaluationExample = AnalogyExample | AnalogyExampleV1 | HintProblemExample
 
 
 def parse_example(value: dict[str, Any]) -> EvaluationExample:
     if value.get("example_type") == "hint_problem":
         return HintProblemExample.model_validate(value)
+    if value.get("schema_version") == "v1":
+        return AnalogyExampleV1.model_validate(value)
     return AnalogyExample.model_validate(value)
 
 

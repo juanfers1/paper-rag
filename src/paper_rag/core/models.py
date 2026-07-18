@@ -4,6 +4,8 @@ from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from paper_rag.config import PARSER_VERSION
+
 
 class Paper(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -29,6 +31,7 @@ class Chunk(BaseModel):
     start_index: int = Field(ge=0)
     source_path: Path
     content_hash: str
+    parser_version: str = PARSER_VERSION
 
 
 class AddReport(BaseModel):
@@ -51,6 +54,7 @@ class Hit(BaseModel):
     score: float
     text: str
     start_index: int = 0
+    parser_version: str = PARSER_VERSION
 
 
 class PaperSummary(BaseModel):

@@ -9,9 +9,14 @@ from pathlib import Path
 from pydantic import BaseModel, ConfigDict, ValidationError
 
 from paper_rag.config import canonical_json, stable_hash
-from paper_rag.db import EvaluationExamplesRepo, SourceDocumentsRepo
+from paper_rag.db import EvaluationExamplesRepo, ProofUnitsRepo, SourceDocumentsRepo
 from paper_rag.errors import EvalError
-from paper_rag.eval.schemas import AnalogyExample, EvaluationExample, parse_example
+from paper_rag.eval.schemas import (
+    AnalogyExample,
+    AnalogyExampleV1,
+    EvaluationExample,
+    parse_example,
+)
 
 _DATASET_ID = re.compile(r"^(.+)-(v\d+)$")
 
@@ -33,7 +38,7 @@ def dataset_parts(dataset_id: str) -> tuple[str, str]:
     return match.group(1), match.group(2)
 
 
-def _read_examples(path: Path) -> list[EvaluationExample]:
+def read_examples(path: Path) -> list[EvaluationExample]:
     if not path.is_file():
         raise EvalError(f"dataset file not found: {path}")
     parsed: list[EvaluationExample] = []
@@ -66,9 +71,10 @@ def import_dataset(
     *,
     examples_repo: EvaluationExamplesRepo,
     documents_repo: SourceDocumentsRepo | None = None,
+    proof_units_repo: ProofUnitsRepo | None = None,
 ) -> ImportReport:
     dataset_name, dataset_version = dataset_parts(dataset_id)
-    examples = _read_examples(path)
+    examples = read_examples(path)
 
     known_papers = documents_repo.known_external_ids() if documents_repo else set()
     if known_papers:
@@ -83,6 +89,21 @@ def import_dataset(
             if missing:
                 raise EvalError(
                     f"example '{example.id}' references unknown positive papers: {missing}"
+                )
+
+    if proof_units_repo is not None:
+        for example in examples:
+            if not isinstance(example, AnalogyExampleV1):
+                continue
+            invalid: list[str] = []
+            for source in example.relevant_sources:
+                unit = proof_units_repo.get(source.proof_id)
+                if unit is None or unit["status"] != "validated":
+                    invalid.append(source.proof_id)
+            if invalid:
+                raise EvalError(
+                    f"example '{example.id}' references missing or unvalidated ProofUnits: "
+                    f"{sorted(invalid)}"
                 )
 
     serialized: list[tuple[EvaluationExample, str, str]] = []

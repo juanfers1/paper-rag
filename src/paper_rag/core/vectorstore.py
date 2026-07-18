@@ -79,6 +79,7 @@ class VectorStore:
                         "start_index": chunk.start_index,
                         "source_path": str(chunk.source_path),
                         "content_hash": chunk.content_hash,
+                        "parser_version": chunk.parser_version,
                     }
                     for chunk in new_chunks
                 ],
@@ -124,6 +125,7 @@ class VectorStore:
                     start_index=_as_int(meta.get("start_index")),
                     score=1.0 - _as_float(distance),
                     text=document or "",
+                    parser_version=str(meta.get("parser_version", "v0")),
                 )
             )
         return hits

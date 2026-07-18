@@ -7,7 +7,7 @@ import sqlite3
 
 from pydantic import BaseModel, ConfigDict
 
-from paper_rag.eval.schemas import AnalogyExample
+from paper_rag.eval.schemas import AnalogyEvaluation
 
 
 class RetrievalMetrics(BaseModel):
@@ -25,7 +25,7 @@ class RetrievalMetrics(BaseModel):
 
 
 def compute_retrieval_metrics(
-    examples: list[AnalogyExample],
+    examples: list[AnalogyEvaluation],
     result_rows: list[sqlite3.Row],
 ) -> RetrievalMetrics:
     grouped: dict[str, list[sqlite3.Row]] = {}
