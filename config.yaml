@@ -1,0 +1,127 @@
+# paper-rag non-secret configuration (spec §7). Secrets live only in .env / env vars.
+# Retention values are DECLARATIVE config, never inferred from provider names.
+# Pricing snapshots (USD per million tokens) come from config; unknown -> omit and
+# costs are recorded as null with a reason (spec §8.4).
+
+providers:
+  anthropic:
+    type: anthropic-messages
+    base_url: https://api.anthropic.com
+
+  opencode-go-openai:
+    type: openai-compatible
+    base_url: https://opencode.ai/zen/go/v1
+  # NOTA: no declarar un provider tipo anthropic-messages para OpenCode Go.
+  # Su documentación solo especifica un endpoint OpenAI-compatible.
+
+  openai:
+    type: openai-compatible
+    base_url: https://api.openai.com/v1
+
+  local:
+    type: openai-compatible
+    base_url: http://localhost:8000/v1
+    requires_api_key: false
+
+models:
+  anthropic/claude-fable-5:
+    provider: anthropic
+    tool_calling: true
+    structured_output: true
+    sampling_parameters: false
+    retention_class: required-30-days
+    supports_zdr: false
+
+  anthropic/claude-sonnet-5:
+    provider: anthropic
+    tool_calling: true
+    structured_output: true
+    sampling_parameters: false
+    retention_class: account-dependent
+    supports_zdr: account-dependent
+
+  opencode-go/deepseek-v4-flash:
+    provider: opencode-go-openai
+    tool_calling: true
+    structured_output: false
+    sampling_parameters: true
+    retention_class: zero-retention
+    supports_zdr: true
+
+  opencode-go/glm-5.2:
+    provider: opencode-go-openai
+    tool_calling: true
+    structured_output: false
+    sampling_parameters: true
+    retention_class: zero-retention
+    supports_zdr: true
+
+  openai/gpt-5.6:
+    provider: openai
+    tool_calling: true
+    structured_output: true
+    sampling_parameters: true
+    retention_class: account-dependent
+    supports_zdr: account-dependent
+
+tasks:
+  ask:
+    models:
+      - anthropic/claude-sonnet-5
+      - opencode-go/glm-5.2
+    max_cost_per_request_usd: 0.30
+
+  proof_guidance:
+    models:
+      - anthropic/claude-fable-5
+      - anthropic/claude-sonnet-5
+    max_cost_per_request_usd: 0.30
+
+  technique_cards:
+    models:
+      - opencode-go/deepseek-v4-flash
+      - opencode-go/glm-5.2
+    max_cost_per_job_usd: 3.00
+    on_exhaustion: pause
+
+  formalization:
+    models:
+      - anthropic/claude-fable-5
+      - openai/gpt-5.6
+    require_tool_execution: true
+
+  evaluation:
+    fallback_disabled: true
+
+collections:
+  public-papers:
+    visibility: public
+    allowed_retention_classes:
+      - local-only
+      - zero-retention
+      - account-dependent
+      - required-30-days
+
+  private-notes:
+    allowed_retention_classes:
+      - local-only
+      - zero-retention
+
+  confidential-drafts:
+    allowed_models:
+      - local/*
+
+chunking:
+  size: 1000
+  overlap: 200
+
+retrieval:
+  top_k: 5
+  embedder: bge-small-en-v1.5
+
+paths:
+  db: data/paper_rag.sqlite3
+  chroma: data/chroma_db
+  raw_pdfs: data/raw_pdfs
+  golden: data/golden
+  reports: reports
