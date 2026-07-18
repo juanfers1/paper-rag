@@ -85,7 +85,15 @@ def test_cli_core_and_foundation_commands(cli_env) -> None:  # type: ignore[no-u
     assert added.exit_code == 0 and "added_chunks=" in added.output
     listing = invoke(config, "list-papers")
     assert listing.exit_code == 0 and "Universal Properties" in listing.output
-    answer = invoke(config, "ask", "What does Yoneda say?")
+    answer = invoke(
+        config,
+        "ask",
+        "What does Yoneda say?",
+        "--top-k",
+        "1",
+        "--prompt-version",
+        "ask-test-v2",
+    )
     assert answer.exit_code == 0 and "universal property" in answer.output
     assert "record_id=99" in answer.output
 

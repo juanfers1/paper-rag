@@ -133,10 +133,10 @@ class Runtime:
             clients,
             project_id=self.ids["project_id"],
             prompt_version=prompt_version,
-            secret_values=(
+            secret_values=[
                 self.env.get(self.config.api_key_env_for(name), "")
                 for name in self.config.providers
-            ),
+            ],
         )
 
 
@@ -293,6 +293,8 @@ def ask_command(
     ctx: typer.Context,
     question: Annotated[str, typer.Argument()],
     collection: Annotated[str | None, typer.Option("--collection")] = None,
+    top_k: Annotated[int | None, typer.Option("--top-k", min=1)] = None,
+    prompt_version: Annotated[str, typer.Option("--prompt-version")] = "ask-v1",
 ) -> None:
     runtime = _runtime(ctx)
     result = ask(
@@ -300,8 +302,8 @@ def ask_command(
         deps=AskDeps(
             store=runtime.store,
             engine=PolicyEngine(runtime.config),
-            providers=runtime.registry(prompt_version="ask-v1"),
-            top_k=runtime.config.retrieval.top_k,
+            providers=runtime.registry(prompt_version=prompt_version),
+            top_k=top_k or runtime.config.retrieval.top_k,
             collection=collection,
         ),
     )

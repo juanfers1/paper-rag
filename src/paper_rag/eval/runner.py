@@ -95,6 +95,7 @@ def run_retrieval_baseline(
         dataset_version,
         "retrieval-baseline",
         config.config_hash,
+        prompt_version,
         split,
     )
     run_id = (
@@ -210,6 +211,7 @@ def run_model_output(
         dataset_version,
         "model-output",
         config.config_hash,
+        prompt_version,
         split,
     )
     if resumable is not None and json.loads(resumable["requested_models_json"]) != model_ids:
@@ -273,7 +275,12 @@ def run_model_output(
         for model_id in model_ids:
             if (example.id, model_id) in completed:
                 continue
-            candidate_id = "candidate-" + stable_hash({"run_id": run_id, "model_id": model_id})[:12]
+            candidate_id = (
+                "candidate-"
+                + stable_hash({"run_id": run_id, "example_id": example.id, "model_id": model_id})[
+                    :12
+                ]
+            )
             try:
                 result = generate_with_policy(
                     engine,

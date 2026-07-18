@@ -69,6 +69,27 @@ class ProviderRegistry:
             redacted = redacted.replace(secret, "[REDACTED]")
         return redacted
 
+    def _sanitized_error(self, error: ProviderError) -> ProviderError:
+        """Return a redacted error without mutating the transport exception.
+
+        Known provider error subclasses accept a message as their first argument. If a
+        third-party subclass has a different constructor, fall back to ProviderError while
+        preserving retry and status semantics. The original exception is deliberately not
+        chained because its representation may contain a credential.
+        """
+        message = self._redact(str(error))
+        try:
+            sanitized = type(error)(message)
+        except (TypeError, ValueError):
+            sanitized = ProviderError(
+                message,
+                retryable=error.retryable,
+                status_code=error.status_code,
+            )
+        sanitized.retryable = error.retryable
+        sanitized.status_code = error.status_code
+        return sanitized
+
     def generate(
         self,
         model_id: str,
@@ -138,13 +159,15 @@ class ProviderRegistry:
             nonlocal attempt_latency_ms
             started = time.perf_counter()
             try:
-                return client.generate(model.model_name or model_id, resolved)
+                try:
+                    return client.generate(model.model_name or model_id, resolved)
+                except ProviderError as exc:
+                    raise self._sanitized_error(exc) from None
             finally:
                 attempt_latency_ms = int((time.perf_counter() - started) * 1000)
 
         def record_error(attempt: int, error: ProviderError, will_retry: bool) -> None:
             safe_error = self._redact(str(error))
-            error.args = (safe_error,)
             self._calls.insert(
                 job_id=job_id,
                 provider_name=model.provider,

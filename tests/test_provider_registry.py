@@ -145,3 +145,28 @@ def test_secret_is_redacted_from_error_and_persistence(registry_parts) -> None: 
     )
     assert secret not in persisted["error_message"]
     assert secret not in persisted["request_metadata_json"]
+
+
+def test_secret_redaction_does_not_mutate_transport_exception(registry_parts) -> None:  # type: ignore[no-untyped-def]
+    config, database, ids = registry_parts
+    secret = "sk-immutable-source"
+    original = RateLimitError(f"credential={secret}")
+
+    class SameErrorProvider(FakeProvider):
+        def generate(self, model_id: str, request: GenerationRequest) -> GenerationResult:
+            raise original
+
+    registry = ProviderRegistry(
+        config,
+        JobsRepo(database.connect()),
+        ProviderCallsRepo(database.connect()),
+        {"fake": SameErrorProvider()},
+        project_id=ids["project_id"],
+        retry=RetryPolicy(max_attempts=1),
+        secret_values=[secret],
+    )
+    with pytest.raises(RateLimitError) as caught:
+        registry.generate("fake/model", _request())
+    assert caught.value is not original
+    assert secret not in str(caught.value)
+    assert secret in str(original)

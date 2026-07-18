@@ -314,13 +314,20 @@ class EvaluationRunsRepo:
         dataset_version: str,
         task_name: str,
         config_hash: str,
+        prompt_version: str,
         split: str | None = None,
     ) -> sqlite3.Row | None:
         sql = (
             "SELECT * FROM evaluation_runs WHERE dataset_name=? AND dataset_version=? "
-            "AND task_name=? AND config_hash=? AND status='running'"
+            "AND task_name=? AND config_hash=? AND prompt_version=? AND status='running'"
         )
-        params: list[object] = [dataset_name, dataset_version, task_name, config_hash]
+        params: list[object] = [
+            dataset_name,
+            dataset_version,
+            task_name,
+            config_hash,
+            prompt_version,
+        ]
         if split is not None:
             sql += " AND split=?"
             params.append(split)

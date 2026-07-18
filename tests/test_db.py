@@ -177,7 +177,7 @@ def test_evaluation_runs_roundtrip_and_resume(db: Database) -> None:
         prompt_version="v1",
         requested_models=[],
     )
-    resumable = runs.find_resumable("analogies", "v0", "retrieval-baseline", "h" * 64)
+    resumable = runs.find_resumable("analogies", "v0", "retrieval-baseline", "h" * 64, "v1")
     assert resumable is not None and resumable["id"] == run_id
     runs.add_result(
         run_id=run_id,
@@ -192,4 +192,23 @@ def test_evaluation_runs_roundtrip_and_resume(db: Database) -> None:
     runs.finish(run_id, status="ok", summary_metrics_json='{"hit_at_5": 1.0}')
     row = runs.get(run_id)
     assert row["status"] == "ok" and row["fallback_disabled"] == 1
-    assert runs.find_resumable("analogies", "v0", "retrieval-baseline", "h" * 64) is None
+    assert runs.find_resumable("analogies", "v0", "retrieval-baseline", "h" * 64, "v1") is None
+
+
+def test_evaluation_resume_requires_same_prompt_version(db: Database) -> None:
+    runs = EvaluationRunsRepo(db.connect())
+    run_id = runs.create(
+        dataset_name="analogies",
+        dataset_version="v0",
+        task_name="retrieval-baseline",
+        config_hash="h" * 64,
+        prompt_version="prompt-v1",
+        requested_models=[],
+    )
+    assert (
+        runs.find_resumable("analogies", "v0", "retrieval-baseline", "h" * 64, "prompt-v1")["id"]
+        == run_id
+    )
+    assert (
+        runs.find_resumable("analogies", "v0", "retrieval-baseline", "h" * 64, "prompt-v2") is None
+    )
