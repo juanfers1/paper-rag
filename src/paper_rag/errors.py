@@ -1,0 +1,33 @@
+"""Exception hierarchy (ADR-010). Library code raises; only the CLI catches-and-renders."""
+
+
+class PaperRagError(Exception):
+    """Base class for all paper-rag errors."""
+
+
+class ConfigError(PaperRagError):
+    """Invalid or unloadable configuration."""
+
+
+class ProviderError(PaperRagError):
+    """A provider call failed at the transport level.
+
+    ``retryable`` signals whether a RetryPolicy may retry the call.
+    """
+
+    def __init__(self, message: str, *, retryable: bool = False, status_code: int | None = None):
+        super().__init__(message)
+        self.retryable = retryable
+        self.status_code = status_code
+
+
+class PolicyError(PaperRagError):
+    """The policy engine could not produce or complete a routing decision."""
+
+
+class IngestError(PaperRagError):
+    """A PDF could not be ingested."""
+
+
+class EvalError(PaperRagError):
+    """Golden-set import or evaluation run failed."""

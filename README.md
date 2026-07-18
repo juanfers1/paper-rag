@@ -1,0 +1,114 @@
+# paper-rag
+
+RAG local y trazable para artículos: PDF → chunks → embeddings locales → Chroma →
+retrieval → respuesta con fuentes. PR-0 añade configuración validada, SQLite canónico,
+dos protocolos de modelos, políticas por colección y un harness de evaluación reproducible.
+
+## Requisitos e instalación
+
+- Python 3.12 o posterior.
+- Acceso a internet durante la instalación y la primera descarga del modelo de embeddings.
+- Claves de API solo si se usarán proveedores remotos.
+
+```bash
+python3.12 -m venv .venv
+source .venv/bin/activate
+pip install -e ".[dev]"
+pytest
+ruff check .
+ruff format --check .
+```
+
+Copie `.env.example` a `.env` y complete únicamente las claves necesarias. Nunca ponga
+secretos en `config.yaml`.
+
+## Inicio rápido
+
+```bash
+paper-rag db migrate
+paper-rag config validate
+paper-rag providers validate
+
+paper-rag add-pdf ruta/al/articulo.pdf
+paper-rag add-pdfs-dir data/raw_pdfs
+paper-rag list-papers
+paper-rag ask "¿Qué papel cumple la propiedad universal?"
+```
+
+Los embeddings se calculan localmente con `BAAI/bge-small-en-v1.5` por defecto. La
+primera indexación descarga el modelo; después no consume una API de embeddings.
+
+## Evaluación
+
+Importe y ejecute el golden set de analogías:
+
+```bash
+paper-rag eval import data/golden/analogies-v0.jsonl
+paper-rag eval run analogies-v0 --task retrieval-baseline
+paper-rag eval report 1 --output reports/run-1.md
+```
+
+Para el hint bench, cree un archivo de routing explícito:
+
+```yaml
+# routing.yaml
+models:
+  - opencode-go/deepseek-v4-flash
+  - opencode-go/glm-5.2
+collection: public-papers
+```
+
+```bash
+paper-rag eval import data/golden/hint-bench-v0.jsonl
+paper-rag eval run hint-bench-v0 --task model-output --models-config routing.yaml
+paper-rag eval export-blind 2 --output review.jsonl
+paper-rag eval import-scores 2 scores.jsonl
+```
+
+Todas las evaluaciones desactivan fallback. Si el modelo efectivo difiere del solicitado,
+la corrida queda `invalid`. PR-0 tampoco hace fallback automático en producción: la spec
+lo reserva para T1b.
+
+## Configurar providers y modelos
+
+`config.yaml` contiene solo datos no secretos:
+
+```yaml
+providers:
+  local:
+    type: openai-compatible
+    base_url: http://localhost:8000/v1
+    requires_api_key: false
+
+models:
+  local/my-model:
+    provider: local
+    model_name: upstream-model-name
+    retention_class: local-only
+
+tasks:
+  ask:
+    models: [local/my-model]
+```
+
+Los únicos tipos de transporte son `anthropic-messages` y `openai-compatible`. Para un
+provider remoto, use `api_key_env` o la convención `<PROVIDER>_API_KEY`. Añada precios
+solo desde un snapshot verificado, en USD por millón de tokens; si faltan, el costo se
+guarda como `null` con su razón.
+
+Las colecciones pueden restringir modelos mediante IDs/patrones, clases de retención y
+ZDR. La política filtra esas restricciones y las capacidades antes de elegir un modelo.
+
+## Estado, privacidad y alcance
+
+- SQLite: `data/paper_rag.sqlite3`.
+- Chroma: `data/chroma_db/`.
+- PDFs de entrada sugeridos: `data/raw_pdfs/`.
+- Los prompts completos no se guardan en `provider_calls`; se guardan hashes y metadata.
+- Las salidas de evaluación sí se persisten para revisión humana explícita.
+- Un `STATEMENT_ELABORATED` nunca equivale a `PROOF_VERIFIED`; la guardia de dominio
+  exige compilación, cero goals, auditoría de axiomas y hashes iguales.
+
+Fuera de PR-0: GUI, OCR, conceptos/discovery, arXiv/Semantic Scholar, RRF, ProofUnits,
+fichas de técnica, Lean completo, MCP y despliegue remoto. Consulte
+[`docs/operating-guide.md`](docs/operating-guide.md) para operar y auditar evaluaciones.
