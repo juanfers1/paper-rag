@@ -90,3 +90,10 @@ paper-rag --help
 
 Las pruebas por defecto no usan red ni descargan modelos reales. Las rutas reales se
 reservan para tests marcados `external`.
+
+## 7. Operación PR-1
+
+La segmentación, revisión humana, extracción de fichas y migración del golden set se documentan
+paso a paso en [`runbooks/pr1-segmentation-x50.md`](runbooks/pr1-segmentation-x50.md). El flujo es
+reanudable por artículo/unidad y conserva los PDFs originales porque los offsets de ProofUnit se
+interpretan contra el texto de la versión de parser registrada.

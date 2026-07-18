@@ -3,6 +3,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
 from paper_rag.config import AppConfig
 from paper_rag.core import ingest_pdf
 from paper_rag.db import (
@@ -13,6 +15,7 @@ from paper_rag.db import (
     SourceDocumentsRepo,
     ensure_bootstrap,
 )
+from paper_rag.errors import EvalError
 from paper_rag.eval import render_report
 from paper_rag.segmentation import (
     ReviewDeps,
@@ -155,3 +158,31 @@ def test_invalid_review_rejects_unit_and_fails_precision_threshold(tmp_path: Pat
     assert report.rejected == 1 and report.precision == 0.0
     assert units.get(unit_ids[0])["status"] == "rejected"
     assert runs.get(report.evaluation_run_id)["status"] == "invalid"
+
+
+def test_invalid_correction_does_not_partially_apply_prior_decisions(tmp_path: Path) -> None:
+    _, unit_ids, units, _, deps = review_env(tmp_path)
+    decisions = tmp_path / "invalid-correction.jsonl"
+    decisions.write_text(
+        json.dumps(
+            {
+                "review_id": unit_ids[0],
+                "verdict": "valid",
+                "reviewer": "owner",
+            }
+        )
+        + "\n"
+        + json.dumps(
+            {
+                "review_id": unit_ids[1],
+                "verdict": "fix",
+                "reviewer": "owner",
+                "corrected_statement_span": [50, 60],
+                "corrected_proof_span": [59, 80],
+            }
+        )
+        + "\n"
+    )
+    with pytest.raises(EvalError, match="corrected spans are invalid"):
+        import_review(decisions, deps=deps)
+    assert units.get(unit_ids[0])["status"] == "proposed"

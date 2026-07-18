@@ -168,6 +168,8 @@ def _validated_correction(
 
 
 def import_review(path: Path, *, deps: ReviewDeps) -> ReviewReport:
+    if not 0 <= deps.precision_threshold <= 1:
+        raise EvalError("segmentation precision threshold must be between 0 and 1")
     reviews = _read_reviews(path)
     rows: dict[str, sqlite3.Row] = {}
     for review in reviews:
@@ -182,13 +184,33 @@ def import_review(path: Path, *, deps: ReviewDeps) -> ReviewReport:
             )
         rows[review.review_id] = row
 
+    # Validate every correction before changing any unit status. A malformed later line
+    # therefore cannot leave the earlier decisions partially applied.
+    corrections: dict[
+        str,
+        tuple[str, str, str, int, int, int, int, int, int],
+    ] = {}
+    for review in reviews:
+        if review.verdict != "fix":
+            continue
+        correction = _validated_correction(
+            review,
+            str(rows[review.review_id]["paper_id"]),
+            deps,
+        )
+        existing = deps.proof_units.get(correction[0])
+        if existing is not None and correction[0] != review.review_id:
+            raise EvalError(
+                f"review {review.review_id}: corrected boundaries collide with {correction[0]}"
+            )
+        corrections[review.review_id] = correction
+
     reviewed_at = datetime.now(UTC).isoformat()
     validated = 0
     rejected = 0
     fixed = 0
     results: list[tuple[SegmentationReview, str]] = []
     for review in reviews:
-        row = rows[review.review_id]
         metadata: dict[str, object] = {
             "reviewer": review.reviewer,
             "reviewed_at": reviewed_at,
@@ -210,7 +232,7 @@ def import_review(path: Path, *, deps: ReviewDeps) -> ReviewReport:
             )
             rejected += 1
         else:
-            correction = _validated_correction(review, str(row["paper_id"]), deps)
+            correction = corrections[review.review_id]
             final_id = deps.proof_units.correct_and_validate(
                 review.review_id,
                 new_unit_id=correction[0],
