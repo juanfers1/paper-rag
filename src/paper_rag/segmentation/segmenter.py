@@ -33,6 +33,7 @@ class SegmentDeps:
     collection: str | None = None
     parser_version: str = PARSER_VERSION
     prompt_version: str = SEGMENT_PROMPT_VERSION
+    resume: bool = True
 
 
 def proof_unit_id(paper_id: str, char_start: int, char_end: int, parser_version: str) -> str:
@@ -178,17 +179,23 @@ def segment_paper(paper_id: str, *, deps: SegmentDeps) -> SegmentReport:
         job = deps.jobs.get(job_id)
         metadata = json.loads(job["metadata_json"] or "{}") if job is not None else {}
         if (
-            job is not None
+            deps.resume
+            and job is not None
             and job["status"] == "succeeded"
             and metadata.get("segmentation_persisted")
         ):
-            rows = deps.proof_units.list_for_job(job_id)
+            stored_ids = metadata.get("proof_unit_ids")
+            unit_ids = (
+                [str(unit_id) for unit_id in stored_ids]
+                if isinstance(stored_ids, list)
+                else [str(row["id"]) for row in deps.proof_units.list_for_job(job_id)]
+            )
             return SegmentReport(
                 paper_id=paper_id,
                 status="skipped",
                 job_id=job_id,
-                proposed=len(rows),
-                proof_unit_ids=[str(row["id"]) for row in rows],
+                proposed=len(unit_ids),
+                proof_unit_ids=unit_ids,
             )
 
         result = generate_with_policy(
@@ -214,7 +221,11 @@ def segment_paper(paper_id: str, *, deps: SegmentDeps) -> SegmentReport:
         )
         deps.jobs.merge_metadata(
             job_id,
-            {"segmentation_persisted": True, "proof_unit_count": len(units)},
+            {
+                "segmentation_persisted": True,
+                "proof_unit_count": len(units),
+                "proof_unit_ids": [unit.id for unit in units],
+            },
         )
         return SegmentReport(
             paper_id=paper_id,

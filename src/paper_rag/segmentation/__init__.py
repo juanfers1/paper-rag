@@ -1,3 +1,4 @@
+from paper_rag.segmentation.batch import run_segmentation
 from paper_rag.segmentation.models import (
     BatchReport,
     ProofUnit,
@@ -19,5 +20,6 @@ __all__ = [
     "SegmentReport",
     "SegmentationProposal",
     "proof_unit_id",
+    "run_segmentation",
     "segment_paper",
 ]
