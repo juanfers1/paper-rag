@@ -117,6 +117,32 @@ class JobsRepo:
             )
         return job_id, True
 
+    def find(self, task_name: str, idempotency_key: str) -> sqlite3.Row | None:
+        return self._conn.execute(
+            "SELECT * FROM jobs WHERE task_name=? AND idempotency_key=?",
+            (task_name, idempotency_key),
+        ).fetchone()
+
+    def restart(self, job_id: str) -> None:
+        with self._conn:
+            self._conn.execute(
+                "UPDATE jobs SET status='running', effective_model_id=NULL, "
+                "finished_at=NULL, error_code=NULL, error_message=NULL WHERE id=?",
+                (job_id,),
+            )
+
+    def merge_metadata(self, job_id: str, values: dict[str, object]) -> None:
+        row = self.get(job_id)
+        if row is None:
+            raise KeyError(f"job not found: {job_id}")
+        metadata = json.loads(row["metadata_json"] or "{}")
+        metadata.update(values)
+        with self._conn:
+            self._conn.execute(
+                "UPDATE jobs SET metadata_json=? WHERE id=?",
+                (json.dumps(metadata, sort_keys=True), job_id),
+            )
+
     def finish(
         self,
         job_id: str,
@@ -143,6 +169,228 @@ class JobsRepo:
 
     def get(self, job_id: str) -> sqlite3.Row | None:
         return self._conn.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
+
+    def list_for_task(self, task_name: str) -> list[sqlite3.Row]:
+        return list(
+            self._conn.execute(
+                "SELECT * FROM jobs WHERE task_name=? ORDER BY started_at, id",
+                (task_name,),
+            )
+        )
+
+
+class ProofUnitsRepo:
+    def __init__(self, conn: sqlite3.Connection):
+        self._conn = conn
+
+    def add_proposed(
+        self,
+        *,
+        unit_id: str,
+        source_document_id: str,
+        paper_id: str,
+        statement_text: str,
+        proof_text: str,
+        char_start: int,
+        char_end: int,
+        statement_char_start: int,
+        statement_char_end: int,
+        proof_char_start: int,
+        proof_char_end: int,
+        statement_kind: str,
+        parser_version: str,
+        job_id: str,
+        metadata: dict[str, object] | None = None,
+    ) -> bool:
+        if self.get(unit_id) is not None:
+            return False
+        with self._conn:
+            self._conn.execute(
+                "INSERT INTO proof_units (id, source_document_id, paper_id, statement_text, "
+                "proof_text, char_start, char_end, statement_char_start, statement_char_end, "
+                "proof_char_start, proof_char_end, statement_kind, parser_version, status, "
+                "job_id, metadata_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, "
+                "'proposed', ?, ?)",
+                (
+                    unit_id,
+                    source_document_id,
+                    paper_id,
+                    statement_text,
+                    proof_text,
+                    char_start,
+                    char_end,
+                    statement_char_start,
+                    statement_char_end,
+                    proof_char_start,
+                    proof_char_end,
+                    statement_kind,
+                    parser_version,
+                    job_id,
+                    json.dumps(metadata or {}, sort_keys=True),
+                ),
+            )
+        return True
+
+    def get(self, unit_id: str) -> sqlite3.Row | None:
+        return self._conn.execute("SELECT * FROM proof_units WHERE id=?", (unit_id,)).fetchone()
+
+    def list_for_job(self, job_id: str) -> list[sqlite3.Row]:
+        return list(
+            self._conn.execute(
+                "SELECT * FROM proof_units WHERE job_id=? ORDER BY char_start, id",
+                (job_id,),
+            )
+        )
+
+    def list_for_paper(
+        self,
+        paper_id: str,
+        *,
+        status: str | None = None,
+    ) -> list[sqlite3.Row]:
+        if status is None:
+            return list(
+                self._conn.execute(
+                    "SELECT * FROM proof_units WHERE paper_id=? ORDER BY char_start, id",
+                    (paper_id,),
+                )
+            )
+        return list(
+            self._conn.execute(
+                "SELECT * FROM proof_units WHERE paper_id=? AND status=? ORDER BY char_start, id",
+                (paper_id, status),
+            )
+        )
+
+    def list_by_status(self, status: str) -> list[sqlite3.Row]:
+        return list(
+            self._conn.execute(
+                "SELECT * FROM proof_units WHERE status=? ORDER BY paper_id, char_start, id",
+                (status,),
+            )
+        )
+
+    def set_review(
+        self,
+        unit_id: str,
+        *,
+        status: str,
+        review_metadata: dict[str, object],
+    ) -> None:
+        row = self.get(unit_id)
+        if row is None:
+            raise KeyError(f"proof unit not found: {unit_id}")
+        metadata = json.loads(row["metadata_json"] or "{}")
+        metadata.update(review_metadata)
+        with self._conn:
+            self._conn.execute(
+                "UPDATE proof_units SET status=?, metadata_json=?, "
+                "updated_at=datetime('now') WHERE id=?",
+                (status, json.dumps(metadata, sort_keys=True), unit_id),
+            )
+
+    def correct_and_validate(
+        self,
+        unit_id: str,
+        *,
+        new_unit_id: str,
+        statement_text: str,
+        proof_text: str,
+        char_start: int,
+        char_end: int,
+        statement_char_start: int,
+        statement_char_end: int,
+        proof_char_start: int,
+        proof_char_end: int,
+        review_metadata: dict[str, object],
+    ) -> str:
+        row = self.get(unit_id)
+        if row is None:
+            raise KeyError(f"proof unit not found: {unit_id}")
+        metadata = json.loads(row["metadata_json"] or "{}")
+        metadata.update(review_metadata)
+        metadata["corrected_from"] = unit_id
+        with self._conn:
+            self._conn.execute(
+                "UPDATE proof_units SET id=?, statement_text=?, proof_text=?, char_start=?, "
+                "char_end=?, statement_char_start=?, statement_char_end=?, proof_char_start=?, "
+                "proof_char_end=?, status='validated', metadata_json=?, "
+                "updated_at=datetime('now') WHERE id=?",
+                (
+                    new_unit_id,
+                    statement_text,
+                    proof_text,
+                    char_start,
+                    char_end,
+                    statement_char_start,
+                    statement_char_end,
+                    proof_char_start,
+                    proof_char_end,
+                    json.dumps(metadata, sort_keys=True),
+                    unit_id,
+                ),
+            )
+        return new_unit_id
+
+    def count_by_status(self, status: str) -> int:
+        row = self._conn.execute(
+            "SELECT COUNT(*) AS n FROM proof_units WHERE status=?",
+            (status,),
+        ).fetchone()
+        return int(row["n"])
+
+
+class TechniqueCardsRepo:
+    def __init__(self, conn: sqlite3.Connection):
+        self._conn = conn
+
+    def add(
+        self,
+        *,
+        card_id: str,
+        proof_unit_id: str,
+        job_id: str,
+        techniques: list[str],
+        summary: str,
+        evidence_quotes: list[str],
+        taxonomy_version: str,
+        metadata: dict[str, object] | None = None,
+    ) -> bool:
+        existing = self.get_for_unit(proof_unit_id, taxonomy_version)
+        if existing is not None:
+            return False
+        with self._conn:
+            self._conn.execute(
+                "INSERT INTO technique_cards (id, proof_unit_id, job_id, techniques_json, "
+                "summary, evidence_quotes_json, taxonomy_version, metadata_json) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    card_id,
+                    proof_unit_id,
+                    job_id,
+                    json.dumps(techniques, sort_keys=True),
+                    summary,
+                    json.dumps(evidence_quotes, sort_keys=True),
+                    taxonomy_version,
+                    json.dumps(metadata or {}, sort_keys=True),
+                ),
+            )
+        return True
+
+    def get(self, card_id: str) -> sqlite3.Row | None:
+        return self._conn.execute(
+            "SELECT * FROM technique_cards WHERE id=?",
+            (card_id,),
+        ).fetchone()
+
+    def get_for_unit(self, proof_unit_id: str, taxonomy_version: str) -> sqlite3.Row | None:
+        return self._conn.execute(
+            "SELECT * FROM technique_cards WHERE proof_unit_id=? AND taxonomy_version=?",
+            (proof_unit_id, taxonomy_version),
+        ).fetchone()
+
+    def list_all(self) -> list[sqlite3.Row]:
+        return list(self._conn.execute("SELECT * FROM technique_cards ORDER BY created_at, id"))
 
 
 class ProviderCallsRepo:
@@ -198,7 +446,9 @@ class ProviderCallsRepo:
                     json.dumps(response_metadata or {}, sort_keys=True),
                 ),
             )
-        return int(cur.lastrowid)
+        if cur.lastrowid is None:
+            raise RuntimeError("SQLite did not return a provider call id")
+        return cur.lastrowid
 
     def get(self, call_id: int) -> sqlite3.Row | None:
         return self._conn.execute("SELECT * FROM provider_calls WHERE id=?", (call_id,)).fetchone()
@@ -306,7 +556,9 @@ class EvaluationRunsRepo:
                     git_commit,
                 ),
             )
-        return int(cur.lastrowid)
+        if cur.lastrowid is None:
+            raise RuntimeError("SQLite did not return an evaluation run id")
+        return cur.lastrowid
 
     def find_resumable(
         self,
@@ -401,7 +653,9 @@ class EvaluationRunsRepo:
                     json.dumps(metadata or {}, sort_keys=True),
                 ),
             )
-        return int(cur.lastrowid)
+        if cur.lastrowid is None:
+            raise RuntimeError("SQLite did not return an evaluation result id")
+        return cur.lastrowid
 
     def results(self, run_id: int) -> list[sqlite3.Row]:
         return list(

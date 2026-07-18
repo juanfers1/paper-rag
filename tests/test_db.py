@@ -1,6 +1,7 @@
 """spec §13.2 — persistence."""
 
 import json
+import shutil
 import sqlite3
 from pathlib import Path
 
@@ -12,8 +13,10 @@ from paper_rag.db import (
     EvaluationExamplesRepo,
     EvaluationRunsRepo,
     JobsRepo,
+    ProofUnitsRepo,
     ProviderCallsRepo,
     SourceDocumentsRepo,
+    TechniqueCardsRepo,
     ensure_bootstrap,
 )
 
@@ -45,8 +48,23 @@ def db(tmp_path: Path) -> Database:
 
 def test_migrate_from_empty_then_idempotent(tmp_path: Path) -> None:
     d = Database(tmp_path / "t.sqlite3")
-    assert d.migrate() == ["0001_init", "0002_eval_provenance"]
+    assert d.migrate() == ["0001_init", "0002_eval_provenance", "0003_proof_units"]
     assert d.migrate() == []
+
+
+def test_migrate_pr0_database_to_pr1(tmp_path: Path) -> None:
+    migrations = Path(__file__).resolve().parents[1] / "migrations"
+    pr0_migrations = tmp_path / "pr0-migrations"
+    pr0_migrations.mkdir()
+    for name in ("0001_init.sql", "0002_eval_provenance.sql"):
+        shutil.copyfile(migrations / name, pr0_migrations / name)
+    path = tmp_path / "upgrade.sqlite3"
+    old = Database(path, migrations_dir=pr0_migrations)
+    assert old.migrate() == ["0001_init", "0002_eval_provenance"]
+    old.close()
+    upgraded = Database(path, migrations_dir=migrations)
+    assert upgraded.migrate() == ["0003_proof_units"]
+    assert upgraded.connect().execute("SELECT COUNT(*) FROM proof_units").fetchone()[0] == 0
 
 
 def test_foreign_keys_enforced(db: Database) -> None:
@@ -148,6 +166,74 @@ def test_provider_calls_roundtrip_with_unknown_cost(db: Database, config: AppCon
     assert row["estimated_cost_usd"] is None and row["input_tokens"] is None
     assert "no pricing snapshot" in row["response_metadata_json"]
     assert len(calls.list_for_job(job_id)) == 1
+
+
+def test_proof_units_and_technique_cards_roundtrip(db: Database, config: AppConfig) -> None:
+    ids = ensure_bootstrap(db.connect(), config)
+    document_id = SourceDocumentsRepo(db.connect()).upsert(
+        collection_id=ids["default_collection_id"],
+        external_id="paper-1",
+        title="Proofs",
+        content_hash="c" * 64,
+    )
+    job_id, _ = JobsRepo(db.connect()).get_or_create(
+        project_id=ids["project_id"],
+        task_name="segmentation",
+        idempotency_key="segment-key",
+        requested_model_id="local/llama",
+        prompt_version="seg_v1",
+        config_hash="h" * 64,
+        input_content_hash="c" * 64,
+    )
+    units = ProofUnitsRepo(db.connect())
+    unit_args = {
+        "unit_id": "pu-1234567890abcdef",
+        "source_document_id": document_id,
+        "paper_id": "paper-1",
+        "statement_text": "Theorem.",
+        "proof_text": "Proof.",
+        "char_start": 0,
+        "char_end": 15,
+        "statement_char_start": 0,
+        "statement_char_end": 8,
+        "proof_char_start": 9,
+        "proof_char_end": 15,
+        "statement_kind": "theorem",
+        "parser_version": "v0",
+        "job_id": job_id,
+    }
+    assert units.add_proposed(**unit_args)
+    assert not units.add_proposed(**unit_args)
+    units.set_review(
+        unit_args["unit_id"],
+        status="validated",
+        review_metadata={"reviewer": "owner"},
+    )
+    unit = units.get(unit_args["unit_id"])
+    assert unit["status"] == "validated"
+    assert json.loads(unit["metadata_json"])["reviewer"] == "owner"
+
+    cards = TechniqueCardsRepo(db.connect())
+    assert cards.add(
+        card_id="tc-1234567890abcdef",
+        proof_unit_id=unit_args["unit_id"],
+        job_id=job_id,
+        techniques=["induction"],
+        summary="Use induction.",
+        evidence_quotes=["Proof."],
+        taxonomy_version="open-v0",
+    )
+    assert not cards.add(
+        card_id="tc-1234567890abcdef",
+        proof_unit_id=unit_args["unit_id"],
+        job_id=job_id,
+        techniques=["induction"],
+        summary="Use induction.",
+        evidence_quotes=["Proof."],
+        taxonomy_version="open-v0",
+    )
+    card = cards.get_for_unit(unit_args["unit_id"], "open-v0")
+    assert json.loads(card["techniques_json"]) == ["induction"]
 
 
 def test_evaluation_examples_idempotent_import(db: Database) -> None:

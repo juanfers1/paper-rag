@@ -5,10 +5,13 @@ from __future__ import annotations
 import logging
 import time
 from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
 
 from paper_rag.config import (
     SAMPLING_PARAMETERS,
     AppConfig,
+    ModelConfig,
+    ProviderConfig,
     idempotency_key,
     stable_hash,
 )
@@ -19,6 +22,18 @@ from paper_rag.providers.models import GenerationRequest, GenerationResult, LLMP
 from paper_rag.providers.retry import RetryPolicy
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class _PreparedCall:
+    model_id: str
+    model: ModelConfig
+    provider: ProviderConfig
+    client: LLMProvider
+    request: GenerationRequest
+    input_hash: str
+    job_key: str
+    request_fingerprint: dict[str, object]
 
 
 def _estimated_cost(
@@ -63,6 +78,10 @@ class ProviderRegistry:
         self._prompt_version = prompt_version
         self._secret_values = tuple(value for value in secret_values if value)
 
+    @property
+    def prompt_version(self) -> str:
+        return self._prompt_version
+
     def _redact(self, text: str) -> str:
         redacted = text
         for secret in self._secret_values:
@@ -90,13 +109,7 @@ class ProviderRegistry:
         sanitized.status_code = error.status_code
         return sanitized
 
-    def generate(
-        self,
-        model_id: str,
-        request: GenerationRequest,
-        *,
-        fallback_used: bool = False,
-    ) -> GenerationResult:
+    def _prepare(self, model_id: str, request: GenerationRequest) -> _PreparedCall:
         if model_id not in self._config.models:
             raise ProviderError(f"unknown model_id '{model_id}' (not in config.models)")
         model = self._config.models[model_id]
@@ -122,7 +135,7 @@ class ProviderRegistry:
                 "max_tokens": request.max_tokens or model.max_tokens_default,
             }
         )
-        request_fingerprint = {
+        request_fingerprint: dict[str, object] = {
             "task": request.task,
             "system_hash": stable_hash(request.system),
             "messages_hash": stable_hash([m.model_dump() for m in request.messages]),
@@ -142,16 +155,56 @@ class ProviderRegistry:
             },
             relevant_config_hash=self._config.config_hash,
         )
-        job_id, _ = self._jobs.get_or_create(
+        return _PreparedCall(
+            model_id=model_id,
+            model=model,
+            provider=provider_cfg,
+            client=client,
+            request=resolved,
+            input_hash=input_hash,
+            job_key=job_key,
+            request_fingerprint=request_fingerprint,
+        )
+
+    def _ensure_prepared_job(self, prepared: _PreparedCall) -> tuple[str, bool]:
+        return self._jobs.get_or_create(
             project_id=self._project_id,
-            task_name=request.task,
-            idempotency_key=job_key,
-            requested_model_id=model_id,
+            task_name=prepared.request.task,
+            idempotency_key=prepared.job_key,
+            requested_model_id=prepared.model_id,
             prompt_version=self._prompt_version,
             config_hash=self._config.config_hash,
-            input_content_hash=input_hash,
-            metadata={"request_fingerprint": request_fingerprint},
+            input_content_hash=prepared.input_hash,
+            metadata={"request_fingerprint": prepared.request_fingerprint},
         )
+
+    def ensure_job(self, model_id: str, request: GenerationRequest) -> tuple[str, bool]:
+        """Create or locate the exact job a future ``generate`` call will use.
+
+        Batch pipelines use this read/write checkpoint before the budget assertion. That
+        allows an exhausted request to be represented as a paused job without bypassing the
+        policy-controlled generation path.
+        """
+        return self._ensure_prepared_job(self._prepare(model_id, request))
+
+    def generate(
+        self,
+        model_id: str,
+        request: GenerationRequest,
+        *,
+        fallback_used: bool = False,
+    ) -> GenerationResult:
+        prepared = self._prepare(model_id, request)
+        model = prepared.model
+        provider_cfg = prepared.provider
+        client = prepared.client
+        resolved = prepared.request
+        input_hash = prepared.input_hash
+        job_id, created = self._ensure_prepared_job(prepared)
+        if not created:
+            row = self._jobs.get(job_id)
+            if row is not None and row["status"] != "running":
+                self._jobs.restart(job_id)
 
         attempt_latency_ms = 0
 

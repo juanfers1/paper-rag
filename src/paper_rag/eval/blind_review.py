@@ -87,6 +87,8 @@ def import_scores(
 
     for score, result_id in scores:
         result = runs_repo.get_result(result_id)
+        if result is None:  # guarded during the validation pass above
+            raise EvalError(f"evaluation result disappeared during score import: {result_id}")
         metadata = json.loads(result["metadata_json"])
         metadata["human_scores"] = score.model_dump(exclude={"review_id"})
         runs_repo.update_result_metadata(result_id, metadata)
