@@ -13,6 +13,7 @@ import yaml
 from rich.console import Console
 from rich.table import Table
 
+from paper_rag.cards import CARD_PROMPT_VERSION, CardDeps, extract_cards
 from paper_rag.config import AppConfig, load_env, missing_provider_secrets
 from paper_rag.core import (
     AskDeps,
@@ -28,31 +29,49 @@ from paper_rag.db import (
     EvaluationExamplesRepo,
     EvaluationRunsRepo,
     JobsRepo,
+    ProofUnitsRepo,
     ProviderCallsRepo,
     SourceDocumentsRepo,
+    TechniqueCardsRepo,
     ensure_bootstrap,
 )
 from paper_rag.errors import ConfigError, EvalError, PaperRagError
 from paper_rag.eval import (
+    MigrationDeps,
     export_blind,
     import_dataset,
     import_scores,
+    migrate_golden_to_proof_ids,
     render_report,
     run_model_output,
     run_retrieval_baseline,
 )
 from paper_rag.policy import PolicyEngine
 from paper_rag.providers import ProviderRegistry, build_provider_clients
+from paper_rag.segmentation import (
+    SEGMENT_PROMPT_VERSION,
+    ReviewDeps,
+    SegmentDeps,
+    export_review,
+    import_review,
+    run_segmentation,
+)
 
 app = typer.Typer(no_args_is_help=True, help="Local, traceable RAG over research papers.")
 db_app = typer.Typer(no_args_is_help=True, help="SQLite schema and bootstrap commands.")
 config_app = typer.Typer(no_args_is_help=True, help="Configuration validation.")
 providers_app = typer.Typer(no_args_is_help=True, help="Provider configuration validation.")
 eval_app = typer.Typer(no_args_is_help=True, help="Golden-set evaluation harness.")
+segment_app = typer.Typer(no_args_is_help=True, help="ProofUnit segmentation and review.")
+cards_app = typer.Typer(no_args_is_help=True, help="Technique-card extraction.")
+golden_app = typer.Typer(no_args_is_help=True, help="Golden-set migration tools.")
 app.add_typer(db_app, name="db")
 app.add_typer(config_app, name="config")
 app.add_typer(providers_app, name="providers")
 app.add_typer(eval_app, name="eval")
+app.add_typer(segment_app, name="segment")
+app.add_typer(cards_app, name="cards")
+app.add_typer(golden_app, name="golden")
 
 console = Console()
 
@@ -321,6 +340,172 @@ def ask_command(
     )
 
 
+def _segment_deps(
+    runtime: Runtime,
+    *,
+    collection: str | None,
+    prompt_version: str,
+) -> SegmentDeps:
+    connection = runtime.database.connect()
+    return SegmentDeps(
+        config=runtime.config,
+        engine=PolicyEngine(runtime.config),
+        providers=runtime.registry(prompt_version=prompt_version),
+        documents=SourceDocumentsRepo(connection),
+        jobs=JobsRepo(connection),
+        proof_units=ProofUnitsRepo(connection),
+        collection=collection,
+        prompt_version=prompt_version,
+    )
+
+
+@segment_app.command("run")
+@cli_errors
+def segment_run(
+    ctx: typer.Context,
+    paper_ids: Annotated[list[str] | None, typer.Argument()] = None,
+    collection: Annotated[str | None, typer.Option("--collection")] = None,
+    resume: Annotated[bool, typer.Option("--resume/--no-resume")] = True,
+    prompt_version: Annotated[str, typer.Option("--prompt-version")] = SEGMENT_PROMPT_VERSION,
+) -> None:
+    runtime = _runtime(ctx)
+    report = run_segmentation(
+        paper_ids,
+        deps=_segment_deps(
+            runtime,
+            collection=collection,
+            prompt_version=prompt_version,
+        ),
+        resume=resume,
+    )
+    console.print(
+        f"Segmentation status={report.status} requested={report.requested} "
+        f"succeeded={report.succeeded} skipped={report.skipped} "
+        f"failed={report.failed} paused={report.paused}"
+    )
+
+
+@segment_app.command("status")
+@cli_errors
+def segment_status(ctx: typer.Context) -> None:
+    runtime = _runtime(ctx)
+    connection = runtime.database.connect()
+    jobs = JobsRepo(connection).list_for_task("segmentation")
+    units = ProofUnitsRepo(connection)
+    table = Table("Job", "Status", "Prompt", "Model", "Units")
+    for job in jobs:
+        table.add_row(
+            str(job["id"]),
+            str(job["status"]),
+            str(job["prompt_version"]),
+            str(job["effective_model_id"] or job["requested_model_id"] or ""),
+            str(len(units.list_for_job(str(job["id"])))),
+        )
+    console.print(table)
+    console.print(
+        f"jobs={len(jobs)} proposed={units.count_by_status('proposed')} "
+        f"validated={units.count_by_status('validated')} "
+        f"rejected={units.count_by_status('rejected')}"
+    )
+
+
+@segment_app.command("export-review")
+@cli_errors
+def segment_export_review(
+    ctx: typer.Context,
+    output: Annotated[Path, typer.Option("--output")],
+) -> None:
+    runtime = _runtime(ctx)
+    count = export_review(
+        output,
+        deps=ReviewDeps(
+            config=runtime.config,
+            proof_units=ProofUnitsRepo(runtime.database.connect()),
+            documents=SourceDocumentsRepo(runtime.database.connect()),
+            runs=EvaluationRunsRepo(runtime.database.connect()),
+            repo_root=runtime.config_path.parent,
+        ),
+    )
+    console.print(f"Exported {count} proposed ProofUnit(s) to {output}")
+
+
+@segment_app.command("import-review")
+@cli_errors
+def segment_import_review(
+    ctx: typer.Context,
+    path: Annotated[Path, typer.Argument(exists=True, dir_okay=False)],
+    threshold: Annotated[float, typer.Option("--threshold", min=0.0, max=1.0)] = 0.8,
+) -> None:
+    runtime = _runtime(ctx)
+    report = import_review(
+        path,
+        deps=ReviewDeps(
+            config=runtime.config,
+            proof_units=ProofUnitsRepo(runtime.database.connect()),
+            documents=SourceDocumentsRepo(runtime.database.connect()),
+            runs=EvaluationRunsRepo(runtime.database.connect()),
+            precision_threshold=threshold,
+            repo_root=runtime.config_path.parent,
+        ),
+    )
+    console.print(
+        f"Reviewed={report.reviewed} validated={report.validated} "
+        f"rejected={report.rejected} fixed={report.fixed} "
+        f"precision={report.precision:.3f} eval_run={report.evaluation_run_id}"
+    )
+
+
+@cards_app.command("extract")
+@cli_errors
+def cards_extract(
+    ctx: typer.Context,
+    unit_ids: Annotated[list[str] | None, typer.Argument()] = None,
+    collection: Annotated[str | None, typer.Option("--collection")] = None,
+    resume: Annotated[bool, typer.Option("--resume/--no-resume")] = True,
+    prompt_version: Annotated[str, typer.Option("--prompt-version")] = CARD_PROMPT_VERSION,
+) -> None:
+    runtime = _runtime(ctx)
+    connection = runtime.database.connect()
+    report = extract_cards(
+        unit_ids,
+        deps=CardDeps(
+            config=runtime.config,
+            engine=PolicyEngine(runtime.config),
+            providers=runtime.registry(prompt_version=prompt_version),
+            jobs=JobsRepo(connection),
+            proof_units=ProofUnitsRepo(connection),
+            cards=TechniqueCardsRepo(connection),
+            collection=collection,
+            prompt_version=prompt_version,
+        ),
+        resume=resume,
+    )
+    console.print(
+        f"Cards status={report.status} requested={report.requested} "
+        f"succeeded={report.succeeded} skipped={report.skipped} "
+        f"failed={report.failed} paused={report.paused}"
+    )
+
+
+@golden_app.command("migrate")
+@cli_errors
+def golden_migrate(
+    ctx: typer.Context,
+    v0_path: Annotated[Path, typer.Argument(exists=True, dir_okay=False)],
+    output: Annotated[Path, typer.Option("--output")],
+) -> None:
+    runtime = _runtime(ctx)
+    report = migrate_golden_to_proof_ids(
+        v0_path,
+        output,
+        deps=MigrationDeps(proof_units=ProofUnitsRepo(runtime.database.connect())),
+    )
+    console.print(
+        f"Mapped={report.mapped} needs_annotation={report.needs_annotation} "
+        f"skipped_no_match={report.skipped_no_match_cases} output={output}"
+    )
+
+
 def _eval_repos(runtime: Runtime) -> tuple[EvaluationExamplesRepo, EvaluationRunsRepo]:
     connection = runtime.database.connect()
     return EvaluationExamplesRepo(connection), EvaluationRunsRepo(connection)
@@ -340,6 +525,7 @@ def eval_import(
         dataset_id or path.stem,
         examples_repo=examples,
         documents_repo=SourceDocumentsRepo(runtime.database.connect()),
+        proof_units_repo=ProofUnitsRepo(runtime.database.connect()),
     )
     console.print(
         f"Imported {report.dataset_name}-{report.dataset_version}: total={report.total} "
@@ -381,6 +567,7 @@ def eval_run(
             config=runtime.config,
             split=split,
             repo_root=runtime.config_path.parent,
+            proof_units_repo=ProofUnitsRepo(runtime.database.connect()),
         )
     elif task == "model-output":
         if models_config is None:
