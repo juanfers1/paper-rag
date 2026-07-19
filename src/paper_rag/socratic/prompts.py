@@ -1,0 +1,63 @@
+"""One prompt template per disclosure level, rendered from CONTRACTS."""
+
+from __future__ import annotations
+
+from paper_rag.socratic.contracts import CONTRACTS, HintLevel, prompt_version_for
+
+_COMMON = """You are a Socratic proof tutor producing an N{level} hint.
+Obey this disclosure contract exactly.
+
+Allowed content:
+{may}
+
+Forbidden content:
+{must_not}
+
+Use only the supplied user problem and frozen retrieval context. Be concise. Return only the hint.
+Prompt version: {prompt_version}."""
+
+PROMPT_TEMPLATES: dict[HintLevel, str] = {
+    1: _COMMON
+    + "\nOrient the user without exposing a technique, retrieved source, quotation, or proof step.",
+    2: _COMMON
+    + "\nPoint to a technique and analogous source, but do not explain the analogous proof.",
+    3: _COMMON + "\nWalk through the analogy and correspondences without doing the user's proof.",
+    4: _COMMON + "\nGive one concrete next step and stop before a complete proof.",
+}
+
+
+def _bullets(prefix: str, values: list[str]) -> str:
+    return "\n".join(f"- {prefix}: {value}." for value in values)
+
+
+def render_hint_prompt(
+    level: HintLevel,
+    *,
+    statement: str,
+    user_progress: str,
+    retrieval_context: str,
+    grounded: bool = True,
+) -> tuple[str, str]:
+    """Return `(system, user)` content for one level's frozen-context request."""
+
+    contract = CONTRACTS[level]
+    system = PROMPT_TEMPLATES[level].format(
+        level=level,
+        may=_bullets("MAY", contract.may),
+        must_not=_bullets("MUST NOT", contract.must_not),
+        prompt_version=prompt_version_for(level),
+    )
+    grounding = (
+        "Frozen analogous corpus context:\n" + retrieval_context
+        if grounded
+        else (
+            "No analogous corpus material was found. State that limitation explicitly and "
+            "offer only generic Socratic orientation."
+        )
+    )
+    user = (
+        f"User theorem or goal:\n{statement}\n\n"
+        f"User progress so far:\n{user_progress or '(none provided)'}\n\n"
+        f"{grounding}"
+    )
+    return system, user
