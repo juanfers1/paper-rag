@@ -9,3 +9,5 @@ Per plan §0.5: anything not in spec §3 scope or plan §5 milestones lands here
 - Lean execution, repair agents, and verified-artifact production.
 - GUI, MCP surface, authentication, Postgres, and remote deployment.
 - OCR for PDFs without an extractable text layer.
+- ProofUnit segmentation span relaxer / few-shot prompt tuning for non-Claude models (handling identical statement/proof spans).
+
