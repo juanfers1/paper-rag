@@ -7,6 +7,7 @@ the query.
 
 from __future__ import annotations
 
+import json
 import re
 import sqlite3
 from pathlib import Path
@@ -17,7 +18,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from paper_rag.core.embeddings import Embedder
 from paper_rag.core.models import Chunk
-from paper_rag.db.repos import ProofUnitsRepo
+from paper_rag.db.repos import ProofUnitsRepo, TechniqueCardsRepo
 
 SignalName = Literal["statement", "technique", "lexical"]
 
@@ -252,4 +253,58 @@ class StatementSignal:
                 parser_version=str(unit["parser_version"]),
             )
             for rank, (unit_id, score, unit) in enumerate(kept, start=1)
+        ]
+
+
+def card_document(techniques: list[str], summary: str) -> str:
+    """The embedded text of a technique card: ``techniques`` + ``summary`` (ADR-018)."""
+    return ", ".join(techniques) + "\n" + summary
+
+
+class TechniqueSignal:
+    """Semantic retrieval over technique cards; candidates are the cards' ProofUnits.
+
+    Cards whose unit is missing or no longer ``validated`` in SQLite are dropped
+    even if the derived index still holds them (canonical store wins).
+    """
+
+    name = "technique"
+
+    def __init__(
+        self,
+        index: EmbeddingIndex,
+        cards: TechniqueCardsRepo,
+        proof_units: ProofUnitsRepo,
+    ):
+        self._index = index
+        self._cards = cards
+        self._proof_units = proof_units
+
+    def retrieve(self, query: str, top_k: int) -> list[SignalHit]:
+        if top_k < 1:
+            raise ValueError("top_k must be >= 1")
+        kept: list[tuple[str, float, sqlite3.Row, sqlite3.Row]] = []
+        for card_id, score in self._index.query(query, top_k):
+            card = self._cards.get(card_id)
+            if card is None:
+                continue
+            unit = self._proof_units.get(str(card["proof_unit_id"]))
+            if unit is None or unit["status"] != "validated":
+                continue
+            kept.append((card_id, score, card, unit))
+        return [
+            SignalHit(
+                signal="technique",
+                rank=rank,
+                score=score,
+                paper_id=str(unit["paper_id"]),
+                proof_id=str(unit["id"]),
+                text=card_document(
+                    [str(item) for item in json.loads(card["techniques_json"])],
+                    str(card["summary"]),
+                ),
+                start_index=int(unit["char_start"]),
+                parser_version=str(unit["parser_version"]),
+            )
+            for rank, (_, score, card, unit) in enumerate(kept, start=1)
         ]

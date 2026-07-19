@@ -8,6 +8,8 @@ from paper_rag.retrieval.signals import (
     SignalHit,
     SignalName,
     StatementSignal,
+    TechniqueSignal,
+    card_document,
     escape_fts_query,
 )
 from paper_rag.retrieval.sync import (
@@ -15,6 +17,7 @@ from paper_rag.retrieval.sync import (
     SyncReport,
     rebuild_lexical_index,
     sync_statement_index,
+    sync_technique_index,
 )
 
 __all__ = [
@@ -29,7 +32,10 @@ __all__ = [
     "StatementSignal",
     "SyncDeps",
     "SyncReport",
+    "TechniqueSignal",
+    "card_document",
     "escape_fts_query",
     "rebuild_lexical_index",
     "sync_statement_index",
+    "sync_technique_index",
 ]

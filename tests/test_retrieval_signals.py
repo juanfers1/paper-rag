@@ -16,18 +16,22 @@ from paper_rag.db import (
     JobsRepo,
     ProofUnitsRepo,
     SourceDocumentsRepo,
+    TechniqueCardsRepo,
     ensure_bootstrap,
 )
 from paper_rag.retrieval import (
     STATEMENTS_COLLECTION,
+    TECHNIQUE_CARDS_COLLECTION,
     ChunkFtsIndex,
     EmbeddingIndex,
     LexicalSignal,
     StatementSignal,
     SyncDeps,
+    TechniqueSignal,
     escape_fts_query,
     rebuild_lexical_index,
     sync_statement_index,
+    sync_technique_index,
 )
 from paper_rag.segmentation import proof_unit_id
 
@@ -310,3 +314,124 @@ def test_statement_signal_filters_stale_index_entries(tmp_path: Path) -> None:
     hits = signal.retrieve("Yoneda ghost correspondence", top_k=5)
     assert [hit.proof_id for hit in hits] == [unit_ids["category-theory.pdf"]]
     assert hits[0].rank == 1
+
+
+CARD_SPECS = {
+    "category-theory.pdf": (
+        ["universal_property", "yoneda_embedding"],
+        "Uses the Yoneda correspondence to move from representable functors to elements.",
+    ),
+    "topology.pdf": (
+        ["finite_subcover"],
+        "Compactness turns an open cover into finite data.",
+    ),
+}
+
+
+def technique_env(tmp_path: Path):  # type: ignore[no-untyped-def]
+    units, _, deps, _, unit_ids = statement_env(tmp_path)
+    for unit_id in unit_ids.values():
+        units.set_review(unit_id, status="validated", review_metadata={"reviewer": "owner"})
+    project = deps.conn.execute("SELECT id FROM projects LIMIT 1").fetchone()
+    assert project is not None
+    card_job_id, _ = JobsRepo(deps.conn).get_or_create(
+        project_id=str(project["id"]),
+        task_name="technique_cards",
+        idempotency_key="technique-card-fixture",
+        requested_model_id="fake/model",
+        prompt_version="cards_v1",
+        config_hash="fixture-config",
+        input_content_hash="fixture-cards",
+    )
+    cards = TechniqueCardsRepo(deps.conn)
+    cards_index = EmbeddingIndex(
+        tmp_path / "chroma", DeterministicHashEmbedder(), TECHNIQUE_CARDS_COLLECTION
+    )
+    card_ids = {}
+    for name, (techniques, summary) in CARD_SPECS.items():
+        card_id = f"card-{unit_ids[name][:12]}"
+        cards.add(
+            card_id=card_id,
+            proof_unit_id=unit_ids[name],
+            job_id=card_job_id,
+            techniques=techniques,
+            summary=summary,
+            evidence_quotes=[summary[:20]],
+            taxonomy_version="open-v0",
+        )
+        card_ids[name] = card_id
+    return units, cards, cards_index, deps, unit_ids, card_ids
+
+
+def technique_deps(
+    deps: SyncDeps, cards: TechniqueCardsRepo, cards_index: EmbeddingIndex
+) -> SyncDeps:
+    return SyncDeps(
+        conn=deps.conn,
+        store=deps.store,
+        proof_units=deps.proof_units,
+        cards=cards,
+        statements_index=deps.statements_index,
+        cards_index=cards_index,
+    )
+
+
+def test_sync_technique_index_mirrors_cards_and_is_noop_second_run(tmp_path: Path) -> None:
+    _, cards, cards_index, deps, _, _ = technique_env(tmp_path)
+    tdeps = technique_deps(deps, cards, cards_index)
+    first = sync_technique_index(deps=tdeps)
+    assert (first.added, first.updated, first.removed, first.total) == (2, 0, 0, 2)
+    second = sync_technique_index(deps=tdeps)
+    assert (second.added, second.updated, second.removed, second.total) == (0, 0, 0, 2)
+
+
+def test_deleted_cards_leave_the_technique_index(tmp_path: Path) -> None:
+    _, cards, cards_index, deps, _, card_ids = technique_env(tmp_path)
+    tdeps = technique_deps(deps, cards, cards_index)
+    sync_technique_index(deps=tdeps)
+
+    deps.conn.execute("DELETE FROM technique_cards WHERE id=?", (card_ids["topology.pdf"],))
+    deps.conn.commit()
+    report = sync_technique_index(deps=tdeps)
+    assert (report.removed, report.total) == (1, 1)
+
+
+def test_technique_signal_maps_cards_to_their_proof_units(tmp_path: Path) -> None:
+    units, cards, cards_index, deps, unit_ids, _ = technique_env(tmp_path)
+    tdeps = technique_deps(deps, cards, cards_index)
+    sync_technique_index(deps=tdeps)
+
+    signal = TechniqueSignal(cards_index, cards, units)
+    hits = signal.retrieve("yoneda embedding universal property", top_k=5)
+    assert hits
+    top = hits[0]
+    assert top.signal == "technique"
+    assert top.rank == 1
+    assert top.proof_id == unit_ids["category-theory.pdf"]
+    assert "universal_property" in top.text
+    assert top.parser_version == PARSER_VERSION
+    assert [hit.rank for hit in hits] == list(range(1, len(hits) + 1))
+
+
+def test_technique_signal_empty_cards_degrades(tmp_path: Path) -> None:
+    units, cards, _, _, _, _ = technique_env(tmp_path)
+    # Fresh, unsynced index: no candidates, no error.
+    empty_index = EmbeddingIndex(
+        tmp_path / "chroma-empty", DeterministicHashEmbedder(), TECHNIQUE_CARDS_COLLECTION
+    )
+    assert TechniqueSignal(empty_index, cards, units).retrieve("anything", top_k=5) == []
+
+
+def test_technique_signal_drops_cards_of_rejected_units(tmp_path: Path) -> None:
+    units, cards, cards_index, deps, unit_ids, _ = technique_env(tmp_path)
+    tdeps = technique_deps(deps, cards, cards_index)
+    sync_technique_index(deps=tdeps)
+
+    units.set_review(
+        unit_ids["topology.pdf"],
+        status="rejected",
+        review_metadata={"reviewer": "owner"},
+    )
+    signal = TechniqueSignal(cards_index, cards, units)
+    hits = signal.retrieve("finite subcover compact open", top_k=5)
+    assert all(hit.proof_id != unit_ids["topology.pdf"] for hit in hits)
