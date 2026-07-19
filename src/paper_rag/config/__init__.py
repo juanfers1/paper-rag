@@ -21,6 +21,7 @@ from paper_rag.config.schema import (
     RetentionClass,
     RetrievalConfig,
     RetrievalSignalName,
+    SocraticConfig,
     TaskConfig,
     missing_provider_secrets,
 )
@@ -40,6 +41,7 @@ __all__ = [
     "RetentionClass",
     "RetrievalConfig",
     "RetrievalSignalName",
+    "SocraticConfig",
     "TaskConfig",
     "canonical_json",
     "content_hash",

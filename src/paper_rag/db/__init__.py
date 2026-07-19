@@ -15,6 +15,8 @@ from paper_rag.db.repos import (
     RetrievalResultInput,
     RetrievalRunsRepo,
     ReviewVerdict,
+    SocraticSessionsRepo,
+    SocraticTurnsRepo,
     SourceDocumentsRepo,
     TechniqueCardsRepo,
 )
@@ -35,6 +37,8 @@ __all__ = [
     "RetrievalRunsRepo",
     "RetrievalResultInput",
     "ReviewVerdict",
+    "SocraticSessionsRepo",
+    "SocraticTurnsRepo",
     "SourceDocumentsRepo",
     "TechniqueCardsRepo",
     "ensure_bootstrap",

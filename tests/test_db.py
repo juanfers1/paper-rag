@@ -15,6 +15,8 @@ from paper_rag.db import (
     JobsRepo,
     ProofUnitsRepo,
     ProviderCallsRepo,
+    SocraticSessionsRepo,
+    SocraticTurnsRepo,
     SourceDocumentsRepo,
     TechniqueCardsRepo,
     ensure_bootstrap,
@@ -53,6 +55,7 @@ def test_migrate_from_empty_then_idempotent(tmp_path: Path) -> None:
         "0002_eval_provenance",
         "0003_proof_units",
         "0004_lexical_index",
+        "0005_socratic_sessions",
     ]
     assert d.migrate() == []
     # chunk_fts accepts the ADR-018 delete-then-insert idiom and BM25 queries.
@@ -79,7 +82,11 @@ def test_migrate_pr0_database_to_pr1(tmp_path: Path) -> None:
     assert old.migrate() == ["0001_init", "0002_eval_provenance"]
     old.close()
     upgraded = Database(path, migrations_dir=migrations)
-    assert upgraded.migrate() == ["0003_proof_units", "0004_lexical_index"]
+    assert upgraded.migrate() == [
+        "0003_proof_units",
+        "0004_lexical_index",
+        "0005_socratic_sessions",
+    ]
     assert upgraded.connect().execute("SELECT COUNT(*) FROM proof_units").fetchone()[0] == 0
 
 
@@ -94,13 +101,43 @@ def test_migrate_pr1_database_to_pr2(tmp_path: Path) -> None:
     assert old.migrate() == ["0001_init", "0002_eval_provenance", "0003_proof_units"]
     old.close()
     upgraded = Database(path, migrations_dir=migrations)
-    assert upgraded.migrate() == ["0004_lexical_index"]
+    assert upgraded.migrate() == ["0004_lexical_index", "0005_socratic_sessions"]
     table = (
         upgraded.connect()
         .execute("SELECT name FROM sqlite_master WHERE type='table' AND name='chunk_fts'")
         .fetchone()
     )
     assert table is not None
+
+
+def test_migrate_pr2_database_to_pr3(tmp_path: Path) -> None:
+    migrations = Path(__file__).resolve().parents[1] / "migrations"
+    pr2_migrations = tmp_path / "pr2-migrations"
+    pr2_migrations.mkdir()
+    for name in (
+        "0001_init.sql",
+        "0002_eval_provenance.sql",
+        "0003_proof_units.sql",
+        "0004_lexical_index.sql",
+    ):
+        shutil.copyfile(migrations / name, pr2_migrations / name)
+    path = tmp_path / "upgrade.sqlite3"
+    old = Database(path, migrations_dir=pr2_migrations)
+    assert old.migrate() == [
+        "0001_init",
+        "0002_eval_provenance",
+        "0003_proof_units",
+        "0004_lexical_index",
+    ]
+    old.close()
+
+    upgraded = Database(path, migrations_dir=migrations)
+    assert upgraded.migrate() == ["0005_socratic_sessions"]
+    tables = {
+        row["name"]
+        for row in upgraded.connect().execute("SELECT name FROM sqlite_master WHERE type='table'")
+    }
+    assert {"socratic_sessions", "socratic_turns"} <= tables
 
 
 def test_foreign_keys_enforced(db: Database) -> None:
@@ -202,6 +239,60 @@ def test_provider_calls_roundtrip_with_unknown_cost(db: Database, config: AppCon
     assert row["estimated_cost_usd"] is None and row["input_tokens"] is None
     assert "no pricing snapshot" in row["response_metadata_json"]
     assert len(calls.list_for_job(job_id)) == 1
+
+
+def test_socratic_sessions_and_turns_roundtrip(db: Database, config: AppConfig) -> None:
+    ids = ensure_bootstrap(db.connect(), config)
+    sessions = SocraticSessionsRepo(db.connect())
+    turns = SocraticTurnsRepo(db.connect())
+    jobs = JobsRepo(db.connect())
+
+    session_id = sessions.create(
+        project_id=ids["project_id"],
+        statement="Prove every finite subgroup is cyclic.",
+        user_progress="I tried induction.",
+        collection="private-notes",
+    )
+    job_id, _ = jobs.get_or_create(
+        project_id=ids["project_id"],
+        task_name="proof_guidance",
+        idempotency_key="hint-key",
+        requested_model_id="local/llama",
+        prompt_version="hint_v1_n1",
+        config_hash="h" * 64,
+        input_content_hash="i" * 64,
+    )
+    turn_id, created = turns.add(
+        session_id=session_id,
+        level=1,
+        hint_text="What structure does finiteness give you?",
+        job_id=job_id,
+        guard_passed=False,
+        guard_violations=[{"check": "technique_name", "level": 1, "detail": "mentioned induction"}],
+        retrieval_context_ids=["pu-1", "pu-2"],
+    )
+    same_turn_id, created_again = turns.add(
+        session_id=session_id,
+        level=1,
+        hint_text="ignored duplicate",
+        job_id=job_id,
+        guard_passed=True,
+        guard_violations=[],
+        retrieval_context_ids=[],
+    )
+
+    assert created and not created_again and same_turn_id == turn_id
+    turn = turns.get(turn_id)
+    assert turn is not None
+    assert json.loads(turn["guard_violations_json"])[0]["check"] == "technique_name"
+    assert json.loads(turn["retrieval_context_ids_json"]) == ["pu-1", "pu-2"]
+    sessions.mark_unblocked(session_id, 1, "The question exposed the missing invariant.")
+    session = sessions.get(session_id)
+    assert session is not None
+    assert session["status"] == "unblocked"
+    assert session["unlock_level"] == 1
+    assert len(sessions.list_all(project_id=ids["project_id"])) == 1
+    assert [row["id"] for row in turns.list_for_session(session_id)] == [turn_id]
 
 
 def test_proof_units_and_technique_cards_roundtrip(db: Database, config: AppConfig) -> None:

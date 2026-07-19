@@ -553,6 +553,129 @@ class ProviderCallsRepo:
         )
 
 
+class SocraticSessionsRepo:
+    def __init__(self, conn: sqlite3.Connection):
+        self._conn = conn
+
+    def create(
+        self,
+        *,
+        project_id: str,
+        statement: str,
+        user_progress: str,
+        collection: str | None = None,
+        session_id: str | None = None,
+    ) -> str:
+        new_id = session_id or _uuid()
+        with self._conn:
+            self._conn.execute(
+                "INSERT INTO socratic_sessions "
+                "(id, project_id, statement, user_progress, collection) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (new_id, project_id, statement, user_progress, collection),
+            )
+        return new_id
+
+    def get(self, session_id: str) -> sqlite3.Row | None:
+        return self._conn.execute(
+            "SELECT * FROM socratic_sessions WHERE id=?",
+            (session_id,),
+        ).fetchone()
+
+    def list_all(self, *, project_id: str | None = None) -> list[sqlite3.Row]:
+        if project_id is None:
+            return list(
+                self._conn.execute("SELECT * FROM socratic_sessions ORDER BY created_at, id")
+            )
+        return list(
+            self._conn.execute(
+                "SELECT * FROM socratic_sessions WHERE project_id=? ORDER BY created_at, id",
+                (project_id,),
+            )
+        )
+
+    def set_status(self, session_id: str, status: str) -> None:
+        with self._conn:
+            cursor = self._conn.execute(
+                "UPDATE socratic_sessions SET status=?, updated_at=datetime('now') WHERE id=?",
+                (status, session_id),
+            )
+        if cursor.rowcount == 0:
+            raise KeyError(f"socratic session not found: {session_id}")
+
+    def mark_unblocked(self, session_id: str, level: int, note: str | None = None) -> None:
+        if not 1 <= level <= 4:
+            raise ValueError("unlock level must be between 1 and 4")
+        with self._conn:
+            cursor = self._conn.execute(
+                "UPDATE socratic_sessions SET status='unblocked', unlock_level=?, "
+                "unlock_note=?, updated_at=datetime('now') WHERE id=?",
+                (level, note, session_id),
+            )
+        if cursor.rowcount == 0:
+            raise KeyError(f"socratic session not found: {session_id}")
+
+
+class SocraticTurnsRepo:
+    def __init__(self, conn: sqlite3.Connection):
+        self._conn = conn
+
+    def add(
+        self,
+        *,
+        session_id: str,
+        level: int,
+        hint_text: str,
+        job_id: str,
+        guard_passed: bool,
+        guard_violations: list[dict[str, object]],
+        retrieval_context_ids: list[str],
+        turn_id: str | None = None,
+    ) -> tuple[str, bool]:
+        existing = self.get_for_level(session_id, level)
+        if existing is not None:
+            return str(existing["id"]), False
+        new_id = turn_id or _uuid()
+        with self._conn:
+            self._conn.execute(
+                "INSERT INTO socratic_turns "
+                "(id, session_id, level, hint_text, job_id, guard_passed, "
+                "guard_violations_json, retrieval_context_ids_json) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    new_id,
+                    session_id,
+                    level,
+                    hint_text,
+                    job_id,
+                    int(guard_passed),
+                    json.dumps(guard_violations, sort_keys=True),
+                    json.dumps(retrieval_context_ids),
+                ),
+            )
+        return new_id, True
+
+    def get(self, turn_id: str) -> sqlite3.Row | None:
+        return self._conn.execute(
+            "SELECT * FROM socratic_turns WHERE id=?",
+            (turn_id,),
+        ).fetchone()
+
+    def get_for_level(self, session_id: str, level: int) -> sqlite3.Row | None:
+        return self._conn.execute(
+            "SELECT * FROM socratic_turns WHERE session_id=? AND level=?",
+            (session_id, level),
+        ).fetchone()
+
+    def list_for_session(self, session_id: str) -> list[sqlite3.Row]:
+        return list(
+            self._conn.execute(
+                "SELECT * FROM socratic_turns WHERE session_id=? ORDER BY level, created_at, id",
+                (session_id,),
+            )
+        )
+
+
 class EvaluationExamplesRepo:
     def __init__(self, conn: sqlite3.Connection):
         self._conn = conn
