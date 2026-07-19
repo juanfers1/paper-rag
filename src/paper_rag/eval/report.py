@@ -6,6 +6,7 @@ import json
 
 from paper_rag.db import EvaluationRunsRepo
 from paper_rag.errors import EvalError
+from paper_rag.retrieval import EXPERIMENTAL_GATE_WARNING
 
 
 def render_report(eval_run_id: int, *, runs_repo: EvaluationRunsRepo) -> str:
@@ -25,9 +26,21 @@ def render_report(eval_run_id: int, *, runs_repo: EvaluationRunsRepo) -> str:
     if not bool(run["fallback_disabled"]):
         warnings.append("Fallback was not disabled; this violates the evaluation invariant.")
     persisted_examples = len({row["evaluation_example_id"] for row in result_rows})
+    is_fusion = run["task_name"] == "retrieval-fusion"
+    if is_fusion:
+        warnings.append(f"EXPERIMENTAL gate: {EXPERIMENTAL_GATE_WARNING}")
+        if metrics.get("gate_observe_mode"):
+            warnings.append(
+                "The experimental gate ran in observe mode; zero abstentions are not "
+                "a calibrated result."
+            )
 
     lines = [
-        f"# Evaluation report — run {eval_run_id}",
+        (
+            f"# EXPERIMENTAL fusion evaluation report — run {eval_run_id}"
+            if is_fusion
+            else f"# Evaluation report — run {eval_run_id}"
+        ),
         "",
         f"- Dataset: `{run['dataset_name']}-{run['dataset_version']}`",
         f"- Split: `{run['split']}`",

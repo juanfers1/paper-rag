@@ -23,6 +23,7 @@ from paper_rag.eval import (
     FusionEvalDeps,
     import_dataset,
     render_comparison,
+    render_report,
     run_retrieval_baseline,
     run_retrieval_fusion,
 )
@@ -441,3 +442,6 @@ def test_e2e_baseline_and_fusion_runs_render_comparison(tmp_path: Path) -> None:
     assert "retrieval-fusion" in markdown
     assert "Per-signal contribution" in markdown
     assert "Gate settings" in markdown
+    fusion_report = render_report(fusion_run, runs_repo=runs)
+    assert "EXPERIMENTAL fusion evaluation report" in fusion_report
+    assert "observe mode" in fusion_report

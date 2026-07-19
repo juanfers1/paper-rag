@@ -4,7 +4,8 @@ RAG local y trazable para artículos: PDF → chunks → embeddings locales → 
 retrieval → respuesta con fuentes. PR-0 añade configuración validada, SQLite canónico,
 dos protocolos de modelos, políticas por colección y un harness de evaluación reproducible.
 PR-1 añade segmentación en ProofUnits, validación humana ciega, fichas de técnica y golden
-sets con positivos a nivel de prueba.
+sets con positivos a nivel de prueba. PR-2 añade tres retrievals locales, fusión RRF,
+un relevance gate experimental y comparación reproducible contra el baseline.
 
 ## Requisitos e instalación
 
@@ -67,6 +68,25 @@ paper-rag eval run analogies-v1 --task retrieval-baseline
 Los positivos sin correspondencia verificable quedan en `needs-annotation.jsonl`; la
 migración nunca adivina. Consulte el
 [`runbook ×50`](docs/runbooks/pr1-segmentation-x50.md) para el ciclo operativo completo.
+
+## Retrieval fusionado y gate experimental
+
+Sincronice los índices derivados y ejecute baseline y fusión sobre el mismo dataset/split:
+
+```bash
+paper-rag index rebuild-lexical
+paper-rag index sync-statements
+paper-rag index sync-techniques
+paper-rag eval run analogies-v1 --task retrieval-baseline
+paper-rag eval run analogies-v1 --task retrieval-fusion
+paper-rag eval compare BASELINE_RUN FUSION_RUN
+paper-rag eval calibrate-gate FUSION_RUN
+```
+
+El gate se entrega en modo de observación y nunca aplica automáticamente los thresholds del
+sweep. `ask` conserva `baseline` como default; `--mode fusion` permite probar el nuevo flujo. Si
+el gate se abstiene, se registra un job trazable y no se construye ni llama ningún provider.
+Consulte el [`runbook de PR-2`](docs/runbooks/pr2-reevaluation.md).
 
 ## Evaluación
 
@@ -139,6 +159,6 @@ ZDR. La política filtra esas restricciones y las capacidades antes de elegir un
 - Un `STATEMENT_ELABORATED` nunca equivale a `PROOF_VERIFIED`; la guardia de dominio
   exige compilación, cero goals, auditoría de axiomas y hashes iguales.
 
-Fuera de PR-1: GUI, OCR, conceptos/discovery, arXiv/Semantic Scholar, RRF/fusión de tres
-retrievals, relevance gate, taxonomía final, Lean completo, MCP y despliegue remoto. Consulte
+Fuera de PR-2: GUI, OCR, conceptos/discovery, arXiv/Semantic Scholar, gate definitivo,
+pesos/fusión aprendida, taxonomía final, Lean completo, MCP y despliegue remoto. Consulte
 [`docs/operating-guide.md`](docs/operating-guide.md) para operar y auditar evaluaciones.

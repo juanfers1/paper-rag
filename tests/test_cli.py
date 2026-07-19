@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import re
 import shutil
+import sqlite3
 from pathlib import Path
 
 import pytest
@@ -256,14 +257,69 @@ def test_cli_pr1_segmentation_cards_and_golden_flow(cli_env) -> None:  # type: i
     imported_v1 = invoke(config, "eval", "import", str(analogies_v1))
     assert imported_v1.exit_code == 0 and "inserted=3" in imported_v1.output
 
+    lexical = invoke(config, "index", "rebuild-lexical")
+    statements = invoke(config, "index", "sync-statements")
+    techniques = invoke(config, "index", "sync-techniques")
+    assert lexical.exit_code == 0 and "lexical:" in lexical.output
+    assert statements.exit_code == 0 and "total=3" in statements.output
+    assert techniques.exit_code == 0 and "total=3" in techniques.output
+
+    baseline = invoke(config, "eval", "run", "analogies-v1", "--task", "retrieval-baseline")
+    fusion = invoke(config, "eval", "run", "analogies-v1", "--task", "retrieval-fusion")
+    assert baseline.exit_code == 0 and fusion.exit_code == 0
+    baseline_id = int(re.search(r"Evaluation run: (\d+)", baseline.output).group(1))
+    fusion_id = int(re.search(r"Evaluation run: (\d+)", fusion.output).group(1))
+    comparison = invoke(config, "eval", "compare", str(baseline_id), str(fusion_id))
+    assert comparison.exit_code == 0 and "Per-signal contribution" in comparison.output
+    assert "Gate settings" in comparison.output
+    calibration = invoke(config, "eval", "calibrate-gate", str(fusion_id))
+    assert calibration.exit_code == 0 and "EXPERIMENTAL gate calibration" in calibration.output
+
+    fused_answer = invoke(config, "ask", "What does Yoneda say?", "--mode", "fusion")
+    assert fused_answer.exit_code == 0
+    assert "universal property" in fused_answer.output
+    assert "record_id=" in fused_answer.output
+
+
+def test_cli_fusion_abstains_without_constructing_or_calling_provider(
+    cli_env,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:  # type: ignore[no-untyped-def]
+    def forbidden_registry(*args, **kwargs):  # type: ignore[no-untyped-def]
+        raise AssertionError("provider registry must stay lazy on gate abstention")
+
+    monkeypatch.setattr(cli.Runtime, "registry", forbidden_registry)
+    result = invoke(cli_env["config"], "ask", "No indexed evidence", "--mode", "fusion")
+    assert result.exit_code == 0
+    assert "experimental relevance gate" in result.output
+    assert "abstained (no_candidates)" in result.output
+    assert "provider_call=skipped" in result.output
+
+    connection = sqlite3.connect(cli_env["root"] / "data.sqlite3")
+    connection.row_factory = sqlite3.Row
+    assert connection.execute("SELECT COUNT(*) FROM provider_calls").fetchone()[0] == 0
+    job = connection.execute("SELECT * FROM jobs WHERE task_name='ask'").fetchone()
+    assert job is not None and job["status"] == "succeeded"
+    metadata = json.loads(job["metadata_json"])
+    assert metadata["provider_call_skipped"] is True
+    assert metadata["gate_decision"]["abstain"] is True
+    connection.close()
+
 
 @pytest.mark.parametrize(
     "args",
     [
         ("add-pdfs-dir", "missing"),
         ("eval", "run", "missing-v0", "--task", "retrieval-baseline"),
+        ("eval", "run", "missing-v0", "--task", "retrieval-fusion"),
         ("eval", "report", "999"),
+        ("eval", "calibrate-gate", "999"),
+        ("eval", "compare", "1"),
         ("eval", "export-blind", "999", "--output", "blind.jsonl"),
+        ("index", "rebuild-lexical", "unexpected"),
+        ("index", "sync-statements", "unexpected"),
+        ("index", "sync-techniques", "unexpected"),
+        ("ask", "question", "--mode", "invalid"),
     ],
 )
 def test_cli_failure_paths_are_actionable(cli_env, args: tuple[str, ...]) -> None:  # type: ignore[no-untyped-def]

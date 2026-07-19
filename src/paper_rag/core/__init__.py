@@ -7,6 +7,7 @@ from paper_rag.core.embeddings import (
 )
 from paper_rag.core.ingest import ingest_pdf
 from paper_rag.core.models import (
+    AbstentionAnswer,
     AddReport,
     Answer,
     Chunk,
@@ -19,6 +20,7 @@ from paper_rag.core.retrieval import retrieve
 from paper_rag.core.vectorstore import VectorStore
 
 __all__ = [
+    "AbstentionAnswer",
     "AddReport",
     "Answer",
     "AskDeps",
