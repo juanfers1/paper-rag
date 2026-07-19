@@ -502,7 +502,7 @@ def golden_migrate(
     )
     console.print(
         f"Mapped={report.mapped} needs_annotation={report.needs_annotation} "
-        f"skipped_no_match={report.skipped_no_match_cases} output={output}"
+        f"carried_no_match={report.skipped_no_match_cases} output={output}"
     )
 
 

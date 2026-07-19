@@ -2,6 +2,7 @@ from paper_rag.db.bootstrap import ensure_bootstrap
 from paper_rag.db.database import Database
 from paper_rag.db.repos import (
     CollectionsRepo,
+    CorrectionFields,
     EvalDatasetsRepo,
     EvalRunsRepo,
     EvaluationExamplesRepo,
@@ -12,6 +13,7 @@ from paper_rag.db.repos import (
     ProofUnitsRepo,
     ProviderCallsRepo,
     RetrievalRunsRepo,
+    ReviewVerdict,
     SourceDocumentsRepo,
     TechniqueCardsRepo,
 )
@@ -19,6 +21,7 @@ from paper_rag.db.repos import (
 __all__ = [
     "Database",
     "CollectionsRepo",
+    "CorrectionFields",
     "EvalDatasetsRepo",
     "EvalRunsRepo",
     "EvaluationExamplesRepo",
@@ -29,6 +32,7 @@ __all__ = [
     "ProviderCallsRepo",
     "ProofUnitsRepo",
     "RetrievalRunsRepo",
+    "ReviewVerdict",
     "SourceDocumentsRepo",
     "TechniqueCardsRepo",
     "ensure_bootstrap",

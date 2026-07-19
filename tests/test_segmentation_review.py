@@ -92,13 +92,13 @@ tasks:
         runs=runs,
         repo_root=Path(__file__).resolve().parents[1],
     )
-    return paper, unit_ids, units, runs, deps
+    return paper, unit_ids, units, runs, deps, database
 
 
 def test_blind_review_validates_three_units_and_persists_precision(
     tmp_path: Path,
 ) -> None:
-    _, unit_ids, units, runs, deps = review_env(tmp_path)
+    _, unit_ids, units, runs, deps, _ = review_env(tmp_path)
     exported = tmp_path / "review.jsonl"
     assert export_review(exported, deps=deps) == 3
     export_text = exported.read_text()
@@ -140,7 +140,7 @@ def test_blind_review_validates_three_units_and_persists_precision(
 
 
 def test_invalid_review_rejects_unit_and_fails_precision_threshold(tmp_path: Path) -> None:
-    _, unit_ids, units, runs, deps = review_env(tmp_path)
+    _, unit_ids, units, runs, deps, _ = review_env(tmp_path)
     decision = tmp_path / "invalid.jsonl"
     decision.write_text(
         json.dumps(
@@ -161,7 +161,7 @@ def test_invalid_review_rejects_unit_and_fails_precision_threshold(tmp_path: Pat
 
 
 def test_invalid_correction_does_not_partially_apply_prior_decisions(tmp_path: Path) -> None:
-    _, unit_ids, units, _, deps = review_env(tmp_path)
+    _, unit_ids, units, _, deps, database = review_env(tmp_path)
     decisions = tmp_path / "invalid-correction.jsonl"
     decisions.write_text(
         json.dumps(
@@ -186,3 +186,67 @@ def test_invalid_correction_does_not_partially_apply_prior_decisions(tmp_path: P
     with pytest.raises(EvalError, match="corrected spans are invalid"):
         import_review(decisions, deps=deps)
     assert units.get(unit_ids[0])["status"] == "proposed"
+    assert units.get(unit_ids[1])["status"] == "proposed"
+    row = database.connect().execute("SELECT COUNT(*) AS n FROM evaluation_runs").fetchone()
+    assert row["n"] == 0  # no evaluation run recorded for a rejected review file
+
+
+def test_fix_colliding_with_existing_unit_raises_eval_error_and_applies_nothing(
+    tmp_path: Path,
+) -> None:
+    """PR-2 finding G.2a: a fix to another unit's boundaries must not surface a
+    raw IntegrityError; it is an EvalError naming both unit ids and the review_id."""
+    _, unit_ids, units, _, deps, database = review_env(tmp_path)
+    decisions = tmp_path / "collision.jsonl"
+    decisions.write_text(
+        json.dumps(
+            {
+                "review_id": unit_ids[0],
+                "verdict": "fix",
+                "reviewer": "owner",
+                "corrected_statement_span": [50, 60],
+                "corrected_proof_span": [61, 90],
+            }
+        )
+        + "\n"
+    )
+    with pytest.raises(EvalError) as excinfo:
+        import_review(decisions, deps=deps)
+    assert unit_ids[0] in str(excinfo.value)  # the review being applied
+    assert unit_ids[1] in str(excinfo.value)  # the existing unit at those boundaries
+    assert units.get(unit_ids[0])["status"] == "proposed"
+    assert units.get(unit_ids[1])["status"] == "proposed"
+    row = database.connect().execute("SELECT COUNT(*) AS n FROM evaluation_runs").fetchone()
+    assert row["n"] == 0
+
+
+def test_two_fixes_colliding_on_the_same_new_unit_raise_eval_error(tmp_path: Path) -> None:
+    """PR-2 finding G.2b: two fix verdicts in one file mapping to the same new unit id
+    collide with each other, not with a stored unit; validation must catch it upfront."""
+    _, unit_ids, units, _, deps, database = review_env(tmp_path)
+    lines = [
+        {
+            "review_id": unit_ids[0],
+            "verdict": "fix",
+            "reviewer": "owner",
+            "corrected_statement_span": [150, 160],
+            "corrected_proof_span": [161, 190],
+        },
+        {
+            "review_id": unit_ids[1],
+            "verdict": "fix",
+            "reviewer": "owner",
+            "corrected_statement_span": [150, 160],
+            "corrected_proof_span": [161, 190],
+        },
+    ]
+    decisions = tmp_path / "double-fix.jsonl"
+    decisions.write_text("".join(json.dumps(row) + "\n" for row in lines))
+    with pytest.raises(EvalError) as excinfo:
+        import_review(decisions, deps=deps)
+    assert unit_ids[0] in str(excinfo.value)
+    assert unit_ids[1] in str(excinfo.value)
+    assert units.get(unit_ids[0])["status"] == "proposed"
+    assert units.get(unit_ids[1])["status"] == "proposed"
+    row = database.connect().execute("SELECT COUNT(*) AS n FROM evaluation_runs").fetchone()
+    assert row["n"] == 0
