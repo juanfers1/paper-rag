@@ -93,11 +93,64 @@ class ChunkingConfig(BaseModel):
         return self
 
 
+RetrievalSignalName = Literal["statement", "technique", "lexical"]
+
+
+def _default_signals() -> list[RetrievalSignalName]:
+    return ["statement", "technique", "lexical"]
+
+
+class FusionConfig(BaseModel):
+    """RRF fusion settings (ADR-019). ``k`` is the standard RRF constant."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    k: int = Field(default=60, gt=0)
+    signals: list[RetrievalSignalName] = Field(
+        default_factory=_default_signals,
+        min_length=1,
+    )
+
+    @model_validator(mode="after")
+    def _unique_signals(self) -> "FusionConfig":
+        if len(set(self.signals)) != len(self.signals):
+            raise ValueError("retrieval.fusion.signals must not contain duplicates")
+        return self
+
+
+class GateConfig(BaseModel):
+    """Experimental relevance/abstention gate settings (ADR-021).
+
+    Defaults are observe mode: thresholds that never abstain a non-empty fused
+    result, so score/support decisions are recorded without changing behavior
+    until the owner calibrates them from a dev-split sweep. No candidates still
+    abstains because there is no grounding to send to a provider.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    min_fused_score: float = Field(default=0.0, ge=0)
+    min_signals: int = Field(default=1, ge=1)
+    enabled: bool = True
+
+
 class RetrievalConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     top_k: int = Field(default=5, gt=0)
     embedder: str = "bge-small-en-v1.5"
+    mode: Literal["baseline", "fusion"] = "baseline"
+    fusion: FusionConfig = FusionConfig()
+    gate: GateConfig = GateConfig()
+
+    @model_validator(mode="after")
+    def _gate_thresholds_reachable(self) -> "RetrievalConfig":
+        if self.gate.min_signals > len(self.fusion.signals):
+            raise ValueError(
+                f"retrieval.gate.min_signals ({self.gate.min_signals}) exceeds the "
+                f"number of configured fusion signals ({len(self.fusion.signals)})"
+            )
+        return self
 
 
 class PathsConfig(BaseModel):

@@ -1,4 +1,10 @@
 from paper_rag.eval.blind_review import export_blind, import_scores
+from paper_rag.eval.compare import render_comparison
+from paper_rag.eval.fusion_runner import (
+    FUSION_PROMPT_VERSION,
+    FusionEvalDeps,
+    run_retrieval_fusion,
+)
 from paper_rag.eval.importer import ImportReport, import_dataset
 from paper_rag.eval.migrate_golden import (
     MigrationDeps,
@@ -17,6 +23,8 @@ from paper_rag.eval.schemas import (
 __all__ = [
     "AnalogyExample",
     "BlindReviewScore",
+    "FUSION_PROMPT_VERSION",
+    "FusionEvalDeps",
     "HintProblemExample",
     "HintProblemPayload",
     "ImportReport",
@@ -27,6 +35,8 @@ __all__ = [
     "import_scores",
     "migrate_golden_to_proof_ids",
     "render_report",
+    "render_comparison",
     "run_model_output",
     "run_retrieval_baseline",
+    "run_retrieval_fusion",
 ]

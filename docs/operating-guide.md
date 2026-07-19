@@ -97,3 +97,16 @@ La segmentación, revisión humana, extracción de fichas y migración del golde
 paso a paso en [`runbooks/pr1-segmentation-x50.md`](runbooks/pr1-segmentation-x50.md). El flujo es
 reanudable por artículo/unidad y conserva los PDFs originales porque los offsets de ProofUnit se
 interpretan contra el texto de la versión de parser registrada.
+
+## 8. Operación PR-2
+
+Los índices `chunk_fts`, `statements` y `technique_cards_idx` son estado derivado y regenerable.
+Manténgalos con `paper-rag index rebuild-lexical|sync-statements|sync-techniques`. La evaluación
+`retrieval-fusion` persiste los tres ranklists, candidatos RRF, rangos por señal, decisión del gate
+y snapshot completo de sus thresholds. `eval compare` solo admite el mismo dataset/split y muestra
+la procedencia por columna; `eval calibrate-gate` produce una curva dev que nunca modifica config.
+
+El modo predeterminado de `ask` sigue siendo baseline. En `--mode fusion`, una abstención termina
+antes de construir el registry del provider: queda un job `ask` exitoso con la decisión en
+metadata y cero filas nuevas en `provider_calls`. El procedimiento completo está en
+[`runbooks/pr2-reevaluation.md`](runbooks/pr2-reevaluation.md).

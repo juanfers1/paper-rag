@@ -48,8 +48,24 @@ def db(tmp_path: Path) -> Database:
 
 def test_migrate_from_empty_then_idempotent(tmp_path: Path) -> None:
     d = Database(tmp_path / "t.sqlite3")
-    assert d.migrate() == ["0001_init", "0002_eval_provenance", "0003_proof_units"]
+    assert d.migrate() == [
+        "0001_init",
+        "0002_eval_provenance",
+        "0003_proof_units",
+        "0004_lexical_index",
+    ]
     assert d.migrate() == []
+    # chunk_fts accepts the ADR-018 delete-then-insert idiom and BM25 queries.
+    conn = d.connect()
+    conn.execute(
+        "INSERT INTO chunk_fts (chunk_id, paper_id, chunk_index, start_index, "
+        "parser_version, text) VALUES ('p:0000', 'p', 0, 0, 'v0', 'hello world')"
+    )
+    rows = conn.execute(
+        "SELECT chunk_id FROM chunk_fts WHERE chunk_fts MATCH ? ORDER BY bm25(chunk_fts)",
+        ('"hello"',),
+    ).fetchall()
+    assert [row["chunk_id"] for row in rows] == ["p:0000"]
 
 
 def test_migrate_pr0_database_to_pr1(tmp_path: Path) -> None:
@@ -63,8 +79,28 @@ def test_migrate_pr0_database_to_pr1(tmp_path: Path) -> None:
     assert old.migrate() == ["0001_init", "0002_eval_provenance"]
     old.close()
     upgraded = Database(path, migrations_dir=migrations)
-    assert upgraded.migrate() == ["0003_proof_units"]
+    assert upgraded.migrate() == ["0003_proof_units", "0004_lexical_index"]
     assert upgraded.connect().execute("SELECT COUNT(*) FROM proof_units").fetchone()[0] == 0
+
+
+def test_migrate_pr1_database_to_pr2(tmp_path: Path) -> None:
+    migrations = Path(__file__).resolve().parents[1] / "migrations"
+    pr1_migrations = tmp_path / "pr1-migrations"
+    pr1_migrations.mkdir()
+    for name in ("0001_init.sql", "0002_eval_provenance.sql", "0003_proof_units.sql"):
+        shutil.copyfile(migrations / name, pr1_migrations / name)
+    path = tmp_path / "upgrade.sqlite3"
+    old = Database(path, migrations_dir=pr1_migrations)
+    assert old.migrate() == ["0001_init", "0002_eval_provenance", "0003_proof_units"]
+    old.close()
+    upgraded = Database(path, migrations_dir=migrations)
+    assert upgraded.migrate() == ["0004_lexical_index"]
+    table = (
+        upgraded.connect()
+        .execute("SELECT name FROM sqlite_master WHERE type='table' AND name='chunk_fts'")
+        .fetchone()
+    )
+    assert table is not None
 
 
 def test_foreign_keys_enforced(db: Database) -> None:

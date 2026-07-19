@@ -3,10 +3,46 @@
 import json
 import sqlite3
 import uuid
+from typing import TypedDict
 
 
 def _uuid() -> str:
     return uuid.uuid4().hex
+
+
+class CorrectionFields(TypedDict):
+    """Corrected ProofUnit boundaries from a ``fix`` review verdict."""
+
+    new_unit_id: str
+    statement_text: str
+    proof_text: str
+    char_start: int
+    char_end: int
+    statement_char_start: int
+    statement_char_end: int
+    proof_char_start: int
+    proof_char_end: int
+
+
+class ReviewVerdict(TypedDict):
+    """One blind-review decision to apply; ``correction`` is set only for ``fix``."""
+
+    unit_id: str
+    status: str
+    review_metadata: dict[str, object]
+    correction: CorrectionFields | None
+
+
+class RetrievalResultInput(TypedDict):
+    """One retrieval row for atomic per-example evaluation persistence."""
+
+    example_id: str
+    rank: int | None
+    candidate_id: str | None
+    candidate_source_id: str | None
+    score: float | None
+    signal: str
+    metadata: dict[str, object]
 
 
 class CollectionsRepo:
@@ -270,6 +306,25 @@ class ProofUnitsRepo:
             )
         )
 
+    def _set_review_row(
+        self,
+        unit_id: str,
+        *,
+        status: str,
+        review_metadata: dict[str, object],
+    ) -> None:
+        """UPDATE without committing; the caller owns the transaction."""
+        row = self.get(unit_id)
+        if row is None:
+            raise KeyError(f"proof unit not found: {unit_id}")
+        metadata = json.loads(row["metadata_json"] or "{}")
+        metadata.update(review_metadata)
+        self._conn.execute(
+            "UPDATE proof_units SET status=?, metadata_json=?, "
+            "updated_at=datetime('now') WHERE id=?",
+            (status, json.dumps(metadata, sort_keys=True), unit_id),
+        )
+
     def set_review(
         self,
         unit_id: str,
@@ -277,17 +332,43 @@ class ProofUnitsRepo:
         status: str,
         review_metadata: dict[str, object],
     ) -> None:
+        with self._conn:
+            self._set_review_row(unit_id, status=status, review_metadata=review_metadata)
+
+    def _correct_and_validate_row(
+        self,
+        unit_id: str,
+        *,
+        correction: CorrectionFields,
+        review_metadata: dict[str, object],
+    ) -> str:
+        """UPDATE without committing; the caller owns the transaction."""
         row = self.get(unit_id)
         if row is None:
             raise KeyError(f"proof unit not found: {unit_id}")
         metadata = json.loads(row["metadata_json"] or "{}")
         metadata.update(review_metadata)
-        with self._conn:
-            self._conn.execute(
-                "UPDATE proof_units SET status=?, metadata_json=?, "
-                "updated_at=datetime('now') WHERE id=?",
-                (status, json.dumps(metadata, sort_keys=True), unit_id),
-            )
+        metadata["corrected_from"] = unit_id
+        self._conn.execute(
+            "UPDATE proof_units SET id=?, statement_text=?, proof_text=?, char_start=?, "
+            "char_end=?, statement_char_start=?, statement_char_end=?, proof_char_start=?, "
+            "proof_char_end=?, status='validated', metadata_json=?, "
+            "updated_at=datetime('now') WHERE id=?",
+            (
+                correction["new_unit_id"],
+                correction["statement_text"],
+                correction["proof_text"],
+                correction["char_start"],
+                correction["char_end"],
+                correction["statement_char_start"],
+                correction["statement_char_end"],
+                correction["proof_char_start"],
+                correction["proof_char_end"],
+                json.dumps(metadata, sort_keys=True),
+                unit_id,
+            ),
+        )
+        return correction["new_unit_id"]
 
     def correct_and_validate(
         self,
@@ -304,33 +385,46 @@ class ProofUnitsRepo:
         proof_char_end: int,
         review_metadata: dict[str, object],
     ) -> str:
-        row = self.get(unit_id)
-        if row is None:
-            raise KeyError(f"proof unit not found: {unit_id}")
-        metadata = json.loads(row["metadata_json"] or "{}")
-        metadata.update(review_metadata)
-        metadata["corrected_from"] = unit_id
+        correction: CorrectionFields = {
+            "new_unit_id": new_unit_id,
+            "statement_text": statement_text,
+            "proof_text": proof_text,
+            "char_start": char_start,
+            "char_end": char_end,
+            "statement_char_start": statement_char_start,
+            "statement_char_end": statement_char_end,
+            "proof_char_start": proof_char_start,
+            "proof_char_end": proof_char_end,
+        }
         with self._conn:
-            self._conn.execute(
-                "UPDATE proof_units SET id=?, statement_text=?, proof_text=?, char_start=?, "
-                "char_end=?, statement_char_start=?, statement_char_end=?, proof_char_start=?, "
-                "proof_char_end=?, status='validated', metadata_json=?, "
-                "updated_at=datetime('now') WHERE id=?",
-                (
-                    new_unit_id,
-                    statement_text,
-                    proof_text,
-                    char_start,
-                    char_end,
-                    statement_char_start,
-                    statement_char_end,
-                    proof_char_start,
-                    proof_char_end,
-                    json.dumps(metadata, sort_keys=True),
-                    unit_id,
-                ),
+            return self._correct_and_validate_row(
+                unit_id,
+                correction=correction,
+                review_metadata=review_metadata,
             )
-        return new_unit_id
+
+    def apply_review_verdicts(self, verdicts: list[ReviewVerdict]) -> None:
+        """Apply every blind-review verdict in ONE transaction.
+
+        Callers must validate all corrections (including boundary collisions)
+        before invoking this, so a bad verdict can never leave earlier
+        decisions partially applied (PR-2 review finding G.2b).
+        """
+        with self._conn:
+            for verdict in verdicts:
+                correction = verdict["correction"]
+                if correction is None:
+                    self._set_review_row(
+                        verdict["unit_id"],
+                        status=verdict["status"],
+                        review_metadata=verdict["review_metadata"],
+                    )
+                else:
+                    self._correct_and_validate_row(
+                        verdict["unit_id"],
+                        correction=correction,
+                        review_metadata=verdict["review_metadata"],
+                    )
 
     def count_by_status(self, status: str) -> int:
         row = self._conn.execute(
@@ -637,25 +731,51 @@ class EvaluationRunsRepo:
         signal: str,
         metadata: dict | None = None,
     ) -> int:
+        return self.add_results(
+            run_id=run_id,
+            rows=[
+                RetrievalResultInput(
+                    example_id=example_id,
+                    rank=rank,
+                    candidate_id=candidate_id,
+                    candidate_source_id=candidate_source_id,
+                    score=score,
+                    signal=signal,
+                    metadata=metadata or {},
+                )
+            ],
+        )[0]
+
+    def add_results(
+        self,
+        *,
+        run_id: int,
+        rows: list[RetrievalResultInput],
+    ) -> list[int]:
+        """Insert one example's result rows in a single transaction."""
+
+        result_ids: list[int] = []
         with self._conn:
-            cur = self._conn.execute(
-                "INSERT INTO retrieval_results (evaluation_run_id, evaluation_example_id, "
-                "rank, candidate_id, candidate_source_id, score, signal, metadata_json) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                (
-                    run_id,
-                    example_id,
-                    rank,
-                    candidate_id,
-                    candidate_source_id,
-                    score,
-                    signal,
-                    json.dumps(metadata or {}, sort_keys=True),
-                ),
-            )
-        if cur.lastrowid is None:
-            raise RuntimeError("SQLite did not return an evaluation result id")
-        return cur.lastrowid
+            for row in rows:
+                cur = self._conn.execute(
+                    "INSERT INTO retrieval_results (evaluation_run_id, evaluation_example_id, "
+                    "rank, candidate_id, candidate_source_id, score, signal, metadata_json) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        run_id,
+                        row["example_id"],
+                        row["rank"],
+                        row["candidate_id"],
+                        row["candidate_source_id"],
+                        row["score"],
+                        row["signal"],
+                        json.dumps(row["metadata"], sort_keys=True),
+                    ),
+                )
+                if cur.lastrowid is None:
+                    raise RuntimeError("SQLite did not return an evaluation result id")
+                result_ids.append(cur.lastrowid)
+        return result_ids
 
     def results(self, run_id: int) -> list[sqlite3.Row]:
         return list(

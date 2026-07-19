@@ -6,7 +6,7 @@ import functools
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal, cast
 
 import typer
 import yaml
@@ -16,7 +16,9 @@ from rich.table import Table
 from paper_rag.cards import CARD_PROMPT_VERSION, CardDeps, extract_cards
 from paper_rag.config import AppConfig, load_env, missing_provider_secrets
 from paper_rag.core import (
+    AbstentionAnswer,
     AskDeps,
+    Embedder,
     SentenceTransformerEmbedder,
     VectorStore,
     ask,
@@ -37,17 +39,36 @@ from paper_rag.db import (
 )
 from paper_rag.errors import ConfigError, EvalError, PaperRagError
 from paper_rag.eval import (
+    FusionEvalDeps,
     MigrationDeps,
     export_blind,
     import_dataset,
     import_scores,
     migrate_golden_to_proof_ids,
+    render_comparison,
     render_report,
     run_model_output,
     run_retrieval_baseline,
+    run_retrieval_fusion,
 )
 from paper_rag.policy import PolicyEngine
 from paper_rag.providers import ProviderRegistry, build_provider_clients
+from paper_rag.retrieval import (
+    STATEMENTS_COLLECTION,
+    TECHNIQUE_CARDS_COLLECTION,
+    ChunkFtsIndex,
+    EmbeddingIndex,
+    FusionDeps,
+    LexicalSignal,
+    StatementSignal,
+    SyncDeps,
+    SyncReport,
+    TechniqueSignal,
+    rebuild_lexical_index,
+    render_gate_calibration,
+    sync_statement_index,
+    sync_technique_index,
+)
 from paper_rag.segmentation import (
     SEGMENT_PROMPT_VERSION,
     ReviewDeps,
@@ -65,6 +86,7 @@ eval_app = typer.Typer(no_args_is_help=True, help="Golden-set evaluation harness
 segment_app = typer.Typer(no_args_is_help=True, help="ProofUnit segmentation and review.")
 cards_app = typer.Typer(no_args_is_help=True, help="Technique-card extraction.")
 golden_app = typer.Typer(no_args_is_help=True, help="Golden-set migration tools.")
+index_app = typer.Typer(no_args_is_help=True, help="Derived retrieval index maintenance.")
 app.add_typer(db_app, name="db")
 app.add_typer(config_app, name="config")
 app.add_typer(providers_app, name="providers")
@@ -72,6 +94,7 @@ app.add_typer(eval_app, name="eval")
 app.add_typer(segment_app, name="segment")
 app.add_typer(cards_app, name="cards")
 app.add_typer(golden_app, name="golden")
+app.add_typer(index_app, name="index")
 
 console = Console()
 
@@ -98,7 +121,10 @@ class Runtime:
     _database: Database | None = field(default=None, init=False)
     _applied_migrations: list[str] = field(default_factory=list, init=False)
     _ids: dict[str, str] | None = field(default=None, init=False)
+    _embedder: Embedder | None = field(default=None, init=False)
     _store: VectorStore | None = field(default=None, init=False)
+    _statements_index: EmbeddingIndex | None = field(default=None, init=False)
+    _cards_index: EmbeddingIndex | None = field(default=None, init=False)
 
     @property
     def config(self) -> AppConfig:
@@ -134,13 +160,40 @@ class Runtime:
         return self._ids
 
     @property
+    def embedder(self) -> Embedder:
+        if self._embedder is None:
+            self._embedder = _make_embedder(self.config.retrieval.embedder)
+        return self._embedder
+
+    @property
     def store(self) -> VectorStore:
         if self._store is None:
             self._store = VectorStore(
                 self.path(self.config.paths.chroma),
-                _make_embedder(self.config.retrieval.embedder),
+                self.embedder,
+                fts=ChunkFtsIndex(self.database.connect()),
             )
         return self._store
+
+    @property
+    def statements_index(self) -> EmbeddingIndex:
+        if self._statements_index is None:
+            self._statements_index = EmbeddingIndex(
+                self.path(self.config.paths.chroma),
+                self.embedder,
+                STATEMENTS_COLLECTION,
+            )
+        return self._statements_index
+
+    @property
+    def cards_index(self) -> EmbeddingIndex:
+        if self._cards_index is None:
+            self._cards_index = EmbeddingIndex(
+                self.path(self.config.paths.chroma),
+                self.embedder,
+                TECHNIQUE_CARDS_COLLECTION,
+            )
+        return self._cards_index
 
     def registry(self, prompt_version: str = "v1") -> ProviderRegistry:
         clients = build_provider_clients(self.config, self.env)
@@ -159,7 +212,7 @@ class Runtime:
         )
 
 
-def _make_embedder(model_name: str):  # type: ignore[no-untyped-def]
+def _make_embedder(model_name: str) -> Embedder:
     return SentenceTransformerEmbedder(model_name)
 
 
@@ -306,6 +359,73 @@ def list_papers(ctx: typer.Context) -> None:
     console.print(f"{len(papers)} paper(s)")
 
 
+def _sync_deps(runtime: Runtime) -> SyncDeps:
+    connection = runtime.database.connect()
+    return SyncDeps(
+        conn=connection,
+        store=runtime.store,
+        proof_units=ProofUnitsRepo(connection),
+        cards=TechniqueCardsRepo(connection),
+        statements_index=runtime.statements_index,
+        cards_index=runtime.cards_index,
+    )
+
+
+def _fusion_deps(runtime: Runtime, *, top_k: int | None = None) -> FusionDeps:
+    connection = runtime.database.connect()
+    proof_units = ProofUnitsRepo(connection)
+    retrieval_config = runtime.config.retrieval.model_copy(
+        update={"top_k": top_k or runtime.config.retrieval.top_k}
+    )
+    return FusionDeps(
+        config=retrieval_config,
+        signals={
+            "statement": StatementSignal(runtime.statements_index, proof_units),
+            "technique": TechniqueSignal(
+                runtime.cards_index,
+                TechniqueCardsRepo(connection),
+                proof_units,
+            ),
+            "lexical": LexicalSignal(ChunkFtsIndex(connection)),
+        },
+        proof_units=proof_units,
+    )
+
+
+def _render_sync_report(name: str, report: SyncReport) -> None:
+    console.print(
+        f"{name}: added={report.added} updated={report.updated} "
+        f"removed={report.removed} total={report.total}"
+    )
+
+
+@index_app.command("rebuild-lexical")
+@cli_errors
+def index_rebuild_lexical(ctx: typer.Context) -> None:
+    _render_sync_report(
+        "lexical",
+        rebuild_lexical_index(deps=_sync_deps(_runtime(ctx))),
+    )
+
+
+@index_app.command("sync-statements")
+@cli_errors
+def index_sync_statements(ctx: typer.Context) -> None:
+    _render_sync_report(
+        "statements",
+        sync_statement_index(deps=_sync_deps(_runtime(ctx))),
+    )
+
+
+@index_app.command("sync-techniques")
+@cli_errors
+def index_sync_techniques(ctx: typer.Context) -> None:
+    _render_sync_report(
+        "techniques",
+        sync_technique_index(deps=_sync_deps(_runtime(ctx))),
+    )
+
+
 @app.command("ask")
 @cli_errors
 def ask_command(
@@ -314,16 +434,28 @@ def ask_command(
     collection: Annotated[str | None, typer.Option("--collection")] = None,
     top_k: Annotated[int | None, typer.Option("--top-k", min=1)] = None,
     prompt_version: Annotated[str, typer.Option("--prompt-version")] = "ask-v1",
+    mode: Annotated[str | None, typer.Option("--mode", help="baseline or fusion")] = None,
 ) -> None:
     runtime = _runtime(ctx)
+    selected_mode_value = mode or runtime.config.retrieval.mode
+    if selected_mode_value not in {"baseline", "fusion"}:
+        raise EvalError("--mode must be baseline or fusion")
+    selected_mode = cast(Literal["baseline", "fusion"], selected_mode_value)
+    connection = runtime.database.connect()
     result = ask(
         question,
         deps=AskDeps(
             store=runtime.store,
             engine=PolicyEngine(runtime.config),
-            providers=runtime.registry(prompt_version=prompt_version),
+            providers=None,
             top_k=top_k or runtime.config.retrieval.top_k,
             collection=collection,
+            mode=selected_mode,
+            fusion=(_fusion_deps(runtime, top_k=top_k) if selected_mode == "fusion" else None),
+            provider_factory=lambda: runtime.registry(prompt_version=prompt_version),
+            jobs=JobsRepo(connection),
+            project_id=runtime.ids["project_id"],
+            prompt_version=prompt_version,
         ),
     )
     console.print(result.text)
@@ -334,10 +466,14 @@ def ask_command(
                 f"- {source.title} ({', '.join(source.authors) or 'unknown authors'}) "
                 f"[{source.paper_id}]"
             )
-    console.print(
-        f"\nrecord_id={result.record_id} requested={result.requested_model_id} "
-        f"effective={result.effective_model_id}"
-    )
+    if isinstance(result, AbstentionAnswer):
+        console.print(f"\ngate={result.gate_decision}")
+        console.print(f"\njob_id={result.job_id} provider_call=skipped")
+    else:
+        console.print(
+            f"\nrecord_id={result.record_id} requested={result.requested_model_id} "
+            f"effective={result.effective_model_id}"
+        )
 
 
 def _segment_deps(
@@ -502,7 +638,7 @@ def golden_migrate(
     )
     console.print(
         f"Mapped={report.mapped} needs_annotation={report.needs_annotation} "
-        f"skipped_no_match={report.skipped_no_match_cases} output={output}"
+        f"carried_no_match={report.skipped_no_match_cases} output={output}"
     )
 
 
@@ -569,6 +705,18 @@ def eval_run(
             repo_root=runtime.config_path.parent,
             proof_units_repo=ProofUnitsRepo(runtime.database.connect()),
         )
+    elif task == "retrieval-fusion":
+        run_id = run_retrieval_fusion(
+            dataset_id,
+            deps=FusionEvalDeps(
+                fusion=_fusion_deps(runtime),
+                examples_repo=examples,
+                runs_repo=runs,
+                config=runtime.config,
+                split=split,
+                repo_root=runtime.config_path.parent,
+            ),
+        )
     elif task == "model-output":
         if models_config is None:
             raise EvalError("--models-config is required for task model-output")
@@ -587,7 +735,7 @@ def eval_run(
             repo_root=runtime.config_path.parent,
         )
     else:
-        raise EvalError("--task must be retrieval-baseline or model-output")
+        raise EvalError("--task must be retrieval-baseline, retrieval-fusion, or model-output")
     console.print(f"Evaluation run: {run_id}")
 
 
@@ -605,6 +753,40 @@ def eval_report(
         output.parent.mkdir(parents=True, exist_ok=True)
         output.write_text(report, encoding="utf-8")
         console.print(f"Wrote report: {output}")
+    console.print(report)
+
+
+@eval_app.command("compare")
+@cli_errors
+def eval_compare(
+    ctx: typer.Context,
+    run_ids: Annotated[list[int], typer.Argument()],
+    output: Annotated[Path | None, typer.Option("--output")] = None,
+) -> None:
+    runtime = _runtime(ctx)
+    _, runs = _eval_repos(runtime)
+    report = render_comparison(run_ids, runs_repo=runs)
+    if output is not None:
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_text(report, encoding="utf-8")
+        console.print(f"Wrote comparison: {output}")
+    console.print(report)
+
+
+@eval_app.command("calibrate-gate")
+@cli_errors
+def eval_calibrate_gate(
+    ctx: typer.Context,
+    run_id: Annotated[int, typer.Argument()],
+    output: Annotated[Path | None, typer.Option("--output")] = None,
+) -> None:
+    runtime = _runtime(ctx)
+    _, runs = _eval_repos(runtime)
+    report = render_gate_calibration(run_id, runs_repo=runs)
+    if output is not None:
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_text(report, encoding="utf-8")
+        console.print(f"Wrote gate calibration: {output}")
     console.print(report)
 
 

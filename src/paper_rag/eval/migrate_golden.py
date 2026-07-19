@@ -23,6 +23,8 @@ class MigrationReport(BaseModel):
 
     mapped: int = Field(ge=0)
     needs_annotation: int = Field(ge=0)
+    # ADR-023: counts no_match cases CARRIED into the v1 output (PR-1 counted them
+    # as dropped; the field name is kept for interface stability).
     skipped_no_match_cases: int = Field(ge=0)
 
 
@@ -41,12 +43,31 @@ def migrate_golden_to_proof_ids(
     migrated: list[str] = []
     annotations: list[str] = []
     mapped = 0
-    skipped_no_match = 0
+    carried_no_match = 0
     for value in examples:
         if not isinstance(value, AnalogyExample):
             raise EvalError("golden migration accepts only analogies-v0 examples")
         if value.no_match:
-            skipped_no_match += 1
+            # ADR-023: v1 carries abstention cases (empty positives) so gate and
+            # abstention metrics have no_match examples to be judged against.
+            carried_no_match += 1
+            migrated.append(
+                canonical_json(
+                    AnalogyExampleV1(
+                        schema_version="v1",
+                        id=value.id,
+                        domain=value.domain,
+                        target_statement=value.target_statement,
+                        expected_techniques=value.expected_techniques,
+                        relevant_sources=[],
+                        hard_negatives=value.hard_negatives,
+                        no_match=True,
+                        pedagogical_rationale=value.pedagogical_rationale,
+                        split=value.split,
+                        metadata={**value.metadata, "migrated_from": "analogies-v0"},
+                    ).model_dump(mode="json")
+                )
+            )
             continue
         proof_sources: list[RelevantProofSource] = []
         seen_proofs: set[str] = set()
@@ -126,5 +147,5 @@ def migrate_golden_to_proof_ids(
     return MigrationReport(
         mapped=mapped,
         needs_annotation=len(annotations),
-        skipped_no_match_cases=skipped_no_match,
+        skipped_no_match_cases=carried_no_match,
     )

@@ -119,7 +119,31 @@ def test_ask_uses_policy_and_returns_source_refs(indexed_store, tmp_path: Path) 
         ),
     )
     assert result.record_id == 42
+    assert set(result.model_dump()) == {
+        "text",
+        "sources",
+        "record_id",
+        "requested_model_id",
+        "effective_model_id",
+    }
     assert result.sources[0].paper_id == papers[0].id
     assert "[1]" in result.text
     assert registry.requests[0].task == "ask"
     assert registry.requests[0].metadata["retrieval_context_ids"]
+    expected_hits = retrieve(
+        store,
+        "How does the Yoneda lemma use a universal property?",
+        3,
+    )
+    expected_context = "\n\n".join(
+        f"[{index}] {hit.title} ({', '.join(hit.authors) or 'unknown authors'})\n"
+        f"chunk={hit.chunk_id}\n{hit.text}"
+        for index, hit in enumerate(expected_hits, start=1)
+    )
+    assert registry.requests[0].messages[0].content == (
+        "Question:\nHow does the Yoneda lemma use a universal property?\n\n"
+        f"Paper excerpts:\n{expected_context}"
+    )
+    assert registry.requests[0].metadata == {
+        "retrieval_context_ids": [hit.chunk_id for hit in expected_hits]
+    }

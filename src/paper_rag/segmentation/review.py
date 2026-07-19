@@ -14,8 +14,10 @@ from pydantic import ValidationError
 from paper_rag.config import PARSER_VERSION, AppConfig, canonical_json, stable_hash
 from paper_rag.core import ingest_pdf
 from paper_rag.db import (
+    CorrectionFields,
     EvaluationRunsRepo,
     ProofUnitsRepo,
+    ReviewVerdict,
     SourceDocumentsRepo,
 )
 from paper_rag.errors import EvalError
@@ -137,7 +139,7 @@ def _validated_correction(
     review: SegmentationReview,
     paper_id: str,
     deps: ReviewDeps,
-) -> tuple[str, str, str, int, int, int, int, int, int]:
+) -> CorrectionFields:
     statement_span = review.corrected_statement_span
     proof_span = review.corrected_proof_span
     if statement_span is None or proof_span is None:
@@ -154,17 +156,17 @@ def _validated_correction(
     ):
         raise EvalError(f"review {review.review_id}: corrected spans are invalid")
     start, end = statement_start, proof_end
-    return (
-        proof_unit_id(paper_id, start, end, deps.parser_version),
-        text[statement_start:statement_end],
-        text[proof_start:proof_end],
-        start,
-        end,
-        statement_start,
-        statement_end,
-        proof_start,
-        proof_end,
-    )
+    return {
+        "new_unit_id": proof_unit_id(paper_id, start, end, deps.parser_version),
+        "statement_text": text[statement_start:statement_end],
+        "proof_text": text[proof_start:proof_end],
+        "char_start": start,
+        "char_end": end,
+        "statement_char_start": statement_start,
+        "statement_char_end": statement_end,
+        "proof_char_start": proof_start,
+        "proof_char_end": proof_end,
+    }
 
 
 def import_review(path: Path, *, deps: ReviewDeps) -> ReviewReport:
@@ -185,11 +187,12 @@ def import_review(path: Path, *, deps: ReviewDeps) -> ReviewReport:
         rows[review.review_id] = row
 
     # Validate every correction before changing any unit status. A malformed later line
-    # therefore cannot leave the earlier decisions partially applied.
-    corrections: dict[
-        str,
-        tuple[str, str, str, int, int, int, int, int, int],
-    ] = {}
+    # therefore cannot leave the earlier decisions partially applied. Collisions are
+    # checked against both the stored units and the other corrections in this file:
+    # two ``fix`` verdicts mapping to the same new unit id would otherwise raise a raw
+    # IntegrityError from inside the apply loop.
+    corrections: dict[str, CorrectionFields] = {}
+    corrected_owners: dict[str, str] = {}
     for review in reviews:
         if review.verdict != "fix":
             continue
@@ -198,17 +201,27 @@ def import_review(path: Path, *, deps: ReviewDeps) -> ReviewReport:
             str(rows[review.review_id]["paper_id"]),
             deps,
         )
-        existing = deps.proof_units.get(correction[0])
-        if existing is not None and correction[0] != review.review_id:
+        new_unit_id = correction["new_unit_id"]
+        existing = deps.proof_units.get(new_unit_id)
+        if existing is not None and new_unit_id != review.review_id:
             raise EvalError(
-                f"review {review.review_id}: corrected boundaries collide with {correction[0]}"
+                f"review {review.review_id}: corrected boundaries for unit "
+                f"{review.review_id} collide with existing unit {new_unit_id}"
             )
+        owner = corrected_owners.get(new_unit_id)
+        if owner is not None and owner != review.review_id:
+            raise EvalError(
+                f"reviews {owner} and {review.review_id}: corrected boundaries collide "
+                f"on unit {new_unit_id}"
+            )
+        corrected_owners[new_unit_id] = review.review_id
         corrections[review.review_id] = correction
 
     reviewed_at = datetime.now(UTC).isoformat()
     validated = 0
     rejected = 0
     fixed = 0
+    verdicts: list[ReviewVerdict] = []
     results: list[tuple[SegmentationReview, str]] = []
     for review in reviews:
         metadata: dict[str, object] = {
@@ -218,37 +231,41 @@ def import_review(path: Path, *, deps: ReviewDeps) -> ReviewReport:
         }
         final_id = review.review_id
         if review.verdict == "valid":
-            deps.proof_units.set_review(
-                review.review_id,
-                status="validated",
-                review_metadata=metadata,
+            verdicts.append(
+                {
+                    "unit_id": review.review_id,
+                    "status": "validated",
+                    "review_metadata": metadata,
+                    "correction": None,
+                }
             )
             validated += 1
         elif review.verdict == "invalid":
-            deps.proof_units.set_review(
-                review.review_id,
-                status="rejected",
-                review_metadata=metadata,
+            verdicts.append(
+                {
+                    "unit_id": review.review_id,
+                    "status": "rejected",
+                    "review_metadata": metadata,
+                    "correction": None,
+                }
             )
             rejected += 1
         else:
             correction = corrections[review.review_id]
-            final_id = deps.proof_units.correct_and_validate(
-                review.review_id,
-                new_unit_id=correction[0],
-                statement_text=correction[1],
-                proof_text=correction[2],
-                char_start=correction[3],
-                char_end=correction[4],
-                statement_char_start=correction[5],
-                statement_char_end=correction[6],
-                proof_char_start=correction[7],
-                proof_char_end=correction[8],
-                review_metadata=metadata,
+            final_id = correction["new_unit_id"]
+            verdicts.append(
+                {
+                    "unit_id": review.review_id,
+                    "status": "validated",
+                    "review_metadata": metadata,
+                    "correction": correction,
+                }
             )
             validated += 1
             fixed += 1
         results.append((review, final_id))
+    # One transaction: either every verdict lands or none does.
+    deps.proof_units.apply_review_verdicts(verdicts)
 
     precision = validated / len(reviews)
     run_id = deps.runs.create(

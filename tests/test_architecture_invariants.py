@@ -22,3 +22,13 @@ def test_library_code_does_not_print_outside_cli() -> None:
         if "print(" in path.read_text(encoding="utf-8"):
             violations.append(str(path.relative_to(source)))
     assert violations == []
+
+
+def test_retrieval_package_is_local_only() -> None:
+    retrieval = Path(__file__).resolve().parents[1] / "src" / "paper_rag" / "retrieval"
+    violations: list[str] = []
+    for path in retrieval.rglob("*.py"):
+        text = path.read_text(encoding="utf-8")
+        if "paper_rag.providers" in text or "paper_rag.policy" in text:
+            violations.append(path.name)
+    assert violations == []

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Any, TypedDict, cast
+from typing import Any, Protocol, TypedDict, cast
 
 import chromadb
 
@@ -16,6 +16,16 @@ class _PaperAccumulator(TypedDict):
     title: str
     authors: list[str]
     chunks: int
+
+
+class _FtsSink(Protocol):
+    """Structural type of the lexical FTS sink (ADR-018).
+
+    Defined here (not imported) so core/ never depends on retrieval/; the
+    concrete implementation is retrieval.signals.ChunkFtsIndex.
+    """
+
+    def upsert_chunks(self, chunks: list[Chunk]) -> int: ...
 
 
 def _as_int(value: object, default: int = 0) -> int:
@@ -47,9 +57,11 @@ class VectorStore:
         embedder: Embedder,
         *,
         collection_name: str = "papers",
+        fts: _FtsSink | None = None,
     ):
         path.mkdir(parents=True, exist_ok=True)
         self._embedder = embedder
+        self._fts = fts
         self._client = chromadb.PersistentClient(path=str(path))
         self._collection = self._client.get_or_create_collection(
             name=collection_name,
@@ -84,6 +96,10 @@ class VectorStore:
                     for chunk in new_chunks
                 ],
             )
+            # ADR-018: the lexical index is fed in the same call that adds to
+            # Chroma (delete-then-insert keyed by chunk_id inside the sink).
+            if self._fts is not None:
+                self._fts.upsert_chunks(new_chunks)
         return AddReport(
             requested=len(chunks),
             added=len(new_chunks),
@@ -171,3 +187,31 @@ class VectorStore:
             key=lambda item: _as_int((item[1] or {}).get("chunk_index")),
         )
         return "\n\n".join(document or "" for document, _ in ordered)
+
+    def list_chunks(self) -> list[Chunk]:
+        """Every stored chunk, ordered by (paper_id, chunk_index) for determinism.
+
+        Used to backfill derived indexes (ADR-018); Chroma stays canonical.
+        """
+        result = self._collection.get(include=["documents", "metadatas"])
+        ids = result.get("ids") or []
+        documents = result.get("documents") or []
+        metadatas = result.get("metadatas") or []
+        chunks: list[Chunk] = []
+        for chunk_id, document, metadata in zip(ids, documents, metadatas, strict=True):
+            meta = metadata or {}
+            chunks.append(
+                Chunk(
+                    id=chunk_id,
+                    paper_id=str(meta.get("paper_id", "")),
+                    title=str(meta.get("title", "")),
+                    authors=_decode_authors(meta.get("authors_json")),
+                    text=document or "",
+                    chunk_index=_as_int(meta.get("chunk_index")),
+                    start_index=_as_int(meta.get("start_index")),
+                    source_path=Path(str(meta.get("source_path", ""))),
+                    content_hash=str(meta.get("content_hash", "")),
+                    parser_version=str(meta.get("parser_version", "v0")),
+                )
+            )
+        return sorted(chunks, key=lambda chunk: (chunk.paper_id, chunk.chunk_index))

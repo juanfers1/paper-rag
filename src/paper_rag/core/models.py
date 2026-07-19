@@ -1,6 +1,7 @@
 """Domain models for the minimal local RAG pipeline."""
 
 from pathlib import Path
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -83,3 +84,15 @@ class Answer(BaseModel):
     record_id: int
     requested_model_id: str
     effective_model_id: str
+
+
+class AbstentionAnswer(BaseModel):
+    """Fusion-mode response when the experimental gate rejects grounding."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    text: str
+    sources: list[SourceRef] = Field(default_factory=list)
+    job_id: str
+    abstained: Literal[True] = True
+    gate_decision: dict[str, object]
