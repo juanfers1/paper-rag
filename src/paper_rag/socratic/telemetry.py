@@ -48,16 +48,27 @@ def render_socratic_report(
         for row in rows:
             job_ids.append(str(row["job_id"]))
             metadata = json.loads(row["job_metadata_json"] or "{}")
+            lineage = metadata.get("socratic_session_job_ids", [])
+            if isinstance(lineage, list):
+                job_ids.extend(str(value) for value in lineage)
             refused = bool(metadata.get("socratic_refusal"))
             if not bool(metadata.get("grounded", True)) or refused:
                 abstained_or_refused.add(session_id)
             if refused:
                 continue
             level = int(row["level"])
-            guard_totals[level] += 1
-            if not bool(row["guard_passed"]):
-                guard_violations[level] += 1
+            attempts = metadata.get("guard_attempts", [])
+            reports = [value for value in attempts if isinstance(value, dict)]
+            if reports:
+                guard_totals[level] += len(reports)
+                guard_violations[level] += sum(
+                    1 for report in reports if report.get("passed") is False
+                )
             else:
+                guard_totals[level] += 1
+                if not bool(row["guard_passed"]):
+                    guard_violations[level] += 1
+            if bool(row["guard_passed"]):
                 generated_levels.append(level)
         unlock_level = session["unlock_level"]
         if unlock_level is not None and generated_levels:
@@ -105,7 +116,7 @@ def render_socratic_report(
             "",
             "## Guard violations by level",
             "",
-            "| level | violations | generated turns | rate |",
+            "| level | violations | guarded attempts | rate |",
             "|---|---:|---:|---:|",
         ]
     )

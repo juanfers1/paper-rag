@@ -270,7 +270,8 @@ def test_socratic_eval_uses_shared_guard_and_model_blind_export(
     assert {item["hint_level"] for item in metadata} == {1, 2}
 
     report = render_report(run_id, runs_repo=env["runs"])
-    assert "| fake/b | N1 | 2 | 2 | 100.0% |" in report
+    assert "fake/a" not in report and "fake/b" not in report
+    assert "| model-2 | N1 | 2 | 2 | 100.0% |" in report
     blind = tmp_path / "blind.jsonl"
     assert export_blind(run_id, blind, runs_repo=env["runs"]) == 8
     blind_text = blind.read_text(encoding="utf-8")

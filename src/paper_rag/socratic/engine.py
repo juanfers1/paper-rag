@@ -209,6 +209,15 @@ def _safe_guard_refusal(report: GuardReport) -> str:
     return f"Hint withheld by the deterministic contract guard ({checks})."
 
 
+def _session_job_ids(session_id: str, jobs: JobsRepo) -> list[str]:
+    result: list[str] = []
+    for job in jobs.list_for_task("proof_guidance"):
+        metadata = json.loads(job["metadata_json"] or "{}")
+        if metadata.get("socratic_session_id") == session_id:
+            result.append(str(job["id"]))
+    return list(dict.fromkeys(result))
+
+
 def _row_to_turn(row: sqlite3.Row, jobs: JobsRepo) -> HintTurn:
     report = GuardReport.model_validate(
         {
@@ -426,10 +435,13 @@ def _generate_turn(
             "Socratic provider registry prompt version must match SocraticDeps.prompt_version"
         )
     job_id, _ = providers.ensure_job(model_id, request)
+    session_job_ids = _session_job_ids(str(session["id"]), deps.jobs)
+    if job_id not in session_job_ids:
+        session_job_ids.append(job_id)
+    metadata["socratic_session_job_ids"] = session_job_ids
     deps.jobs.merge_metadata(job_id, metadata)
 
-    turn_job_ids = [str(row["job_id"]) for row in deps.turns.list_for_session(str(session["id"]))]
-    spent, unknown_cost = deps.jobs.provider_cost_for_jobs(turn_job_ids)
+    spent, unknown_cost = deps.jobs.provider_cost_for_jobs(session_job_ids)
     estimate = deps.engine.estimate_request_cost(model_id, request)
     cap = deps.config.socratic.max_cost_per_session_usd
     if spent >= cap or (estimate is not None and spent + estimate > cap):
@@ -495,10 +507,18 @@ def _generate_turn(
             guard_violations=violations,
             retrieval_context_ids=state.context_ids,
         )
-    job = deps.jobs.get(job_id)
-    job_metadata = json.loads(job["metadata_json"] or "{}") if job is not None else {}
-    attempts = job_metadata.get("guard_attempts", [])
-    attempt_list = list(attempts) if isinstance(attempts, list) else []
+    attempt_list: list[object] = []
+    attempt_jobs = [job_id]
+    if existing is not None and str(existing["job_id"]) != job_id:
+        attempt_jobs.insert(0, str(existing["job_id"]))
+    for attempt_job_id in attempt_jobs:
+        attempt_job = deps.jobs.get(attempt_job_id)
+        attempt_metadata = (
+            json.loads(attempt_job["metadata_json"] or "{}") if attempt_job is not None else {}
+        )
+        attempts = attempt_metadata.get("guard_attempts", [])
+        if isinstance(attempts, list):
+            attempt_list.extend(attempts)
     attempt_list.append(report.model_dump(mode="json"))
     deps.jobs.merge_metadata(
         job_id,

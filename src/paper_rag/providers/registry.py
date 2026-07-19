@@ -34,6 +34,7 @@ class _PreparedCall:
     request: GenerationRequest
     input_hash: str
     job_key: str
+    prompt_version: str
     request_fingerprint: dict[str, object]
 
 
@@ -153,10 +154,13 @@ class ProviderRegistry:
         )
         parser_version = request.metadata.get("parser_version", PARSER_VERSION)
         taxonomy_version = request.metadata.get("taxonomy_version", "")
+        prompt_version = request.metadata.get("prompt_template_version", self._prompt_version)
+        if not isinstance(prompt_version, str) or not prompt_version.strip():
+            raise ConfigError("request prompt_template_version must be a non-empty string")
         job_key = idempotency_key(
             task_name=request.task,
             input_content_hash=input_hash,
-            prompt_version=self._prompt_version,
+            prompt_version=prompt_version,
             requested_model_id=model_id,
             generation_parameters={
                 "max_tokens": resolved.max_tokens,
@@ -175,6 +179,7 @@ class ProviderRegistry:
             request=resolved,
             input_hash=input_hash,
             job_key=job_key,
+            prompt_version=prompt_version,
             request_fingerprint=request_fingerprint,
         )
 
@@ -184,7 +189,7 @@ class ProviderRegistry:
             task_name=prepared.request.task,
             idempotency_key=prepared.job_key,
             requested_model_id=prepared.model_id,
-            prompt_version=self._prompt_version,
+            prompt_version=prepared.prompt_version,
             config_hash=self._config.config_hash,
             input_content_hash=prepared.input_hash,
             metadata={"request_fingerprint": prepared.request_fingerprint},

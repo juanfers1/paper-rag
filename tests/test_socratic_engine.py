@@ -31,6 +31,7 @@ from paper_rag.socratic import (
     SocraticDeps,
     list_hint_turns,
     mark_unblocked,
+    render_socratic_report,
     request_hint,
     start_session,
 )
@@ -240,6 +241,7 @@ def test_session_freezes_fusion_context_and_enforces_strict_escalation(tmp_path:
     assert started.grounded and not started.gate.abstain
     assert started.first_turn is not None and started.first_turn.level == 1
     assert started.first_turn.hint_text is not None
+    assert env["jobs"].get(started.first_turn.job_id)["prompt_version"] == "hint_v1_n1"
     assert env["provider"].calls == 1
     assert all(len(signal.queries) == 1 for signal in env["signals"].values())
 
@@ -247,6 +249,7 @@ def test_session_freezes_fusion_context_and_enforces_strict_escalation(tmp_path:
         request_hint(started.session_id, deps=deps, level=3)
     second = request_hint(started.session_id, deps=deps)
     assert second.level == 2 and second.hint_text is not None
+    assert env["jobs"].get(second.job_id)["prompt_version"] == "hint_v1_n2"
     assert env["provider"].calls == 2
     assert all(len(signal.queries) == 1 for signal in env["signals"].values())
     assert request_hint(started.session_id, deps=deps, level=2).turn_id == second.turn_id
@@ -282,13 +285,27 @@ def test_guard_violation_is_withheld_persisted_and_manually_retryable(tmp_path: 
     assert safe_history[0].hint_text is None
     assert safe_history[0].refusal is not None and leaked not in safe_history[0].refusal
 
-    retried = request_hint(started.session_id, deps=deps)
+    changed_config = env["config"].model_copy(
+        update={
+            "socratic": env["config"].socratic.model_copy(update={"max_cost_per_session_usd": 2.0})
+        }
+    )
+    retried = request_hint(started.session_id, deps=env["deps_for"](changed_config))
     assert retried.level == 1 and retried.hint_text == clean
     assert retried.turn_id == first.turn_id
+    assert retried.job_id != first.job_id
     assert env["provider"].calls == 2
     job_metadata = json.loads(env["jobs"].get(retried.job_id)["metadata_json"])
     assert len(job_metadata["guard_attempts"]) == 2
     assert [attempt["passed"] for attempt in job_metadata["guard_attempts"]] == [False, True]
+    assert job_metadata["socratic_session_job_ids"] == [first.job_id, retried.job_id]
+    telemetry = render_socratic_report(
+        sessions=env["sessions"],
+        turns=env["turns"],
+        calls=env["calls"],
+    )
+    assert "| N1 | 1 | 2 | 50.0% |" in telemetry
+    assert f"| {started.session_id} | default | active | $0.000600 |" in telemetry
 
 
 def test_gate_abstain_allows_n1_but_refuses_n2_without_new_provider(tmp_path: Path) -> None:
