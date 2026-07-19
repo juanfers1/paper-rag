@@ -33,6 +33,12 @@ paper-rag segment import-review data/golden/segment-review.jsonl
 paper-rag cards extract
 ```
 
+> **Upgrade warning:** Segmentation requests now set `max_tokens: 4096`. Generation parameters
+> participate in the job idempotency key, so the first `paper-rag segment run` after upgrading
+> re-processes already-segmented papers and makes one fresh provider call per paper. The new results
+> supersede prior units rather than duplicating them when boundaries repeat, because those units
+> retain the same deterministic IDs. Subsequent runs with unchanged parameters resume normally.
+
 ## 2. Build all three derived indexes
 
 ```bash

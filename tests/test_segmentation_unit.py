@@ -152,9 +152,43 @@ def test_segment_paper_persists_stable_proof_unit_and_provenance(tmp_path: Path)
     assert provider.calls == 1
 
 
+def test_segment_paper_accepts_fenced_json_and_persists_unit(tmp_path: Path) -> None:
+    paper = ingest_pdf(FIXTURES / "category-theory.pdf")
+    output = f"```json\n{proposal_output(paper.text)}\n```"
+    paper, provider, jobs, units, deps = segmentation_env(tmp_path, output)
+
+    report = segment_paper(paper.id, deps=deps)
+
+    assert report.status == "succeeded"
+    assert report.proposed == 1
+    assert provider.calls == 1
+    row = units.get(report.proof_unit_ids[0])
+    assert row is not None
+    assert row["statement_text"] == "Theorem 4.2"
+    assert row["job_id"] == report.job_id
+    assert jobs.get(report.job_id)["status"] == "succeeded"
+
+
 def test_malformed_segmentation_fails_job_without_units(tmp_path: Path) -> None:
     paper, provider, jobs, units, deps = segmentation_env(tmp_path, "{not-json")
     report = segment_paper(paper.id, deps=deps)
+    assert report.status == "failed"
+    assert "MalformedResponseError" in report.error
+    assert provider.calls == 1
+    assert units.list_for_paper(paper.id) == []
+    job = jobs.get(report.job_id)
+    assert job["status"] == "failed"
+    assert job["error_code"] == "MalformedResponseError"
+
+
+def test_fenced_malformed_segmentation_fails_job_without_units(tmp_path: Path) -> None:
+    paper, provider, jobs, units, deps = segmentation_env(
+        tmp_path,
+        "```json\n{not-json\n```",
+    )
+
+    report = segment_paper(paper.id, deps=deps)
+
     assert report.status == "failed"
     assert "MalformedResponseError" in report.error
     assert provider.calls == 1

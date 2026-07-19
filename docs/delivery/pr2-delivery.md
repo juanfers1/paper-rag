@@ -28,6 +28,9 @@ owner-run outcome; this PR proves the full machinery on committed fixtures.
 Pending risks:
 
 - gate thresholds are deliberately uncalibrated until the owner runs the dev sweep on real data;
+- segmentation now uses `max_tokens: 4096`, which re-keys its jobs: the first post-upgrade segment
+  run makes one fresh provider call per paper, while repeated-boundary results retain deterministic
+  IDs and supersede prior units instead of duplicating them;
 - statement/card indexes require explicit sync after canonical SQLite changes;
 - Chroma and FTS writes are not one cross-store transaction, but `rebuild-lexical` deterministically
   repairs drift from canonical Chroma state;
