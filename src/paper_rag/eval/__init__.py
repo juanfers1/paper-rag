@@ -19,6 +19,7 @@ from paper_rag.eval.schemas import (
     HintProblemExample,
     HintProblemPayload,
 )
+from paper_rag.eval.socratic_runner import SocraticEvalDeps, run_socratic_hints
 
 __all__ = [
     "AnalogyExample",
@@ -30,6 +31,7 @@ __all__ = [
     "ImportReport",
     "MigrationDeps",
     "MigrationReport",
+    "SocraticEvalDeps",
     "export_blind",
     "import_dataset",
     "import_scores",
@@ -39,4 +41,5 @@ __all__ = [
     "run_model_output",
     "run_retrieval_baseline",
     "run_retrieval_fusion",
+    "run_socratic_hints",
 ]

@@ -31,7 +31,7 @@ from paper_rag.socratic.contracts import (
 from paper_rag.socratic.guard import GuardReport, check_contract
 from paper_rag.socratic.prompts import render_hint_prompt
 
-_HINT_MAX_TOKENS = 512
+HINT_MAX_TOKENS = 512
 
 
 class HintTurn(BaseModel):
@@ -78,7 +78,7 @@ class SocraticDeps:
 
 
 @dataclass(frozen=True)
-class _FrozenContext:
+class FrozenContext:
     grounded: bool
     gate: GateDecision
     context_ids: list[str]
@@ -100,16 +100,20 @@ def _as_level(value: int) -> HintLevel:
     return cast(HintLevel, value)
 
 
-def _frozen_from_retrieval(
-    statement: str, user_progress: str, deps: SocraticDeps
-) -> _FrozenContext:
+def resolve_frozen_context(
+    statement: str,
+    user_progress: str,
+    *,
+    fusion: FusionDeps,
+    proof_units: ProofUnitsRepo,
+) -> FrozenContext:
     query = f"{statement}\n\nUser progress:\n{user_progress}"
-    result = fused_retrieve(query, deps=deps.fusion)
+    result = fused_retrieve(query, deps=fusion)
     context_ids = [
         candidate.candidate_id
         for candidate in result.candidates
         if (
-            (unit := deps.proof_units.get(candidate.candidate_id)) is not None
+            (unit := proof_units.get(candidate.candidate_id)) is not None
             and unit["status"] == "validated"
         )
     ]
@@ -121,13 +125,13 @@ def _frozen_from_retrieval(
             top_score=gate.top_score,
             supporting_signals=gate.supporting_signals,
         )
-    return _FrozenContext(grounded=not gate.abstain, gate=gate, context_ids=context_ids)
+    return FrozenContext(grounded=not gate.abstain, gate=gate, context_ids=context_ids)
 
 
 def _state_metadata(
     session_id: str,
     level: HintLevel,
-    state: _FrozenContext,
+    state: FrozenContext,
     problem_hash: str,
 ) -> dict[str, object]:
     return {
@@ -141,7 +145,7 @@ def _state_metadata(
     }
 
 
-def _load_frozen_context(session_id: str, deps: SocraticDeps) -> _FrozenContext:
+def _load_frozen_context(session_id: str, deps: SocraticDeps) -> FrozenContext:
     for job in reversed(deps.jobs.list_for_task("proof_guidance")):
         metadata = json.loads(job["metadata_json"] or "{}")
         if metadata.get("socratic_session_id") != session_id:
@@ -150,7 +154,7 @@ def _load_frozen_context(session_id: str, deps: SocraticDeps) -> _FrozenContext:
         raw_gate = metadata.get("gate_decision")
         if not isinstance(raw_ids, list) or not isinstance(raw_gate, dict):
             continue
-        return _FrozenContext(
+        return FrozenContext(
             grounded=bool(metadata.get("grounded")),
             gate=GateDecision.model_validate(raw_gate),
             context_ids=[str(value) for value in raw_ids],
@@ -158,15 +162,17 @@ def _load_frozen_context(session_id: str, deps: SocraticDeps) -> _FrozenContext:
     raise SocraticError(f"session {session_id} has no persisted frozen retrieval context")
 
 
-def _context_material(
-    state: _FrozenContext,
-    deps: SocraticDeps,
+def load_context_material(
+    state: FrozenContext,
+    *,
+    proof_units: ProofUnitsRepo,
+    cards: TechniqueCardsRepo,
 ) -> tuple[list[sqlite3.Row], list[str], str]:
     if not state.grounded:
         return [], [], ""
     units: list[sqlite3.Row] = []
     for unit_id in state.context_ids:
-        unit = deps.proof_units.get_with_source(unit_id)
+        unit = proof_units.get_with_source(unit_id)
         if unit is None or unit["status"] != "validated":
             raise SocraticError(
                 f"frozen ProofUnit {unit_id} is unavailable or no longer validated; "
@@ -174,15 +180,15 @@ def _context_material(
             )
         units.append(unit)
     cards_by_unit: dict[str, list[sqlite3.Row]] = {}
-    for card in deps.cards.list_all():
+    for card in cards.list_all():
         cards_by_unit.setdefault(str(card["proof_unit_id"]), []).append(card)
     vocab: list[str] = []
     sections: list[str] = []
     for index, unit in enumerate(units, start=1):
-        cards = cards_by_unit.get(str(unit["id"]), [])
+        unit_cards = cards_by_unit.get(str(unit["id"]), [])
         techniques: list[str] = []
         summaries: list[str] = []
-        for card in cards:
+        for card in unit_cards:
             values = json.loads(card["techniques_json"] or "[]")
             techniques.extend(str(value) for value in values if isinstance(value, str))
             summaries.append(str(card["summary"]))
@@ -244,7 +250,7 @@ def _row_to_turn(row: sqlite3.Row, deps: SocraticDeps) -> HintTurn:
 def _record_refusal(
     session: sqlite3.Row,
     level: HintLevel,
-    state: _FrozenContext,
+    state: FrozenContext,
     *,
     deps: SocraticDeps,
 ) -> HintTurn:
@@ -318,7 +324,7 @@ def _cost_pause_turn(
     session_id: str,
     level: HintLevel,
     job_id: str,
-    state: _FrozenContext,
+    state: FrozenContext,
     *,
     deps: SocraticDeps,
     spent: float,
@@ -358,14 +364,18 @@ def _cost_pause_turn(
 def _generate_turn(
     session: sqlite3.Row,
     level: HintLevel,
-    state: _FrozenContext,
+    state: FrozenContext,
     *,
     deps: SocraticDeps,
 ) -> HintTurn:
     if not state.grounded and level >= 2:
         return _record_refusal(session, level, state, deps=deps)
 
-    units, technique_vocab, context = _context_material(state, deps)
+    units, technique_vocab, context = load_context_material(
+        state,
+        proof_units=deps.proof_units,
+        cards=deps.cards,
+    )
     system, user = render_hint_prompt(
         level,
         statement=str(session["statement"]),
@@ -391,7 +401,7 @@ def _generate_turn(
         task="proof_guidance",
         system=system,
         messages=[Message(role="user", content=user)],
-        max_tokens=_HINT_MAX_TOKENS,
+        max_tokens=HINT_MAX_TOKENS,
         metadata=metadata,
     )
     decision = deps.engine.decide("proof_guidance", deps.collection)
@@ -503,7 +513,12 @@ def start_session(statement: str, user_progress: str, *, deps: SocraticDeps) -> 
     user_progress = user_progress.strip()
     if not statement:
         raise SocraticError("a Socratic session requires a non-empty statement")
-    state = _frozen_from_retrieval(statement, user_progress, deps)
+    state = resolve_frozen_context(
+        statement,
+        user_progress,
+        fusion=deps.fusion,
+        proof_units=deps.proof_units,
+    )
     session_id = deps.sessions.create(
         project_id=deps.project_id,
         statement=statement,
