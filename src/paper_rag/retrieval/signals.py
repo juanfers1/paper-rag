@@ -9,13 +9,22 @@ from __future__ import annotations
 
 import re
 import sqlite3
-from typing import Literal, Protocol
+from pathlib import Path
+from typing import Any, Literal, Protocol, cast
 
+import chromadb
 from pydantic import BaseModel, ConfigDict, Field
 
+from paper_rag.core.embeddings import Embedder
 from paper_rag.core.models import Chunk
+from paper_rag.db.repos import ProofUnitsRepo
 
 SignalName = Literal["statement", "technique", "lexical"]
+
+#: Derived Chroma collection names (ADR-018); SQLite stays canonical and every
+#: collection is rebuildable from it.
+STATEMENTS_COLLECTION = "statements"
+TECHNIQUE_CARDS_COLLECTION = "technique_cards_idx"
 
 
 class SignalHit(BaseModel):
@@ -143,3 +152,105 @@ class LexicalSignal:
 
     def retrieve(self, query: str, top_k: int) -> list[SignalHit]:
         return self._index.search(query, top_k)
+
+
+class EmbeddingIndex:
+    """One derived Chroma collection keyed by stable document ids (ADR-018).
+
+    Used for the ``statements`` and ``technique_cards_idx`` collections: upserts
+    and deletes are idempotent by id, so syncing from canonical SQLite state is a
+    no-op on an unchanged second run.
+    """
+
+    def __init__(self, path: Path, embedder: Embedder, collection_name: str):
+        path.mkdir(parents=True, exist_ok=True)
+        self._embedder = embedder
+        self._client = chromadb.PersistentClient(path=str(path))
+        self._collection = self._client.get_or_create_collection(
+            name=collection_name,
+            metadata={"hnsw:space": "cosine"},
+        )
+
+    def documents(self) -> dict[str, str]:
+        result = self._collection.get(include=["documents"])
+        ids = result.get("ids") or []
+        documents = result.get("documents") or []
+        return {
+            str(doc_id): document or ""
+            for doc_id, document in zip(ids, documents, strict=True)
+        }
+
+    def upsert(self, items: list[tuple[str, str, dict[str, Any]]]) -> int:
+        """(id, document, metadata) rows; Chroma upsert is idempotent by id."""
+        if not items:
+            return 0
+        self._collection.upsert(
+            ids=[doc_id for doc_id, _, _ in items],
+            documents=[document for _, document, _ in items],
+            embeddings=cast(
+                Any,
+                self._embedder.embed_documents([document for _, document, _ in items]),
+            ),
+            metadatas=[metadata for _, _, metadata in items],
+        )
+        return len(items)
+
+    def delete(self, ids: list[str]) -> int:
+        if not ids:
+            return 0
+        self._collection.delete(ids=ids)
+        return len(ids)
+
+    def query(self, text: str, top_k: int) -> list[tuple[str, float]]:
+        """(id, cosine similarity) pairs, best first; empty index yields []."""
+        count = self._collection.count()
+        if count == 0:
+            return []
+        result = self._collection.query(
+            query_embeddings=cast(Any, [self._embedder.embed_query(text)]),
+            n_results=min(top_k, count),
+            include=["distances"],
+        )
+        ids = result["ids"][0]
+        distances = (result.get("distances") or [[]])[0]
+        return [
+            (str(doc_id), 1.0 - float(distance))
+            for doc_id, distance in zip(ids, distances, strict=True)
+        ]
+
+
+class StatementSignal:
+    """Semantic retrieval over validated ProofUnit statements (ADR-018).
+
+    The ProofUnit table is canonical: hits whose unit is missing or no longer
+    ``validated`` in SQLite are dropped even if the derived index still holds them.
+    """
+
+    name = "statement"
+
+    def __init__(self, index: EmbeddingIndex, proof_units: ProofUnitsRepo):
+        self._index = index
+        self._proof_units = proof_units
+
+    def retrieve(self, query: str, top_k: int) -> list[SignalHit]:
+        if top_k < 1:
+            raise ValueError("top_k must be >= 1")
+        kept: list[tuple[str, float, sqlite3.Row]] = []
+        for unit_id, score in self._index.query(query, top_k):
+            unit = self._proof_units.get(unit_id)
+            if unit is None or unit["status"] != "validated":
+                continue
+            kept.append((unit_id, score, unit))
+        return [
+            SignalHit(
+                signal="statement",
+                rank=rank,
+                score=score,
+                paper_id=str(unit["paper_id"]),
+                proof_id=unit_id,
+                text=str(unit["statement_text"]),
+                start_index=int(unit["char_start"]),
+                parser_version=str(unit["parser_version"]),
+            )
+            for rank, (unit_id, score, unit) in enumerate(kept, start=1)
+        ]

@@ -12,7 +12,8 @@ from dataclasses import dataclass
 from pydantic import BaseModel, ConfigDict, Field
 
 from paper_rag.core.vectorstore import VectorStore
-from paper_rag.retrieval.signals import ChunkFtsIndex
+from paper_rag.db.repos import ProofUnitsRepo
+from paper_rag.retrieval.signals import ChunkFtsIndex, EmbeddingIndex
 
 
 class SyncReport(BaseModel):
@@ -28,6 +29,8 @@ class SyncReport(BaseModel):
 class SyncDeps:
     conn: sqlite3.Connection
     store: VectorStore
+    proof_units: ProofUnitsRepo | None = None
+    statements_index: EmbeddingIndex | None = None
 
 
 def rebuild_lexical_index(*, deps: SyncDeps) -> SyncReport:
@@ -44,3 +47,40 @@ def rebuild_lexical_index(*, deps: SyncDeps) -> SyncReport:
     removed = index.clear()
     added = index.upsert_chunks(chunks)
     return SyncReport(added=added, updated=0, removed=removed, total=index.count())
+
+
+def sync_statement_index(*, deps: SyncDeps) -> SyncReport:
+    """Mirror validated ProofUnit statements into the ``statements`` collection.
+
+    Upsert-by-id for current validated units, delete-by-id for entries whose
+    unit is no longer validated (rejected units leave the index). A no-op on an
+    unchanged second run (ADR-018).
+    """
+    if deps.proof_units is None or deps.statements_index is None:
+        raise ValueError("sync_statement_index requires proof_units and statements_index deps")
+    index = deps.statements_index
+    desired: dict[str, tuple[str, dict[str, object]]] = {}
+    for unit in deps.proof_units.list_by_status("validated"):
+        desired[str(unit["id"])] = (
+            str(unit["statement_text"]),
+            {
+                "paper_id": str(unit["paper_id"]),
+                "parser_version": str(unit["parser_version"]),
+                "char_start": int(unit["char_start"]),
+                "char_end": int(unit["char_end"]),
+            },
+        )
+    current = index.documents()
+    to_remove = sorted(set(current) - set(desired))
+    to_upsert: list[tuple[str, str, dict[str, object]]] = []
+    updated = 0
+    for unit_id, (document, metadata) in sorted(desired.items()):
+        if unit_id not in current:
+            to_upsert.append((unit_id, document, metadata))
+        elif current[unit_id] != document:
+            updated += 1
+            to_upsert.append((unit_id, document, metadata))
+    index.upsert(to_upsert)
+    removed = index.delete(to_remove)
+    added = len(to_upsert) - updated
+    return SyncReport(added=added, updated=updated, removed=removed, total=len(desired))
