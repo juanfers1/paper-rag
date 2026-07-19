@@ -10,22 +10,52 @@ from typer.testing import CliRunner
 
 import paper_rag.cli as cli
 from paper_rag.core import DeterministicHashEmbedder
-from paper_rag.providers import GenerationRequest, GenerationResult
+from paper_rag.db import JobsRepo, ProviderCallsRepo
+from paper_rag.providers import (
+    GenerationRequest,
+    GenerationResult,
+    ProviderRegistry,
+)
+from paper_rag.providers.retry import RetryPolicy
 
 FIXTURES = Path(__file__).parent / "fixtures"
 runner = CliRunner()
 
 
-class CLIRegistry:
+class CLIProvider:
     def generate(
         self,
         model_id: str,
         request: GenerationRequest,
-        *,
-        fallback_used: bool = False,
     ) -> GenerationResult:
+        if request.task == "segmentation":
+            text = request.messages[0].content.removeprefix("Document:\n")
+            statement_end = min(40, len(text) - 2)
+            output = json.dumps(
+                {
+                    "proposals": [
+                        {
+                            "statement_span": [0, statement_end],
+                            "proof_span": [statement_end + 1, len(text)],
+                            "statement_kind": "other",
+                        }
+                    ]
+                }
+            )
+        elif request.task == "technique_cards":
+            proof = request.messages[0].content.split("\n\nProof:\n", 1)[1]
+            output = json.dumps(
+                {
+                    "techniques": ["fixture-technique"],
+                    "summary": "Fixture technique card.",
+                    "evidence_quotes": [proof],
+                    "taxonomy_version": "open-v0",
+                }
+            )
+        else:
+            output = "Use the universal property [1]."
         return GenerationResult(
-            text="Use the universal property [1].",
+            text=output,
             model_id=model_id,
             requested_model_id=model_id,
             provider="local",
@@ -33,7 +63,7 @@ class CLIRegistry:
             output_tokens=5,
             stop_reason="stop",
             latency_ms=1,
-            record_id=99,
+            record_id=0,
             estimated_cost_usd=0.0,
         )
 
@@ -46,9 +76,11 @@ def cli_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Path]:
 providers:
   local: {{type: openai-compatible, base_url: http://localhost:1/v1, requires_api_key: false}}
 models:
-  local/model: {{provider: local, retention_class: local-only}}
+  local/model: {{provider: local, structured_output: true, retention_class: local-only}}
 tasks:
   ask: {{models: [local/model]}}
+  segmentation: {{models: [local/model], require_structured_output: true, on_exhaustion: pause}}
+  technique_cards: {{models: [local/model], on_exhaustion: pause}}
   evaluation: {{fallback_disabled: true}}
 chunking: {{size: 220, overlap: 30}}
 retrieval: {{top_k: 5, embedder: test-hash}}
@@ -61,11 +93,20 @@ paths:
 """
     )
     monkeypatch.setattr(cli, "_make_embedder", lambda _: DeterministicHashEmbedder())
-    monkeypatch.setattr(
-        cli.Runtime,
-        "registry",
-        lambda self, prompt_version="v1": CLIRegistry(),
-    )
+
+    def registry(runtime: cli.Runtime, prompt_version: str = "v1") -> ProviderRegistry:
+        connection = runtime.database.connect()
+        return ProviderRegistry(
+            runtime.config,
+            JobsRepo(connection),
+            ProviderCallsRepo(connection),
+            {"local": CLIProvider()},
+            project_id=runtime.ids["project_id"],
+            prompt_version=prompt_version,
+            retry=RetryPolicy(max_attempts=1),
+        )
+
+    monkeypatch.setattr(cli.Runtime, "registry", registry)
     return {"root": tmp_path, "config": config}
 
 
@@ -85,9 +126,17 @@ def test_cli_core_and_foundation_commands(cli_env) -> None:  # type: ignore[no-u
     assert added.exit_code == 0 and "added_chunks=" in added.output
     listing = invoke(config, "list-papers")
     assert listing.exit_code == 0 and "Universal Properties" in listing.output
-    answer = invoke(config, "ask", "What does Yoneda say?")
+    answer = invoke(
+        config,
+        "ask",
+        "What does Yoneda say?",
+        "--top-k",
+        "1",
+        "--prompt-version",
+        "ask-test-v2",
+    )
     assert answer.exit_code == 0 and "universal property" in answer.output
-    assert "record_id=99" in answer.output
+    assert "record_id=" in answer.output
 
     directory = cli_env["root"] / "pdfs"
     directory.mkdir()
@@ -166,6 +215,45 @@ def test_cli_model_output_blind_review_flow(cli_env) -> None:  # type: ignore[no
         str(scores),
     )
     assert imported_scores.exit_code == 0 and "Imported 2 score" in imported_scores.output
+
+
+def test_cli_pr1_segmentation_cards_and_golden_flow(cli_env) -> None:  # type: ignore[no-untyped-def]
+    config = cli_env["config"]
+    for name in ("category-theory.pdf", "topology.pdf", "computability.pdf"):
+        assert invoke(config, "add-pdf", str(FIXTURES / name)).exit_code == 0
+
+    segmented = invoke(config, "segment", "run")
+    assert segmented.exit_code == 0
+    assert "succeeded=3" in segmented.output
+    status = invoke(config, "segment", "status")
+    assert status.exit_code == 0 and "proposed=3" in status.output
+
+    review = cli_env["root"] / "segment-review.jsonl"
+    exported = invoke(config, "segment", "export-review", "--output", str(review))
+    assert exported.exit_code == 0 and review.is_file()
+    decisions = [json.loads(line) for line in review.read_text().splitlines()]
+    for decision in decisions:
+        decision["verdict"] = "valid"
+        decision["reviewer"] = "cli-owner"
+    review.write_text("".join(json.dumps(row) + "\n" for row in decisions))
+    imported = invoke(config, "segment", "import-review", str(review))
+    assert imported.exit_code == 0 and "validated=3" in imported.output
+
+    cards = invoke(config, "cards", "extract")
+    assert cards.exit_code == 0 and "succeeded=3" in cards.output
+
+    analogies_v1 = cli_env["root"] / "analogies-v1.jsonl"
+    migrated = invoke(
+        config,
+        "golden",
+        "migrate",
+        str(FIXTURES / "analogies-v0.jsonl"),
+        "--output",
+        str(analogies_v1),
+    )
+    assert migrated.exit_code == 0 and "Mapped=2" in migrated.output
+    imported_v1 = invoke(config, "eval", "import", str(analogies_v1))
+    assert imported_v1.exit_code == 0 and "inserted=2" in imported_v1.output
 
 
 @pytest.mark.parametrize(

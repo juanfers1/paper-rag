@@ -3,6 +3,8 @@
 RAG local y trazable para artículos: PDF → chunks → embeddings locales → Chroma →
 retrieval → respuesta con fuentes. PR-0 añade configuración validada, SQLite canónico,
 dos protocolos de modelos, políticas por colección y un harness de evaluación reproducible.
+PR-1 añade segmentación en ProofUnits, validación humana ciega, fichas de técnica y golden
+sets con positivos a nivel de prueba.
 
 ## Requisitos e instalación
 
@@ -17,6 +19,7 @@ pip install -e ".[dev]"
 pytest
 ruff check .
 ruff format --check .
+mypy
 ```
 
 Copie `.env.example` a `.env` y complete únicamente las claves necesarias. Nunca ponga
@@ -37,6 +40,33 @@ paper-rag ask "¿Qué papel cumple la propiedad universal?"
 
 Los embeddings se calculan localmente con `BAAI/bge-small-en-v1.5` por defecto. La
 primera indexación descarga el modelo; después no consume una API de embeddings.
+
+## ProofUnits y fichas de técnica
+
+La segmentación es reanudable por artículo. Las unidades permanecen `proposed` hasta una
+decisión humana explícita:
+
+```bash
+paper-rag segment run
+paper-rag segment status
+paper-rag segment export-review --output data/golden/segment-review.jsonl
+# complete verdict/reviewer fields in the JSONL file
+paper-rag segment import-review data/golden/segment-review.jsonl --threshold 0.8
+paper-rag cards extract
+```
+
+Para migrar positivos de artículo/span a ProofUnits validados:
+
+```bash
+paper-rag golden migrate data/golden/analogies-v0.jsonl \
+  --output data/golden/analogies-v1.jsonl
+paper-rag eval import data/golden/analogies-v1.jsonl
+paper-rag eval run analogies-v1 --task retrieval-baseline
+```
+
+Los positivos sin correspondencia verificable quedan en `needs-annotation.jsonl`; la
+migración nunca adivina. Consulte el
+[`runbook ×50`](docs/runbooks/pr1-segmentation-x50.md) para el ciclo operativo completo.
 
 ## Evaluación
 
@@ -109,6 +139,6 @@ ZDR. La política filtra esas restricciones y las capacidades antes de elegir un
 - Un `STATEMENT_ELABORATED` nunca equivale a `PROOF_VERIFIED`; la guardia de dominio
   exige compilación, cero goals, auditoría de axiomas y hashes iguales.
 
-Fuera de PR-0: GUI, OCR, conceptos/discovery, arXiv/Semantic Scholar, RRF, ProofUnits,
-fichas de técnica, Lean completo, MCP y despliegue remoto. Consulte
+Fuera de PR-1: GUI, OCR, conceptos/discovery, arXiv/Semantic Scholar, RRF/fusión de tres
+retrievals, relevance gate, taxonomía final, Lean completo, MCP y despliegue remoto. Consulte
 [`docs/operating-guide.md`](docs/operating-guide.md) para operar y auditar evaluaciones.

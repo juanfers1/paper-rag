@@ -298,7 +298,8 @@ def test_model_output_blind_review_roundtrip(eval_env, tmp_path: Path) -> None: 
     assert len(registry.requests) == 4
     assert all(not fallback for _, _, fallback in registry.requests)
     assert len({request.messages[0].content for _, request, _ in registry.requests}) == 2
-
+    candidate_ids = [row["candidate_id"] for row in eval_env["runs"].results(run_id)]
+    assert len(candidate_ids) == len(set(candidate_ids)) == 4
     blind = tmp_path / "blind.jsonl"
     assert export_blind(run_id, blind, runs_repo=eval_env["runs"]) == 4
     blind_text = blind.read_text()
@@ -328,6 +329,32 @@ def test_model_output_blind_review_roundtrip(eval_env, tmp_path: Path) -> None: 
         "human_scores" in json.loads(row["metadata_json"])
         for row in eval_env["runs"].results(run_id)
     )
+
+
+def test_changed_prompt_version_starts_a_new_evaluation_run(eval_env) -> None:  # type: ignore[no-untyped-def]
+    import_dataset(
+        FIXTURES / "analogies-v0.jsonl",
+        "analogies-v0",
+        examples_repo=eval_env["examples"],
+    )
+    old_run = eval_env["runs"].create(
+        dataset_name="analogies",
+        dataset_version="v0",
+        task_name="retrieval-baseline",
+        config_hash=eval_env["config"].config_hash,
+        prompt_version="retrieval-old",
+        requested_models=[],
+        split="dev",
+    )
+    new_run = run_retrieval_baseline(
+        "analogies-v0",
+        store=eval_env["store"],
+        examples_repo=eval_env["examples"],
+        runs_repo=eval_env["runs"],
+        config=eval_env["config"],
+        prompt_version="retrieval-v0",
+    )
+    assert new_run != old_run
 
 
 def test_requested_effective_mismatch_invalidates_model_run(eval_env) -> None:  # type: ignore[no-untyped-def]

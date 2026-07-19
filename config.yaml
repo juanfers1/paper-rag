@@ -65,6 +65,14 @@ models:
     supports_zdr: account-dependent
 
 tasks:
+  segmentation:
+    models:
+      - anthropic/claude-sonnet-5
+      - anthropic/claude-fable-5
+    require_structured_output: true
+    max_cost_per_job_usd: 3.00
+    on_exhaustion: pause
+
   ask:
     models:
       - anthropic/claude-sonnet-5

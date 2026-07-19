@@ -9,9 +9,11 @@ from paper_rag.db.repos import (
     GenerationRecordsRepo,
     JobsRepo,
     PapersRepo,
+    ProofUnitsRepo,
     ProviderCallsRepo,
     RetrievalRunsRepo,
     SourceDocumentsRepo,
+    TechniqueCardsRepo,
 )
 
 __all__ = [
@@ -25,7 +27,9 @@ __all__ = [
     "JobsRepo",
     "PapersRepo",
     "ProviderCallsRepo",
+    "ProofUnitsRepo",
     "RetrievalRunsRepo",
     "SourceDocumentsRepo",
+    "TechniqueCardsRepo",
     "ensure_bootstrap",
 ]

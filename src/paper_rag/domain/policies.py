@@ -9,7 +9,7 @@ from fnmatch import fnmatch
 
 from pydantic import BaseModel, ConfigDict
 
-from paper_rag.config import AppConfig, CollectionConfig, ModelConfig, TaskConfig
+from paper_rag.config import AppConfig, CollectionConfig, ModelConfig, RetentionClass, TaskConfig
 
 logger = logging.getLogger(__name__)
 
@@ -18,7 +18,7 @@ class CollectionPolicy(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     allowed_models: list[str] | None = None  # explicit ids or fnmatch patterns
-    allowed_retention_classes: list[str] | None = None
+    allowed_retention_classes: list[RetentionClass] | None = None
     require_zdr: bool = False
 
     @classmethod

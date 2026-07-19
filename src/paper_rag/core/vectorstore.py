@@ -4,11 +4,30 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any, TypedDict, cast
 
 import chromadb
 
 from paper_rag.core.embeddings import Embedder
 from paper_rag.core.models import AddReport, Chunk, Hit, PaperSummary
+
+
+class _PaperAccumulator(TypedDict):
+    title: str
+    authors: list[str]
+    chunks: int
+
+
+def _as_int(value: object, default: int = 0) -> int:
+    if isinstance(value, (str, int, float)):
+        return int(value)
+    return default
+
+
+def _as_float(value: object, default: float = 0.0) -> float:
+    if isinstance(value, (str, int, float)):
+        return float(value)
+    return default
 
 
 def _decode_authors(value: object) -> list[str]:
@@ -47,7 +66,10 @@ class VectorStore:
             self._collection.add(
                 ids=[chunk.id for chunk in new_chunks],
                 documents=[chunk.text for chunk in new_chunks],
-                embeddings=self._embedder.embed_documents([chunk.text for chunk in new_chunks]),
+                embeddings=cast(
+                    Any,
+                    self._embedder.embed_documents([chunk.text for chunk in new_chunks]),
+                ),
                 metadatas=[
                     {
                         "paper_id": chunk.paper_id,
@@ -57,6 +79,7 @@ class VectorStore:
                         "start_index": chunk.start_index,
                         "source_path": str(chunk.source_path),
                         "content_hash": chunk.content_hash,
+                        "parser_version": chunk.parser_version,
                     }
                     for chunk in new_chunks
                 ],
@@ -75,7 +98,7 @@ class VectorStore:
         if count == 0:
             return []
         result = self._collection.query(
-            query_embeddings=[self._embedder.embed_query(text)],
+            query_embeddings=cast(Any, [self._embedder.embed_query(text)]),
             n_results=min(top_k, count),
             include=["documents", "metadatas", "distances"],
         )
@@ -98,17 +121,18 @@ class VectorStore:
                     paper_id=str(meta.get("paper_id", "")),
                     title=str(meta.get("title", "")),
                     authors=_decode_authors(meta.get("authors_json")),
-                    chunk_index=int(meta.get("chunk_index", 0)),
-                    start_index=int(meta.get("start_index", 0)),
-                    score=1.0 - float(distance),
+                    chunk_index=_as_int(meta.get("chunk_index")),
+                    start_index=_as_int(meta.get("start_index")),
+                    score=1.0 - _as_float(distance),
                     text=document or "",
+                    parser_version=str(meta.get("parser_version", "v0")),
                 )
             )
         return hits
 
     def list_papers(self) -> list[PaperSummary]:
         result = self._collection.get(include=["metadatas"])
-        papers: dict[str, dict[str, object]] = {}
+        papers: dict[str, _PaperAccumulator] = {}
         for metadata in result.get("metadatas") or []:
             meta = metadata or {}
             paper_id = str(meta.get("paper_id", ""))
@@ -122,13 +146,13 @@ class VectorStore:
                     "chunks": 0,
                 },
             )
-            current["chunks"] = int(current["chunks"]) + 1
+            current["chunks"] += 1
         return [
             PaperSummary(
                 paper_id=paper_id,
                 title=str(values["title"]),
-                authors=list(values["authors"]),  # type: ignore[arg-type]
-                chunks=int(values["chunks"]),
+                authors=values["authors"],
+                chunks=values["chunks"],
             )
             for paper_id, values in sorted(papers.items())
         ]
@@ -144,6 +168,6 @@ class VectorStore:
             raise KeyError(f"paper not found: {paper_id}")
         ordered = sorted(
             zip(documents, metadatas, strict=True),
-            key=lambda item: int((item[1] or {}).get("chunk_index", 0)),
+            key=lambda item: _as_int((item[1] or {}).get("chunk_index")),
         )
         return "\n\n".join(document or "" for document, _ in ordered)

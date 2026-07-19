@@ -1,6 +1,7 @@
 # Handoff 02 — PR-0 implementation complete
 
-Milestones / commits: M0–M8, `b5c96f0` through `55d40f6` (plus this handoff commit).
+Milestones / commits in PR #1: `72299a9` through `580c30e`. The repository scaffold commit
+`b5c96f0` was already on the base branch when PR #1 opened.
 
 Tests and checks:
 

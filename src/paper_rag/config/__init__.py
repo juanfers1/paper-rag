@@ -1,4 +1,5 @@
 from paper_rag.config.hashing import (
+    PARSER_VERSION,
     canonical_json,
     content_hash,
     generation_parameters_hash,
@@ -27,6 +28,7 @@ __all__ = [
     "ChunkingConfig",
     "CollectionConfig",
     "ModelConfig",
+    "PARSER_VERSION",
     "PathsConfig",
     "PricingSnapshot",
     "ProviderConfig",
