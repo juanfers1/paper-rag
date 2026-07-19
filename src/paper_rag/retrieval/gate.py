@@ -138,6 +138,8 @@ def calibrate_gate(run_id: int, *, runs_repo: EvaluationRunsRepo) -> GateCalibra
         raise EvalError(f"run {run_id} is not a retrieval-fusion run")
     if run["split"] != "dev":
         raise EvalError(f"gate calibration requires a dev-split run, got {run['split']}")
+    if run["status"] == "running":
+        raise EvalError(f"gate calibration requires a completed run, got running run {run_id}")
     examples = _calibration_examples(runs_repo.results(run_id))
     if not examples:
         raise EvalError(f"run {run_id} has no usable fused results")

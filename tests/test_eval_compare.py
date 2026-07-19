@@ -123,3 +123,15 @@ def test_render_comparison_requires_two_existing_unique_runs(tmp_path: Path) -> 
         render_comparison([run_id, run_id], runs_repo=runs)
     with pytest.raises(EvalError, match="not found"):
         render_comparison([run_id, 999], runs_repo=runs)
+
+    running = runs.create(
+        dataset_name="analogies",
+        dataset_version="v1",
+        task_name="retrieval-fusion",
+        config_hash="running-config",
+        prompt_version="running-prompt",
+        requested_models=[],
+        split="dev",
+    )
+    with pytest.raises(EvalError, match="completed runs"):
+        render_comparison([run_id, running], runs_repo=runs)

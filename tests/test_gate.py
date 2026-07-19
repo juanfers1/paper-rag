@@ -129,3 +129,15 @@ def test_calibration_refuses_non_dev_and_non_fusion_runs(tmp_path: Path) -> None
     )
     with pytest.raises(EvalError, match="not a retrieval-fusion"):
         calibrate_gate(baseline, runs_repo=runs)
+
+    running = runs.create(
+        dataset_name="analogies",
+        dataset_version="v1",
+        task_name="retrieval-fusion",
+        config_hash="other-config",
+        prompt_version="retrieval-fusion-v0",
+        requested_models=[],
+        split="dev",
+    )
+    with pytest.raises(EvalError, match="completed run"):
+        calibrate_gate(running, runs_repo=runs)

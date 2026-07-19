@@ -121,9 +121,10 @@ class FusionConfig(BaseModel):
 class GateConfig(BaseModel):
     """Experimental relevance/abstention gate settings (ADR-021).
 
-    Defaults are observe mode: thresholds that can never abstain, so gate
-    decisions are recorded without changing any behavior until the owner
-    calibrates them from a dev-split sweep.
+    Defaults are observe mode: thresholds that never abstain a non-empty fused
+    result, so score/support decisions are recorded without changing behavior
+    until the owner calibrates them from a dev-split sweep. No candidates still
+    abstains because there is no grounding to send to a provider.
     """
 
     model_config = ConfigDict(extra="forbid")

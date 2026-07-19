@@ -55,6 +55,8 @@ def render_comparison(run_ids: list[int], *, runs_repo: EvaluationRunsRepo) -> s
         run = runs_repo.get(run_id)
         if run is None:
             raise EvalError(f"evaluation run not found: {run_id}")
+        if run["status"] == "running":
+            raise EvalError(f"eval compare requires completed runs; run {run_id} is still running")
         runs.append(run)
     dataset_keys = {(str(run["dataset_name"]), str(run["dataset_version"])) for run in runs}
     if len(dataset_keys) != 1:
