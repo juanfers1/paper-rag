@@ -1,3 +1,5 @@
+from paper_rag.retrieval.candidates import Candidate, normalize
+from paper_rag.retrieval.fusion import rrf_fuse
 from paper_rag.retrieval.signals import (
     STATEMENTS_COLLECTION,
     TECHNIQUE_CARDS_COLLECTION,
@@ -21,6 +23,7 @@ from paper_rag.retrieval.sync import (
 )
 
 __all__ = [
+    "Candidate",
     "STATEMENTS_COLLECTION",
     "TECHNIQUE_CARDS_COLLECTION",
     "ChunkFtsIndex",
@@ -35,7 +38,9 @@ __all__ = [
     "TechniqueSignal",
     "card_document",
     "escape_fts_query",
+    "normalize",
     "rebuild_lexical_index",
     "sync_statement_index",
     "sync_technique_index",
+    "rrf_fuse",
 ]
