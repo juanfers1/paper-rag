@@ -16,6 +16,7 @@ from paper_rag.socratic.engine import (
 )
 from paper_rag.socratic.guard import GuardReport, GuardViolation, check_contract
 from paper_rag.socratic.prompts import PROMPT_TEMPLATES, render_hint_prompt
+from paper_rag.socratic.telemetry import render_socratic_report
 
 __all__ = [
     "CONTRACTS",
@@ -34,5 +35,6 @@ __all__ = [
     "request_hint",
     "render_contracts_for_review",
     "render_hint_prompt",
+    "render_socratic_report",
     "start_session",
 ]

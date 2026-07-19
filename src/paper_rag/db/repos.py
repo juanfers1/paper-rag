@@ -574,6 +574,17 @@ class ProviderCallsRepo:
             self._conn.execute("SELECT * FROM provider_calls WHERE job_id=? ORDER BY id", (job_id,))
         )
 
+    def list_for_jobs(self, job_ids: list[str]) -> list[sqlite3.Row]:
+        if not job_ids:
+            return []
+        placeholders = ", ".join("?" for _ in job_ids)
+        return list(
+            self._conn.execute(
+                f"SELECT * FROM provider_calls WHERE job_id IN ({placeholders}) ORDER BY id",
+                job_ids,
+            )
+        )
+
 
 class SocraticSessionsRepo:
     def __init__(self, conn: sqlite3.Connection):
@@ -720,6 +731,16 @@ class SocraticTurnsRepo:
             self._conn.execute(
                 "SELECT * FROM socratic_turns WHERE session_id=? ORDER BY level, created_at, id",
                 (session_id,),
+            )
+        )
+
+    def list_all_with_jobs(self) -> list[sqlite3.Row]:
+        return list(
+            self._conn.execute(
+                "SELECT socratic_turns.*, jobs.metadata_json AS job_metadata_json "
+                "FROM socratic_turns JOIN jobs ON jobs.id=socratic_turns.job_id "
+                "ORDER BY socratic_turns.session_id, socratic_turns.level, "
+                "socratic_turns.created_at, socratic_turns.id"
             )
         )
 
