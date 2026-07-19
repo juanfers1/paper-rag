@@ -29,7 +29,7 @@ from paper_rag.socratic.contracts import (
     prompt_version_for,
 )
 from paper_rag.socratic.guard import GuardReport, check_contract
-from paper_rag.socratic.prompts import render_hint_prompt
+from paper_rag.socratic.prompts import apply_grounding_notice, render_hint_prompt
 
 HINT_MAX_TOKENS = 512
 
@@ -209,14 +209,14 @@ def _safe_guard_refusal(report: GuardReport) -> str:
     return f"Hint withheld by the deterministic contract guard ({checks})."
 
 
-def _row_to_turn(row: sqlite3.Row, deps: SocraticDeps) -> HintTurn:
+def _row_to_turn(row: sqlite3.Row, jobs: JobsRepo) -> HintTurn:
     report = GuardReport.model_validate(
         {
             "passed": bool(row["guard_passed"]),
             "violations": json.loads(row["guard_violations_json"] or "[]"),
         }
     )
-    job = deps.jobs.get(str(row["job_id"]))
+    job = jobs.get(str(row["job_id"]))
     metadata = json.loads(job["metadata_json"] or "{}") if job is not None else {}
     refusal_reason = metadata.get("socratic_refusal")
     if isinstance(refusal_reason, str):
@@ -247,6 +247,20 @@ def _row_to_turn(row: sqlite3.Row, deps: SocraticDeps) -> HintTurn:
     )
 
 
+def list_hint_turns(
+    session_id: str,
+    *,
+    sessions: SocraticSessionsRepo,
+    turns: SocraticTurnsRepo,
+    jobs: JobsRepo,
+) -> list[HintTurn]:
+    """Return display-safe turns; failed guard output is never exposed."""
+
+    if sessions.get(session_id) is None:
+        raise SocraticError(f"Socratic session not found: {session_id}")
+    return [_row_to_turn(row, jobs) for row in turns.list_for_session(session_id)]
+
+
 def _record_refusal(
     session: sqlite3.Row,
     level: HintLevel,
@@ -256,7 +270,7 @@ def _record_refusal(
 ) -> HintTurn:
     existing = deps.turns.get_for_level(str(session["id"]), level)
     if existing is not None:
-        return _row_to_turn(existing, deps)
+        return _row_to_turn(existing, deps.jobs)
     reason = (
         "Higher-level hints require grounded analogous corpus material. "
         "Index and validate ProofUnits and technique cards, then start a new session."
@@ -452,9 +466,10 @@ def _generate_turn(
     if generated.job_id is not None and generated.job_id != job_id:
         raise SocraticError("provider result job does not match Socratic hint job")
 
+    hint_text = apply_grounding_notice(generated.text, grounded=state.grounded)
     report = check_contract(
         level,
-        generated.text,
+        hint_text,
         retrieved_units=units,
         technique_vocab=technique_vocab,
     )
@@ -464,7 +479,7 @@ def _generate_turn(
         turn_id, _ = deps.turns.add(
             session_id=str(session["id"]),
             level=level,
-            hint_text=generated.text,
+            hint_text=hint_text,
             job_id=job_id,
             guard_passed=report.passed,
             guard_violations=violations,
@@ -474,7 +489,7 @@ def _generate_turn(
         turn_id = str(existing["id"])
         deps.turns.replace(
             turn_id,
-            hint_text=generated.text,
+            hint_text=hint_text,
             job_id=job_id,
             guard_passed=report.passed,
             guard_violations=violations,
@@ -499,7 +514,7 @@ def _generate_turn(
     return HintTurn(
         turn_id=turn_id,
         level=level,
-        hint_text=generated.text if report.passed else None,
+        hint_text=hint_text if report.passed else None,
         refusal=None if report.passed else _safe_guard_refusal(report),
         job_id=job_id,
         guard=report,
@@ -554,7 +569,7 @@ def request_hint(
     served = [
         int(row["level"])
         for row in rows
-        if _row_to_turn(row, deps).hint_text is not None and bool(row["guard_passed"])
+        if _row_to_turn(row, deps.jobs).hint_text is not None and bool(row["guard_passed"])
     ]
     highest = max(served, default=0)
     target = _as_level(level if level is not None else highest + 1)
@@ -569,7 +584,7 @@ def request_hint(
 
     existing = deps.turns.get_for_level(session_id, target)
     if existing is not None:
-        existing_turn = _row_to_turn(existing, deps)
+        existing_turn = _row_to_turn(existing, deps.jobs)
         # A passed hint or a deterministic refusal is idempotent. A failed guard
         # can be retried only by a new explicit command invocation.
         job = deps.jobs.get(existing_turn.job_id)
@@ -593,6 +608,6 @@ def mark_unblocked(
     if session is None:
         raise SocraticError(f"Socratic session not found: {session_id}")
     row = deps.turns.get_for_level(session_id, level)
-    if row is None or _row_to_turn(row, deps).hint_text is None:
+    if row is None or _row_to_turn(row, deps.jobs).hint_text is None:
         raise SocraticError(f"session {session_id} has no displayed N{level} hint")
     deps.sessions.mark_unblocked(session_id, level, note)

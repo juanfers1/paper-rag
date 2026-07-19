@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from pathlib import Path
 
 from paper_rag.config import PARSER_VERSION, AppConfig, canonical_json
@@ -38,15 +39,24 @@ UNIT_ID = "pu-socratic-eval-fixture"
 
 
 class EvalSignal:
-    def __init__(self, name: str, *, fail_on: str | None = None) -> None:
+    def __init__(
+        self,
+        name: str,
+        *,
+        fail_on: str | None = None,
+        empty: bool = False,
+    ) -> None:
         self.name = name
         self.fail_on = fail_on
+        self.empty = empty
         self.queries: list[str] = []
 
     def retrieve(self, query: str, top_k: int) -> list[SignalHit]:
         self.queries.append(query)
         if self.fail_on is not None and self.fail_on in query:
             raise RuntimeError(f"{self.name} retrieval failed")
+        if self.empty:
+            return []
         return [
             SignalHit(
                 signal=self.name,  # type: ignore[arg-type]
@@ -105,6 +115,7 @@ def make_eval_env(
     mismatch: bool = False,
     fail_tuple: tuple[str, str, int] | None = None,
     retrieval_fail_on: str | None = None,
+    grounded: bool = True,
 ):  # type: ignore[no-untyped-def]
     tmp_path.mkdir(parents=True, exist_ok=True)
     config_path = tmp_path / "config.yaml"
@@ -190,7 +201,11 @@ retrieval:
         examples_repo=examples,
     )
     signals = {
-        name: EvalSignal(name, fail_on=retrieval_fail_on if name == "statement" else None)
+        name: EvalSignal(
+            name,
+            fail_on=retrieval_fail_on if name == "statement" else None,
+            empty=not grounded,
+        )
         for name in ("statement", "technique", "lexical")
     }
     provider = EvalProvider(mismatch=mismatch, fail_tuple=fail_tuple)
@@ -210,7 +225,7 @@ retrieval:
         runs_repo=runs,
         config=config,
         engine=PolicyEngine(config),
-        providers=registry,
+        provider_factory=lambda: registry,
         proof_units=units,
         cards=cards,
     )
@@ -369,3 +384,24 @@ def test_socratic_eval_isolates_retrieval_and_generation_failures(tmp_path: Path
     assert {row["status"] for row in by_example["hint-001"]} == {"error"}
     assert {row["status"] for row in by_example["hint-002"]} <= {"ok", "invalid"}
     assert len(retrieval_env["provider"].requests) == 2
+
+
+def test_socratic_eval_ungrounded_refusals_do_not_construct_provider(tmp_path: Path) -> None:
+    env = make_eval_env(tmp_path, grounded=False)
+    factory_calls = {"count": 0}
+
+    def forbidden_factory() -> ProviderRegistry:
+        factory_calls["count"] += 1
+        raise AssertionError("provider registry must remain lazy for N2 refusals")
+
+    deps = replace(env["deps"], provider_factory=forbidden_factory)
+    run_id = run_socratic_hints(
+        "hint-bench-v0",
+        ["fake/a"],
+        deps=deps,
+        levels=[2],
+    )
+    rows = env["runs"].results(run_id)
+    assert factory_calls["count"] == 0
+    assert {json.loads(row["metadata_json"])["status"] for row in rows} == {"refused"}
+    assert all(json.loads(row["metadata_json"])["provider_call_skipped"] for row in rows)

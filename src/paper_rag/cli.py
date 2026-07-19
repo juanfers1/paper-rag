@@ -33,14 +33,17 @@ from paper_rag.db import (
     JobsRepo,
     ProofUnitsRepo,
     ProviderCallsRepo,
+    SocraticSessionsRepo,
+    SocraticTurnsRepo,
     SourceDocumentsRepo,
     TechniqueCardsRepo,
     ensure_bootstrap,
 )
-from paper_rag.errors import ConfigError, EvalError, PaperRagError
+from paper_rag.errors import ConfigError, EvalError, PaperRagError, SocraticError
 from paper_rag.eval import (
     FusionEvalDeps,
     MigrationDeps,
+    SocraticEvalDeps,
     export_blind,
     import_dataset,
     import_scores,
@@ -50,6 +53,7 @@ from paper_rag.eval import (
     run_model_output,
     run_retrieval_baseline,
     run_retrieval_fusion,
+    run_socratic_hints,
 )
 from paper_rag.policy import PolicyEngine
 from paper_rag.providers import ProviderRegistry, build_provider_clients
@@ -77,6 +81,17 @@ from paper_rag.segmentation import (
     import_review,
     run_segmentation,
 )
+from paper_rag.socratic import (
+    HINT_PROMPT_VERSION,
+    HintLevel,
+    HintTurn,
+    SocraticDeps,
+    list_hint_turns,
+    mark_unblocked,
+    render_socratic_report,
+    request_hint,
+    start_session,
+)
 
 app = typer.Typer(no_args_is_help=True, help="Local, traceable RAG over research papers.")
 db_app = typer.Typer(no_args_is_help=True, help="SQLite schema and bootstrap commands.")
@@ -87,6 +102,7 @@ segment_app = typer.Typer(no_args_is_help=True, help="ProofUnit segmentation and
 cards_app = typer.Typer(no_args_is_help=True, help="Technique-card extraction.")
 golden_app = typer.Typer(no_args_is_help=True, help="Golden-set migration tools.")
 index_app = typer.Typer(no_args_is_help=True, help="Derived retrieval index maintenance.")
+socratic_app = typer.Typer(no_args_is_help=True, help="Grounded N1-N4 Socratic tutoring.")
 app.add_typer(db_app, name="db")
 app.add_typer(config_app, name="config")
 app.add_typer(providers_app, name="providers")
@@ -95,6 +111,7 @@ app.add_typer(segment_app, name="segment")
 app.add_typer(cards_app, name="cards")
 app.add_typer(golden_app, name="golden")
 app.add_typer(index_app, name="index")
+app.add_typer(socratic_app, name="socratic")
 
 console = Console()
 
@@ -195,19 +212,25 @@ class Runtime:
             )
         return self._cards_index
 
-    def registry(self, prompt_version: str = "v1") -> ProviderRegistry:
-        clients = build_provider_clients(self.config, self.env)
+    def registry(
+        self,
+        prompt_version: str = "v1",
+        *,
+        config: AppConfig | None = None,
+    ) -> ProviderRegistry:
+        selected_config = config or self.config
+        clients = build_provider_clients(selected_config, self.env)
         connection = self.database.connect()
         return ProviderRegistry(
-            self.config,
+            selected_config,
             JobsRepo(connection),
             ProviderCallsRepo(connection),
             clients,
             project_id=self.ids["project_id"],
             prompt_version=prompt_version,
             secret_values=[
-                self.env.get(self.config.api_key_env_for(name), "")
-                for name in self.config.providers
+                self.env.get(selected_config.api_key_env_for(name), "")
+                for name in selected_config.providers
             ],
         )
 
@@ -476,6 +499,242 @@ def ask_command(
         )
 
 
+def _hint_level(value: str) -> HintLevel:
+    normalized = value.strip().upper()
+    if normalized.startswith("N"):
+        normalized = normalized[1:]
+    if normalized not in {"1", "2", "3", "4"}:
+        raise SocraticError(f"hint level must be N1, N2, N3, or N4; got {value!r}")
+    return cast(HintLevel, int(normalized))
+
+
+def _hint_levels(value: str | None) -> list[HintLevel] | None:
+    if value is None:
+        return None
+    parts = [part.strip() for part in value.split(",")]
+    if not parts or any(not part for part in parts):
+        raise EvalError("--levels must be a comma-separated list such as 1,2,3")
+    levels = [_hint_level(part) for part in parts]
+    if len(levels) != len(set(levels)):
+        raise EvalError("--levels must not contain duplicates")
+    return levels
+
+
+def _config_with_session_cap(runtime: Runtime, cap: float | None) -> AppConfig:
+    if cap is None:
+        return runtime.config
+    values = runtime.config.model_dump(mode="python")
+    values["socratic"]["max_cost_per_session_usd"] = cap
+    return AppConfig.model_validate(values)
+
+
+def _socratic_deps(
+    runtime: Runtime,
+    *,
+    collection: str | None = None,
+    max_cost_per_session_usd: float | None = None,
+) -> SocraticDeps:
+    selected_config = _config_with_session_cap(runtime, max_cost_per_session_usd)
+    if collection == "default":
+        collection = None
+    if collection is not None and collection not in selected_config.collections:
+        raise ConfigError(f"unknown configured collection '{collection}'")
+    connection = runtime.database.connect()
+    return SocraticDeps(
+        config=selected_config,
+        engine=PolicyEngine(selected_config),
+        provider_factory=lambda: runtime.registry(
+            prompt_version=HINT_PROMPT_VERSION,
+            config=selected_config,
+        ),
+        fusion=_fusion_deps(runtime),
+        jobs=JobsRepo(connection),
+        sessions=SocraticSessionsRepo(connection),
+        turns=SocraticTurnsRepo(connection),
+        proof_units=ProofUnitsRepo(connection),
+        cards=TechniqueCardsRepo(connection),
+        project_id=runtime.ids["project_id"],
+        collection=collection,
+    )
+
+
+def _render_hint_turn(turn: HintTurn) -> None:
+    text = turn.hint_text if turn.hint_text is not None else turn.refusal
+    label = "hint" if turn.hint_text is not None else "withheld/refused"
+    console.print(f"N{turn.level} {label}: {text}")
+    checks = ",".join(violation.check for violation in turn.guard.violations) or "none"
+    context = ",".join(turn.context_ids) or "none"
+    console.print(
+        f"job_id={turn.job_id} guard_passed={turn.guard.passed} "
+        f"guard_checks={checks} context_ids={context}"
+    )
+
+
+@socratic_app.command("start")
+@cli_errors
+def socratic_start(
+    ctx: typer.Context,
+    statement: Annotated[str, typer.Argument(help="The theorem or proof goal.")],
+    progress: Annotated[
+        str,
+        typer.Option("--progress", help="Proof progress already made by the user."),
+    ] = "",
+    collection: Annotated[str | None, typer.Option("--collection")] = None,
+    max_cost_per_session_usd: Annotated[
+        float | None,
+        typer.Option(
+            "--max-cost-per-session-usd",
+            min=0.000001,
+            help="Override the configured cost cap for this command/session step.",
+        ),
+    ] = None,
+) -> None:
+    started = start_session(
+        statement,
+        progress,
+        deps=_socratic_deps(
+            _runtime(ctx),
+            collection=collection,
+            max_cost_per_session_usd=max_cost_per_session_usd,
+        ),
+    )
+    console.print(f"Session: {started.session_id}")
+    mode = "grounded" if started.grounded else "ungrounded"
+    console.print(f"Grounding: {mode}; gate={started.gate.reason}")
+    if started.first_turn is not None:
+        _render_hint_turn(started.first_turn)
+
+
+@socratic_app.command("hint")
+@cli_errors
+def socratic_hint(
+    ctx: typer.Context,
+    session_id: Annotated[str, typer.Argument()],
+    level: Annotated[
+        str | None,
+        typer.Option("--level", help="N1-N4; omitted means the next allowed level."),
+    ] = None,
+    max_cost_per_session_usd: Annotated[
+        float | None,
+        typer.Option(
+            "--max-cost-per-session-usd",
+            min=0.000001,
+            help="Override the configured cost cap for this command/session step.",
+        ),
+    ] = None,
+) -> None:
+    runtime = _runtime(ctx)
+    session = SocraticSessionsRepo(runtime.database.connect()).get(session_id)
+    if session is None:
+        raise SocraticError(f"Socratic session not found: {session_id}")
+    turn = request_hint(
+        session_id,
+        deps=_socratic_deps(
+            runtime,
+            collection=(str(session["collection"]) if session["collection"] is not None else None),
+            max_cost_per_session_usd=max_cost_per_session_usd,
+        ),
+        level=_hint_level(level) if level is not None else None,
+    )
+    _render_hint_turn(turn)
+
+
+@socratic_app.command("unblocked")
+@cli_errors
+def socratic_unblocked(
+    ctx: typer.Context,
+    session_id: Annotated[str, typer.Argument()],
+    level: Annotated[str, typer.Option("--level", help="The displayed N1-N4 unlock level.")],
+    note: Annotated[str | None, typer.Option("--note")] = None,
+) -> None:
+    runtime = _runtime(ctx)
+    session = SocraticSessionsRepo(runtime.database.connect()).get(session_id)
+    if session is None:
+        raise SocraticError(f"Socratic session not found: {session_id}")
+    parsed_level = _hint_level(level)
+    mark_unblocked(
+        session_id,
+        parsed_level,
+        deps=_socratic_deps(
+            runtime,
+            collection=(str(session["collection"]) if session["collection"] is not None else None),
+        ),
+        note=note,
+    )
+    console.print(f"Session {session_id} marked unblocked at N{parsed_level}.")
+
+
+@socratic_app.command("show")
+@cli_errors
+def socratic_show(
+    ctx: typer.Context,
+    session_id: Annotated[str, typer.Argument()],
+) -> None:
+    runtime = _runtime(ctx)
+    connection = runtime.database.connect()
+    sessions = SocraticSessionsRepo(connection)
+    turns = SocraticTurnsRepo(connection)
+    jobs = JobsRepo(connection)
+    session = sessions.get(session_id)
+    if session is None:
+        raise SocraticError(f"Socratic session not found: {session_id}")
+    unlock = f"N{session['unlock_level']}" if session["unlock_level"] is not None else "none"
+    console.print(f"Session: {session_id}")
+    console.print(
+        f"Status: {session['status']}; collection={session['collection'] or 'default'}; "
+        f"unlock_level={unlock}"
+    )
+    console.print(f"Statement: {session['statement']}")
+    console.print(f"Progress: {session['user_progress'] or '(none)'}")
+    history = list_hint_turns(session_id, sessions=sessions, turns=turns, jobs=jobs)
+    if not history:
+        console.print("No hint turns.")
+    for turn in history:
+        _render_hint_turn(turn)
+
+
+@socratic_app.command("list")
+@cli_errors
+def socratic_list(ctx: typer.Context) -> None:
+    runtime = _runtime(ctx)
+    connection = runtime.database.connect()
+    sessions = SocraticSessionsRepo(connection)
+    turns = SocraticTurnsRepo(connection)
+    rows = sessions.list_all(project_id=runtime.ids["project_id"])
+    table = Table("Session", "Status", "Collection", "Turns", "Unlock")
+    for row in rows:
+        session_id = str(row["id"])
+        table.add_row(
+            session_id,
+            str(row["status"]),
+            str(row["collection"] or "default"),
+            str(len(turns.list_for_session(session_id))),
+            f"N{row['unlock_level']}" if row["unlock_level"] is not None else "",
+        )
+    console.print(table)
+    console.print(f"{len(rows)} Socratic session(s)")
+
+
+@socratic_app.command("report")
+@cli_errors
+def socratic_report(
+    ctx: typer.Context,
+    output: Annotated[Path | None, typer.Option("--output")] = None,
+) -> None:
+    runtime = _runtime(ctx)
+    connection = runtime.database.connect()
+    report = render_socratic_report(
+        sessions=SocraticSessionsRepo(connection),
+        turns=SocraticTurnsRepo(connection),
+        calls=ProviderCallsRepo(connection),
+    )
+    if output is not None:
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_text(report, encoding="utf-8")
+        console.print(f"Wrote Socratic report: {output}")
+    console.print(report)
+
+
 def _segment_deps(
     runtime: Runtime,
     *,
@@ -691,9 +950,15 @@ def eval_run(
     task: Annotated[str, typer.Option("--task")] = "retrieval-baseline",
     models_config: Annotated[Path | None, typer.Option("--models-config")] = None,
     split: Annotated[str, typer.Option("--split")] = "dev",
+    levels: Annotated[
+        str | None,
+        typer.Option("--levels", help="Comma-separated Socratic levels, for example 1,2,3."),
+    ] = None,
 ) -> None:
     runtime = _runtime(ctx)
     examples, runs = _eval_repos(runtime)
+    if levels is not None and task != "socratic-hints":
+        raise EvalError("--levels is only valid for task socratic-hints")
     if task == "retrieval-baseline":
         run_id = run_retrieval_baseline(
             dataset_id,
@@ -734,8 +999,38 @@ def eval_run(
             collection=collection,
             repo_root=runtime.config_path.parent,
         )
+    elif task == "socratic-hints":
+        if models_config is None:
+            raise EvalError("--models-config is required for task socratic-hints")
+        model_ids, collection = _models_routing(models_config)
+        if collection == "default":
+            collection = None
+        if collection is not None and collection not in runtime.config.collections:
+            raise EvalError(f"unknown configured collection '{collection}'")
+        connection = runtime.database.connect()
+        fusion = _fusion_deps(runtime)
+        run_id = run_socratic_hints(
+            dataset_id,
+            model_ids,
+            deps=SocraticEvalDeps(
+                fusion=fusion,
+                examples_repo=examples,
+                runs_repo=runs,
+                config=runtime.config,
+                engine=PolicyEngine(runtime.config),
+                provider_factory=lambda: runtime.registry(prompt_version=HINT_PROMPT_VERSION),
+                proof_units=fusion.proof_units,
+                cards=TechniqueCardsRepo(connection),
+                split=split,
+                collection=collection,
+                repo_root=runtime.config_path.parent,
+            ),
+            levels=_hint_levels(levels),
+        )
     else:
-        raise EvalError("--task must be retrieval-baseline, retrieval-fusion, or model-output")
+        raise EvalError(
+            "--task must be retrieval-baseline, retrieval-fusion, model-output, or socratic-hints"
+        )
     console.print(f"Evaluation run: {run_id}")
 
 

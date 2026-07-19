@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from paper_rag.socratic.contracts import CONTRACTS, HintLevel, prompt_version_for
 
+UNGROUNDED_NOTICE = "No analogous corpus material was found."
+
 _COMMON = """You are a Socratic proof tutor producing an N{level} hint.
 Obey this disclosure contract exactly.
 
@@ -51,7 +53,7 @@ def render_hint_prompt(
         "Frozen analogous corpus context:\n" + retrieval_context
         if grounded
         else (
-            "No analogous corpus material was found. State that limitation explicitly and "
+            f"{UNGROUNDED_NOTICE} State that limitation explicitly and "
             "offer only generic Socratic orientation."
         )
     )
@@ -61,3 +63,11 @@ def render_hint_prompt(
         f"{grounding}"
     )
     return system, user
+
+
+def apply_grounding_notice(hint_text: str, *, grounded: bool) -> str:
+    """Guarantee the required ungrounded limitation notice in displayed output."""
+
+    if grounded or UNGROUNDED_NOTICE.casefold() in hint_text.casefold():
+        return hint_text
+    return f"{UNGROUNDED_NOTICE} {hint_text.lstrip()}"

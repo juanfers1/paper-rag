@@ -29,6 +29,7 @@ from paper_rag.retrieval import FusionDeps, SignalHit
 from paper_rag.socratic import (
     HINT_PROMPT_VERSION,
     SocraticDeps,
+    list_hint_turns,
     mark_unblocked,
     request_hint,
     start_session,
@@ -272,6 +273,14 @@ def test_guard_violation_is_withheld_persisted_and_manually_retryable(tmp_path: 
     assert row["hint_text"] == leaked
     assert not row["guard_passed"]
     assert env["jobs"].get(first.job_id)["status"] == "succeeded"
+    safe_history = list_hint_turns(
+        started.session_id,
+        sessions=env["sessions"],
+        turns=env["turns"],
+        jobs=env["jobs"],
+    )
+    assert safe_history[0].hint_text is None
+    assert safe_history[0].refusal is not None and leaked not in safe_history[0].refusal
 
     retried = request_hint(started.session_id, deps=deps)
     assert retried.level == 1 and retried.hint_text == clean
@@ -283,8 +292,9 @@ def test_guard_violation_is_withheld_persisted_and_manually_retryable(tmp_path: 
 
 
 def test_gate_abstain_allows_n1_but_refuses_n2_without_new_provider(tmp_path: Path) -> None:
-    notice = "No analogous corpus material was found. What broad area does the goal suggest?"
-    env = socratic_env(tmp_path, [notice], grounded=False)
+    provider_hint = "What broad area does the goal suggest?"
+    notice = f"No analogous corpus material was found. {provider_hint}"
+    env = socratic_env(tmp_path, [provider_hint], grounded=False)
     deps = env["deps_for"]()
 
     started = start_session("Prove an unknown claim.", "No progress.", deps=deps)

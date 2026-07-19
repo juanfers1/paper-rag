@@ -6,6 +6,7 @@ import json
 import logging
 import time
 from collections import defaultdict
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import cast
@@ -31,7 +32,7 @@ from paper_rag.socratic.engine import (
     resolve_frozen_context,
 )
 from paper_rag.socratic.guard import GuardReport, check_contract
-from paper_rag.socratic.prompts import render_hint_prompt
+from paper_rag.socratic.prompts import apply_grounding_notice, render_hint_prompt
 
 logger = logging.getLogger(__name__)
 
@@ -50,7 +51,7 @@ class SocraticEvalDeps:
     runs_repo: EvaluationRunsRepo
     config: AppConfig
     engine: PolicyEngine
-    providers: ProviderRegistry
+    provider_factory: Callable[[], ProviderRegistry]
     proof_units: ProofUnitsRepo
     cards: TechniqueCardsRepo
     split: str = "dev"
@@ -185,11 +186,6 @@ def _validate_inputs(
             f"unsupported Socratic evaluation prompt version {deps.prompt_version!r}; "
             f"expected {HINT_PROMPT_VERSION!r}"
         )
-    if deps.providers.prompt_version != deps.prompt_version:
-        raise ConfigError(
-            "Socratic evaluation provider registry prompt version must match "
-            "SocraticEvalDeps.prompt_version"
-        )
 
 
 def run_socratic_hints(
@@ -255,6 +251,19 @@ def run_socratic_hints(
     successful_outputs = 0
     failures = 0
     refusals = 0
+    providers: ProviderRegistry | None = None
+
+    def provider_registry() -> ProviderRegistry:
+        nonlocal providers
+        if providers is None:
+            candidate = deps.provider_factory()
+            if candidate.prompt_version != deps.prompt_version:
+                raise ConfigError(
+                    "Socratic evaluation provider registry prompt version must match "
+                    "SocraticEvalDeps.prompt_version"
+                )
+            providers = candidate
+        return providers
 
     def account(metadata: dict[str, object], example_id: str) -> None:
         nonlocal mismatches, successful_outputs, failures, refusals
@@ -435,15 +444,16 @@ def run_socratic_hints(
             try:
                 generated = generate_with_policy(
                     deps.engine,
-                    deps.providers,
+                    provider_registry(),
                     "proof_guidance",
                     request,
                     deps.collection,
                     requested_model_id=model_id,
                 )
+                hint_text = apply_grounding_notice(generated.text, grounded=state.grounded)
                 report = check_contract(
                     level,
-                    generated.text,
+                    hint_text,
                     retrieved_units=units,
                     technique_vocab=technique_vocab,
                 )
@@ -460,7 +470,7 @@ def run_socratic_hints(
                     {
                         "status": "invalid" if invalid_reasons else "ok",
                         "invalid_reasons": invalid_reasons,
-                        "output": generated.text,
+                        "output": hint_text,
                         "effective_model_id": generated.model_id,
                         "provider": generated.provider,
                         "record_id": generated.record_id,
