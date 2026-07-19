@@ -127,3 +127,52 @@ def test_missing_provider_secrets_respects_requires_api_key(tmp_path: Path) -> N
     # 'local' has requires_api_key: false -> only anthropic's var is reported.
     assert missing_provider_secrets(cfg, {}) == ["ANTHROPIC_API_KEY"]
     assert missing_provider_secrets(cfg, {"ANTHROPIC_API_KEY": "x"}) == []
+
+
+def test_retrieval_defaults_are_baseline_with_observe_mode_gate(tmp_path: Path) -> None:
+    cfg = AppConfig.load(write(tmp_path, VALID), env={})
+    assert cfg.retrieval.mode == "baseline"
+    assert cfg.retrieval.fusion.k == 60
+    assert cfg.retrieval.fusion.signals == ["statement", "technique", "lexical"]
+    gate = cfg.retrieval.gate
+    # ADR-021 observe mode: records decisions, can never abstain on a non-empty list.
+    assert gate.enabled
+    assert gate.min_fused_score == 0.0
+    assert gate.min_signals == 1
+
+
+def test_fusion_config_validation(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError):
+        AppConfig.load(write(tmp_path, VALID + "\nretrieval:\n  fusion: {k: 0}\n"), env={})
+    with pytest.raises(ConfigError):
+        AppConfig.load(write(tmp_path, VALID + "\nretrieval:\n  fusion: {signals: []}\n"), env={})
+    with pytest.raises(ConfigError, match="duplicates"):
+        AppConfig.load(
+            write(tmp_path, VALID + "\nretrieval:\n  fusion: {signals: [lexical, lexical]}\n"),
+            env={},
+        )
+    with pytest.raises(ConfigError):
+        AppConfig.load(
+            write(tmp_path, VALID + "\nretrieval:\n  fusion: {signals: [semantic]}\n"),
+            env={},
+        )
+    with pytest.raises(ConfigError):
+        AppConfig.load(
+            write(tmp_path, VALID + "\nretrieval:\n  fusion: {k: 60, weights: [1, 2]}\n"),
+            env={},
+        )
+
+
+def test_gate_min_signals_cannot_exceed_configured_signals(tmp_path: Path) -> None:
+    bad = VALID + (
+        "\nretrieval:\n  fusion: {signals: [lexical, statement]}\n  gate: {min_signals: 3}\n"
+    )
+    with pytest.raises(ConfigError, match="min_signals"):
+        AppConfig.load(write(tmp_path, bad), env={})
+
+
+def test_retrieval_mode_is_baseline_or_fusion(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError):
+        AppConfig.load(write(tmp_path, VALID + "\nretrieval:\n  mode: hybrid\n"), env={})
+    cfg = AppConfig.load(write(tmp_path, VALID + "\nretrieval:\n  mode: fusion\n"), env={})
+    assert cfg.retrieval.mode == "fusion"

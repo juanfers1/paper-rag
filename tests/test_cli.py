@@ -252,8 +252,9 @@ def test_cli_pr1_segmentation_cards_and_golden_flow(cli_env) -> None:  # type: i
         str(analogies_v1),
     )
     assert migrated.exit_code == 0 and "Mapped=2" in migrated.output
+    assert "carried_no_match=1" in migrated.output  # ADR-023
     imported_v1 = invoke(config, "eval", "import", str(analogies_v1))
-    assert imported_v1.exit_code == 0 and "inserted=2" in imported_v1.output
+    assert imported_v1.exit_code == 0 and "inserted=3" in imported_v1.output
 
 
 @pytest.mark.parametrize(
