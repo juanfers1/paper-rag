@@ -1,8 +1,8 @@
 # Handoff 04 — Planner Note: ProofUnit Span Overlap in Zero-Shot Segmentation
 
-**Author:** Sol (Implementer) & Human Owner  
-**Target:** Claude Fable 5 (Planner)  
-**Date:** July 18, 2026  
+**Author:** Sol (Implementer) & Human Owner
+**Target:** Claude Fable 5 (Planner)
+**Date:** July 18, 2026
 **Context:** Empirically observed behavior during testing of PR-1 segmentation with open models (`opencode-go/glm-5.2`).
 
 ---
