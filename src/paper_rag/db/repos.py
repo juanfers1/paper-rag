@@ -33,6 +33,18 @@ class ReviewVerdict(TypedDict):
     correction: CorrectionFields | None
 
 
+class RetrievalResultInput(TypedDict):
+    """One retrieval row for atomic per-example evaluation persistence."""
+
+    example_id: str
+    rank: int | None
+    candidate_id: str | None
+    candidate_source_id: str | None
+    score: float | None
+    signal: str
+    metadata: dict[str, object]
+
+
 class CollectionsRepo:
     def __init__(self, conn: sqlite3.Connection):
         self._conn = conn
@@ -719,25 +731,51 @@ class EvaluationRunsRepo:
         signal: str,
         metadata: dict | None = None,
     ) -> int:
+        return self.add_results(
+            run_id=run_id,
+            rows=[
+                RetrievalResultInput(
+                    example_id=example_id,
+                    rank=rank,
+                    candidate_id=candidate_id,
+                    candidate_source_id=candidate_source_id,
+                    score=score,
+                    signal=signal,
+                    metadata=metadata or {},
+                )
+            ],
+        )[0]
+
+    def add_results(
+        self,
+        *,
+        run_id: int,
+        rows: list[RetrievalResultInput],
+    ) -> list[int]:
+        """Insert one example's result rows in a single transaction."""
+
+        result_ids: list[int] = []
         with self._conn:
-            cur = self._conn.execute(
-                "INSERT INTO retrieval_results (evaluation_run_id, evaluation_example_id, "
-                "rank, candidate_id, candidate_source_id, score, signal, metadata_json) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                (
-                    run_id,
-                    example_id,
-                    rank,
-                    candidate_id,
-                    candidate_source_id,
-                    score,
-                    signal,
-                    json.dumps(metadata or {}, sort_keys=True),
-                ),
-            )
-        if cur.lastrowid is None:
-            raise RuntimeError("SQLite did not return an evaluation result id")
-        return cur.lastrowid
+            for row in rows:
+                cur = self._conn.execute(
+                    "INSERT INTO retrieval_results (evaluation_run_id, evaluation_example_id, "
+                    "rank, candidate_id, candidate_source_id, score, signal, metadata_json) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        run_id,
+                        row["example_id"],
+                        row["rank"],
+                        row["candidate_id"],
+                        row["candidate_source_id"],
+                        row["score"],
+                        row["signal"],
+                        json.dumps(row["metadata"], sort_keys=True),
+                    ),
+                )
+                if cur.lastrowid is None:
+                    raise RuntimeError("SQLite did not return an evaluation result id")
+                result_ids.append(cur.lastrowid)
+        return result_ids
 
     def results(self, run_id: int) -> list[sqlite3.Row]:
         return list(

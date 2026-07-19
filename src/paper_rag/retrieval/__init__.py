@@ -9,6 +9,7 @@ from paper_rag.retrieval.gate import (
     evaluate_gate,
     render_gate_calibration,
 )
+from paper_rag.retrieval.service import FusionDeps, FusionResult, fused_retrieve
 from paper_rag.retrieval.signals import (
     STATEMENTS_COLLECTION,
     TECHNIQUE_CARDS_COLLECTION,
@@ -38,6 +39,8 @@ __all__ = [
     "ChunkFtsIndex",
     "EmbeddingIndex",
     "EXPERIMENTAL_GATE_WARNING",
+    "FusionDeps",
+    "FusionResult",
     "GateCalibration",
     "GateCalibrationPoint",
     "GateDecision",
@@ -53,6 +56,7 @@ __all__ = [
     "calibrate_gate",
     "escape_fts_query",
     "evaluate_gate",
+    "fused_retrieve",
     "normalize",
     "rebuild_lexical_index",
     "sync_statement_index",
