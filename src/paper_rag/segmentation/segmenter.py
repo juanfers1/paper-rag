@@ -78,7 +78,7 @@ def _request(
             "Python character offsets into the supplied document. Do not invent text."
         ),
         messages=[Message(role="user", content=f"Document:\n{text}")],
-        max_tokens=2048,
+        max_tokens=4096,
         metadata={
             "paper_id": paper_id,
             "content_hash": content_hash,
@@ -91,8 +91,16 @@ def _request(
 def _parse_proposals(value: Any, text: str) -> list[SegmentationProposal]:
     raw = value
     if isinstance(raw, str):
+        cleaned = raw.strip()
+        if cleaned.startswith("```"):
+            lines = cleaned.splitlines()
+            if lines[0].startswith("```"):
+                lines = lines[1:]
+            if lines and lines[-1].startswith("```"):
+                lines = lines[:-1]
+            cleaned = "\n".join(lines).strip()
         try:
-            raw = json.loads(raw)
+            raw = json.loads(cleaned)
         except json.JSONDecodeError as exc:
             raise MalformedResponseError(
                 f"segmentation response is not valid JSON: {exc.msg}"

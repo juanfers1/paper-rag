@@ -176,8 +176,7 @@ class EmbeddingIndex:
         ids = result.get("ids") or []
         documents = result.get("documents") or []
         return {
-            str(doc_id): document or ""
-            for doc_id, document in zip(ids, documents, strict=True)
+            str(doc_id): document or "" for doc_id, document in zip(ids, documents, strict=True)
         }
 
     def upsert(self, items: list[tuple[str, str, dict[str, Any]]]) -> int:

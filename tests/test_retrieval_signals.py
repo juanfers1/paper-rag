@@ -178,9 +178,7 @@ tasks:
     documents = SourceDocumentsRepo(database.connect())
     jobs = JobsRepo(database.connect())
     units = ProofUnitsRepo(database.connect())
-    index = EmbeddingIndex(
-        tmp_path / "chroma", DeterministicHashEmbedder(), STATEMENTS_COLLECTION
-    )
+    index = EmbeddingIndex(tmp_path / "chroma", DeterministicHashEmbedder(), STATEMENTS_COLLECTION)
     papers = {}
     unit_ids = {}
     for name, term in STATEMENT_TERMS.items():
