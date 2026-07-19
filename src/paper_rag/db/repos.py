@@ -214,6 +214,20 @@ class JobsRepo:
             )
         )
 
+    def provider_cost_for_jobs(self, job_ids: list[str]) -> tuple[float, bool]:
+        """Return known successful-call cost and whether any successful cost is unknown."""
+
+        if not job_ids:
+            return 0.0, False
+        placeholders = ", ".join("?" for _ in job_ids)
+        row = self._conn.execute(
+            f"SELECT COALESCE(SUM(estimated_cost_usd), 0.0) AS total, "
+            f"SUM(CASE WHEN estimated_cost_usd IS NULL THEN 1 ELSE 0 END) AS unknown "
+            f"FROM provider_calls WHERE status='ok' AND job_id IN ({placeholders})",
+            job_ids,
+        ).fetchone()
+        return float(row["total"]), bool(row["unknown"])
+
 
 class ProofUnitsRepo:
     def __init__(self, conn: sqlite3.Connection):
@@ -269,6 +283,14 @@ class ProofUnitsRepo:
 
     def get(self, unit_id: str) -> sqlite3.Row | None:
         return self._conn.execute("SELECT * FROM proof_units WHERE id=?", (unit_id,)).fetchone()
+
+    def get_with_source(self, unit_id: str) -> sqlite3.Row | None:
+        return self._conn.execute(
+            "SELECT proof_units.*, source_documents.title AS source_title "
+            "FROM proof_units JOIN source_documents "
+            "ON source_documents.id=proof_units.source_document_id WHERE proof_units.id=?",
+            (unit_id,),
+        ).fetchone()
 
     def list_for_job(self, job_id: str) -> list[sqlite3.Row]:
         return list(
@@ -660,6 +682,32 @@ class SocraticTurnsRepo:
             "SELECT * FROM socratic_turns WHERE id=?",
             (turn_id,),
         ).fetchone()
+
+    def replace(
+        self,
+        turn_id: str,
+        *,
+        hint_text: str,
+        job_id: str,
+        guard_passed: bool,
+        guard_violations: list[dict[str, object]],
+        retrieval_context_ids: list[str],
+    ) -> None:
+        with self._conn:
+            cursor = self._conn.execute(
+                "UPDATE socratic_turns SET hint_text=?, job_id=?, guard_passed=?, "
+                "guard_violations_json=?, retrieval_context_ids_json=? WHERE id=?",
+                (
+                    hint_text,
+                    job_id,
+                    int(guard_passed),
+                    json.dumps(guard_violations, sort_keys=True),
+                    json.dumps(retrieval_context_ids),
+                    turn_id,
+                ),
+            )
+        if cursor.rowcount == 0:
+            raise KeyError(f"socratic turn not found: {turn_id}")
 
     def get_for_level(self, session_id: str, level: int) -> sqlite3.Row | None:
         return self._conn.execute(

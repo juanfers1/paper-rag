@@ -112,19 +112,9 @@ class PolicyEngine:
         budget: Budget,
     ) -> None:
         """Conservative pre-call estimate when a pricing snapshot is available."""
-        pricing = self.config.models[model_id].pricing
-        if pricing is None:
+        estimate = self.estimate_request_cost(model_id, request)
+        if estimate is None:
             return
-        model = self.config.models[model_id]
-        max_tokens = request.max_tokens or model.max_tokens_default
-        prompt_chars = len(request.system) + sum(
-            len(message.content) for message in request.messages
-        )
-        estimated_input_tokens = max(1, (prompt_chars + 3) // 4)
-        estimate = (
-            estimated_input_tokens * pricing.input_usd_per_mtok
-            + max_tokens * pricing.output_usd_per_mtok
-        ) / 1_000_000
         limits = [
             limit
             for limit in (budget.max_cost_per_request_usd, budget.max_cost_per_job_usd)
@@ -135,6 +125,27 @@ class PolicyEngine:
                 f"estimated request cost ${estimate:.6f} exceeds budget ${min(limits):.6f} "
                 f"for model '{model_id}'"
             )
+
+    def estimate_request_cost(
+        self,
+        model_id: str,
+        request: GenerationRequest,
+    ) -> float | None:
+        """Conservative request estimate, or None when pricing is undeclared."""
+
+        pricing = self.config.models[model_id].pricing
+        if pricing is None:
+            return None
+        model = self.config.models[model_id]
+        max_tokens = request.max_tokens or model.max_tokens_default
+        prompt_chars = len(request.system) + sum(
+            len(message.content) for message in request.messages
+        )
+        estimated_input_tokens = max(1, (prompt_chars + 3) // 4)
+        return (
+            estimated_input_tokens * pricing.input_usd_per_mtok
+            + max_tokens * pricing.output_usd_per_mtok
+        ) / 1_000_000
 
 
 def generate_with_policy(

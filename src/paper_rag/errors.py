@@ -35,3 +35,7 @@ class EvalError(PaperRagError):
 
 class CardError(PaperRagError):
     """Technique-card extraction or validation failed."""
+
+
+class SocraticError(PaperRagError):
+    """A Socratic session or hint request violated its persisted contract."""
