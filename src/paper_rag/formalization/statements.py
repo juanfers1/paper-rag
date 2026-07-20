@@ -1,0 +1,81 @@
+"""Candidate Lean statement generation (F2): statement only, never an attempted proof."""
+
+from __future__ import annotations
+
+import re
+
+from pydantic import BaseModel, ConfigDict
+
+from paper_rag.errors import FormalizationError
+from paper_rag.formalization.interpretation import NormalizedInterpretation
+
+STATEMENT_PROMPT_VERSION = "statement_v1"
+
+_DECLARATION_RE = re.compile(r"^\s*(?:theorem|lemma)\s+([A-Za-z_][A-Za-z0-9_'!]*)", re.MULTILINE)
+
+
+class GeneratedStatement(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    lean_source: str
+    declaration_name: str
+
+
+_SYSTEM_PROMPT = f"""You are generating a candidate Lean 4 statement (NOT a proof) for a
+confirmed interpretation of a theorem.
+
+Return ONLY a fenced ```lean code block containing exactly one `theorem` or `lemma`
+declaration whose body is exactly `sorry` (or `by sorry`). Do not attempt to prove the
+statement: any proof content beyond that placeholder is out of scope for this step and will
+be rejected. Encode the hypotheses as explicit arguments/hypotheses of the declaration and
+the conclusion as its return type.
+Prompt version: {STATEMENT_PROMPT_VERSION}."""
+
+
+def render_statement_prompt(interpretation: NormalizedInterpretation) -> tuple[str, str]:
+    """Return `(system, user)` content for the statement-generation request."""
+
+    hypotheses = "\n".join(f"- {item}" for item in interpretation.hypotheses) or "(none)"
+    math_objects = ", ".join(interpretation.math_objects) or "(none)"
+    user = (
+        f"Informal statement:\n{interpretation.informal_statement}\n\n"
+        f"Hypotheses:\n{hypotheses}\n\n"
+        f"Conclusion:\n{interpretation.conclusion}\n\n"
+        f"Mathematical objects involved: {math_objects}"
+    )
+    return _SYSTEM_PROMPT, user
+
+
+def _extract_lean_block(raw_text: str) -> str:
+    if "```lean" in raw_text:
+        start = raw_text.index("```lean") + len("```lean")
+        end = raw_text.index("```", start)
+        return raw_text[start:end].strip()
+    if "```" in raw_text:
+        start = raw_text.index("```") + len("```")
+        end = raw_text.index("```", start)
+        return raw_text[start:end].strip()
+    return raw_text.strip()
+
+
+def parse_statement_response(raw_text: str) -> GeneratedStatement:
+    """Parse a model response into a GeneratedStatement, or raise FormalizationError.
+
+    Rejects any response that does not contain a `sorry` placeholder body: statement
+    generation produces a statement, never an attempted proof (spec §4.1 keeps
+    STATEMENT_ELABORATED distinct from any PROOF_* state; a real proof body here would
+    blur that line before elaboration even runs).
+    """
+
+    lean_source = _extract_lean_block(raw_text)
+    if "sorry" not in lean_source:
+        raise FormalizationError(
+            "generated statement must contain a 'sorry' placeholder body; a proof attempt "
+            "is out of scope for statement generation"
+        )
+    match = _DECLARATION_RE.search(lean_source)
+    if match is None:
+        raise FormalizationError(
+            "could not find a 'theorem'/'lemma' declaration in the generated Lean source"
+        )
+    return GeneratedStatement(lean_source=lean_source, declaration_name=match.group(1))

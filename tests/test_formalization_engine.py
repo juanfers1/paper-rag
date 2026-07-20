@@ -20,6 +20,7 @@ from paper_rag.formalization import (
     FormalizationDeps,
     NormalizedInterpretation,
     confirm_interpretation,
+    generate_statement,
     start_formalization,
 )
 from paper_rag.policy import PolicyEngine
@@ -57,6 +58,10 @@ VALID_INTERPRETATION = json.dumps(
         "conclusion": "G is cyclic",
         "math_objects": ["field", "subgroup"],
     }
+)
+
+VALID_STATEMENT = (
+    "```lean\ntheorem finite_subgroup_cyclic (G : Type*) [Group G] : True := by sorry\n```"
 )
 
 
@@ -210,6 +215,69 @@ def test_session_cost_cap_marks_session_failed_before_call(tmp_path: Path) -> No
     # ADR-035: no PAUSED status exists; a new session (with a raised cap) is required.
     with pytest.raises(FormalizationError):
         confirm_interpretation(step.session_id, deps=deps)
+
+
+def test_generate_statement_transitions_confirmed_to_generated(tmp_path: Path) -> None:
+    env = formalization_env(tmp_path, [VALID_INTERPRETATION, VALID_STATEMENT])
+    deps = env["deps_for"]()
+    started = start_formalization("Every finite subgroup of F* is cyclic.", deps=deps)
+    confirm_interpretation(started.session_id, deps=deps)
+
+    step = generate_statement(started.session_id, deps=deps)
+
+    assert step.status == VerificationStatus.STATEMENT_GENERATED
+    assert step.generated_statement is not None
+    assert step.generated_statement.declaration_name == "finite_subgroup_cyclic"
+    assert "sorry" in step.generated_statement.lean_source
+    assert env["provider"].calls == 2
+    session = env["sessions"].get(started.session_id)
+    assert session["status"] == "STATEMENT_GENERATED"
+    assert (
+        json.loads(session["generated_statement_json"])["declaration_name"]
+        == "finite_subgroup_cyclic"
+    )
+
+
+def test_generate_statement_requires_confirmed_interpretation(tmp_path: Path) -> None:
+    env = formalization_env(tmp_path, [VALID_INTERPRETATION])
+    deps = env["deps_for"]()
+    started = start_formalization("Every finite subgroup of F* is cyclic.", deps=deps)
+
+    with pytest.raises(FormalizationError, match="INTERPRETATION_CONFIRMED"):
+        generate_statement(started.session_id, deps=deps)
+
+
+def test_malformed_statement_response_marks_session_failed(tmp_path: Path) -> None:
+    env = formalization_env(tmp_path, [VALID_INTERPRETATION, "theorem t : True := trivial"])
+    deps = env["deps_for"]()
+    started = start_formalization("Every finite subgroup of F* is cyclic.", deps=deps)
+    confirm_interpretation(started.session_id, deps=deps)
+
+    step = generate_statement(started.session_id, deps=deps)
+
+    assert step.status == VerificationStatus.FAILED
+    assert step.error_code == "MalformedStatement"
+    session = env["sessions"].get(started.session_id)
+    assert session["status"] == "FAILED"
+    assert session["error_code"] == "MalformedStatement"
+
+
+def test_statement_generation_cost_cap_reuses_session_spend(tmp_path: Path) -> None:
+    # Cap is high enough for interpretation's pre-call estimate alone but not for the
+    # interpretation's actual spend plus the statement call's pre-call estimate.
+    env = formalization_env(tmp_path, [VALID_INTERPRETATION, VALID_STATEMENT], cap=0.0208)
+    deps = env["deps_for"]()
+    started = start_formalization("Every finite subgroup of F* is cyclic.", deps=deps)
+    assert started.status == VerificationStatus.INTERPRETATION_PROPOSED
+    confirm_interpretation(started.session_id, deps=deps)
+
+    step = generate_statement(started.session_id, deps=deps)
+
+    assert step.status == VerificationStatus.FAILED
+    assert step.error_code == "SessionCostCapExceeded"
+    assert env["provider"].calls == 1  # only the interpretation call happened
+    session = env["sessions"].get(started.session_id)
+    assert session["status"] == "FAILED"
 
 
 def test_deps_config_mismatch_is_rejected(tmp_path: Path) -> None:

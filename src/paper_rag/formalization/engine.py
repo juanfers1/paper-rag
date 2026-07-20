@@ -26,6 +26,12 @@ from paper_rag.formalization.interpretation import (
     parse_interpretation,
     render_interpretation_prompt,
 )
+from paper_rag.formalization.statements import (
+    STATEMENT_PROMPT_VERSION,
+    GeneratedStatement,
+    parse_statement_response,
+    render_statement_prompt,
+)
 from paper_rag.policy import PolicyEngine, generate_with_policy
 from paper_rag.providers import GenerationRequest, Message, ProviderRegistry
 
@@ -39,6 +45,7 @@ class FormalizationStep(BaseModel):
     session_id: str
     status: VerificationStatus
     interpretation: NormalizedInterpretation | None = None
+    generated_statement: GeneratedStatement | None = None
     job_id: str | None = None
     error_code: str | None = None
     error_message: str | None = None
@@ -297,4 +304,61 @@ def confirm_interpretation(
         session_id=session_id,
         status=VerificationStatus.INTERPRETATION_CONFIRMED,
         interpretation=final,
+    )
+
+
+def generate_statement(session_id: str, *, deps: FormalizationDeps) -> FormalizationStep:
+    """INTERPRETATION_CONFIRMED -> STATEMENT_GENERATED: a candidate Lean statement, never
+    an attempted proof (statements.parse_statement_response enforces the `sorry` body)."""
+
+    _validate_deps(deps)
+    session = _get_session(session_id, deps)
+    status = _status_of(session)
+    if status is not VerificationStatus.INTERPRETATION_CONFIRMED:
+        raise FormalizationError(
+            f"session {session_id} is {status.value}; generating a statement requires "
+            f"{VerificationStatus.INTERPRETATION_CONFIRMED.value}"
+        )
+    interpretation = NormalizedInterpretation.model_validate_json(session["interpretation_json"])
+    system, user = render_statement_prompt(interpretation)
+    try:
+        job_id, text = _prepare_generation(
+            session_id,
+            deps=deps,
+            system=system,
+            user=user,
+            prompt_version=STATEMENT_PROMPT_VERSION,
+            extra_metadata={"formalization_step": "statement_generation"},
+        )
+    except _CostCapExceeded as exc:
+        return _mark_failed(
+            session_id,
+            deps=deps,
+            job_id=exc.job_id,
+            error_code="SessionCostCapExceeded",
+            error_message=exc.message,
+        )
+
+    try:
+        statement = parse_statement_response(text)
+    except FormalizationError as exc:
+        return _mark_failed(
+            session_id,
+            deps=deps,
+            job_id=job_id,
+            error_code="MalformedStatement",
+            error_message=str(exc),
+        )
+
+    deps.sessions.set_generated_statement(
+        session_id,
+        status=VerificationStatus.STATEMENT_GENERATED.value,
+        generated_statement_json=statement.model_dump_json(),
+    )
+    return FormalizationStep(
+        session_id=session_id,
+        status=VerificationStatus.STATEMENT_GENERATED,
+        interpretation=interpretation,
+        generated_statement=statement,
+        job_id=job_id,
     )
