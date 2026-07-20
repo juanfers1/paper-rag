@@ -96,7 +96,9 @@ tasks:
     models:
       - anthropic/claude-fable-5
       - openai/gpt-5.6
-    require_tool_execution: true
+    # ADR-032: Lean compilation is a deterministic engine-run subprocess step, never a
+    # model tool call, so this task does not require tool-calling/tool-execution support.
+    require_tool_execution: false
 
   evaluation:
     fallback_disabled: true
@@ -133,6 +135,15 @@ socratic:
   guard_violation_policy: fail_closed
   auto_retry_on_guard_violation: false
   max_cost_per_session_usd: 1.00
+
+formalization:
+  lean_toolchain: "leanprover/lean4:v4.25.0"
+  elab_timeout_s: 60
+  memory_cap_gb: 4
+  network_disabled: true
+  refuse_if_toolchain_absent: true
+  max_cost_per_session_usd: 1.00
+  auto_confirm_interpretation: false
 
 paths:
   db: data/paper_rag.sqlite3

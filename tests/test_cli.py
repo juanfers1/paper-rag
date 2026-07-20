@@ -12,6 +12,7 @@ from typer.testing import CliRunner
 import paper_rag.cli as cli
 from paper_rag.core import DeterministicHashEmbedder
 from paper_rag.db import JobsRepo, ProviderCallsRepo
+from paper_rag.formalization import FakeLeanCompiler
 from paper_rag.providers import (
     GenerationRequest,
     GenerationResult,
@@ -53,6 +54,25 @@ class CLIProvider:
                     "taxonomy_version": "open-v0",
                 }
             )
+        elif request.task == "formalization":
+            step = request.metadata.get("formalization_step")
+            if step == "interpretation":
+                output = json.dumps(
+                    {
+                        "informal_statement": "Every finite subgroup of F* is cyclic.",
+                        "hypotheses": ["G is a finite subgroup of F*"],
+                        "conclusion": "G is cyclic",
+                        "math_objects": ["field", "subgroup"],
+                    }
+                )
+            elif step == "statement_generation":
+                output = (
+                    "```lean\n"
+                    "theorem finite_subgroup_cyclic (G : Type*) [Group G] : True := by sorry\n"
+                    "```"
+                )
+            else:
+                raise AssertionError(f"unexpected formalization step: {step}")
         else:
             output = "Use the universal property [1]."
         return GenerationResult(
@@ -71,6 +91,10 @@ class CLIProvider:
 
 @pytest.fixture
 def cli_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Path]:
+    lean_project = tmp_path / "lean-project"
+    lean_project.mkdir()
+    (lean_project / "lean-toolchain").write_text("leanprover/lean4:v4.25.0")
+    (lean_project / "lake-manifest.json").write_text('{"packages": []}')
     config = tmp_path / "config.yaml"
     config.write_text(
         f"""
@@ -83,9 +107,12 @@ tasks:
   proof_guidance: {{models: [local/model]}}
   segmentation: {{models: [local/model], require_structured_output: true, on_exhaustion: pause}}
   technique_cards: {{models: [local/model], on_exhaustion: pause}}
+  formalization: {{models: [local/model], require_tool_execution: false}}
   evaluation: {{fallback_disabled: true}}
 chunking: {{size: 220, overlap: 30}}
 retrieval: {{top_k: 5, embedder: test-hash}}
+formalization:
+  lean_project_dir: lean-project
 paths:
   db: {tmp_path / "data.sqlite3"}
   chroma: {tmp_path / "chroma"}
@@ -95,6 +122,7 @@ paths:
 """
     )
     monkeypatch.setattr(cli, "_make_embedder", lambda _: DeterministicHashEmbedder())
+    monkeypatch.setattr(cli, "_lean_compiler", lambda _: FakeLeanCompiler())
 
     def registry(
         runtime: cli.Runtime,
@@ -386,6 +414,95 @@ def test_cli_socratic_session_and_guarded_eval_flow(cli_env) -> None:  # type: i
     blind_rows = [json.loads(line) for line in blind.read_text().splitlines()]
     assert len(blind_rows) == 4
     assert all("guard_report" in row and "contract_instructions" in row for row in blind_rows)
+
+
+def test_cli_formalization_full_statement_workflow(cli_env) -> None:  # type: ignore[no-untyped-def]
+    config = cli_env["config"]
+    started = invoke(
+        config,
+        "formalize",
+        "start",
+        "Every finite subgroup of a field's multiplicative group is cyclic.",
+    )
+    assert started.exit_code == 0
+    assert "Status: INTERPRETATION_PROPOSED" in started.output
+    session_id = re.search(r"Session: ([0-9a-f-]+)", started.output).group(1)
+
+    premature = invoke(config, "formalize", "generate", session_id)
+    assert premature.exit_code == 1
+    assert "INTERPRETATION_CONFIRMED" in premature.output
+
+    edit = cli_env["root"] / "interpretation-edit.json"
+    edit.write_text(
+        json.dumps(
+            {
+                "informal_statement": "Human-reviewed finite subgroup statement.",
+                "hypotheses": ["G is a finite subgroup of F*"],
+                "conclusion": "G is cyclic (confirmed by the operator)",
+                "math_objects": ["field", "subgroup"],
+            }
+        )
+    )
+    confirmed = invoke(
+        config,
+        "formalize",
+        "confirm",
+        session_id,
+        "--edit",
+        str(edit),
+    )
+    assert confirmed.exit_code == 0
+    assert "Status: INTERPRETATION_CONFIRMED" in confirmed.output
+    assert "confirmed by the operator" in confirmed.output
+
+    generated = invoke(config, "formalize", "generate", session_id)
+    assert generated.exit_code == 0
+    assert "Status: STATEMENT_GENERATED" in generated.output
+    assert "theorem finite_subgroup_cyclic" in generated.output
+
+    elaborated = invoke(config, "formalize", "elaborate", session_id)
+    assert elaborated.exit_code == 0
+    assert "Status: STATEMENT_ELABORATED" in elaborated.output
+
+    shown = invoke(config, "formalize", "show", session_id)
+    assert shown.exit_code == 0
+    assert "Status: STATEMENT_ELABORATED" in shown.output
+    assert "confirmed by the operator" in shown.output
+    assert "Toolchain: leanprover/lean4:v4.25.0#" in shown.output
+    assert "Duration ms" in shown.output
+
+    report_path = cli_env["root"] / "formalization-report.md"
+    report = invoke(
+        config,
+        "formalize",
+        "report",
+        "--output",
+        str(report_path),
+    )
+    assert report.exit_code == 0 and report_path.is_file()
+    assert "Elaboration success rate: 1/1 (100.0%)" in report.output
+    assert f"| {session_id} | default | STATEMENT_ELABORATED |" in report.output
+
+    connection = sqlite3.connect(cli_env["root"] / "data.sqlite3")
+    assert connection.execute("SELECT COUNT(*) FROM compiler_runs").fetchone()[0] == 1
+    assert (
+        connection.execute("SELECT COUNT(*) FROM provider_calls WHERE status='ok'").fetchone()[0]
+        == 2
+    )
+    connection.close()
+
+
+def test_cli_formalization_rejects_invalid_confirmation_edit(cli_env) -> None:  # type: ignore[no-untyped-def]
+    config = cli_env["config"]
+    started = invoke(config, "formalize", "start", "A theorem to normalize.")
+    session_id = re.search(r"Session: ([0-9a-f-]+)", started.output).group(1)
+    edit = cli_env["root"] / "invalid-interpretation.json"
+    edit.write_text("not-json")
+
+    result = invoke(config, "formalize", "confirm", session_id, "--edit", str(edit))
+
+    assert result.exit_code == 1
+    assert "could not load interpretation edit" in result.output
 
 
 def test_cli_fusion_abstains_without_constructing_or_calling_provider(

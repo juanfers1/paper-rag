@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import functools
+import json
+import sqlite3
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -27,9 +29,11 @@ from paper_rag.core import (
 )
 from paper_rag.db import (
     CollectionsRepo,
+    CompilerRunsRepo,
     Database,
     EvaluationExamplesRepo,
     EvaluationRunsRepo,
+    FormalizationSessionsRepo,
     JobsRepo,
     ProofUnitsRepo,
     ProviderCallsRepo,
@@ -39,7 +43,13 @@ from paper_rag.db import (
     TechniqueCardsRepo,
     ensure_bootstrap,
 )
-from paper_rag.errors import ConfigError, EvalError, PaperRagError, SocraticError
+from paper_rag.errors import (
+    ConfigError,
+    EvalError,
+    FormalizationError,
+    PaperRagError,
+    SocraticError,
+)
 from paper_rag.eval import (
     FusionEvalDeps,
     MigrationDeps,
@@ -54,6 +64,19 @@ from paper_rag.eval import (
     run_retrieval_baseline,
     run_retrieval_fusion,
     run_socratic_hints,
+)
+from paper_rag.formalization import (
+    FormalizationDeps,
+    FormalizationStep,
+    LeanCompiler,
+    LeanSandboxSettings,
+    NormalizedInterpretation,
+    SubprocessLeanCompiler,
+    confirm_interpretation,
+    elaborate_statement,
+    generate_statement,
+    render_formalization_report,
+    start_formalization,
 )
 from paper_rag.policy import PolicyEngine
 from paper_rag.providers import ProviderRegistry, build_provider_clients
@@ -103,6 +126,7 @@ cards_app = typer.Typer(no_args_is_help=True, help="Technique-card extraction.")
 golden_app = typer.Typer(no_args_is_help=True, help="Golden-set migration tools.")
 index_app = typer.Typer(no_args_is_help=True, help="Derived retrieval index maintenance.")
 socratic_app = typer.Typer(no_args_is_help=True, help="Grounded N1-N4 Socratic tutoring.")
+formalize_app = typer.Typer(no_args_is_help=True, help="Lean statement formalization.")
 app.add_typer(db_app, name="db")
 app.add_typer(config_app, name="config")
 app.add_typer(providers_app, name="providers")
@@ -112,7 +136,7 @@ app.add_typer(cards_app, name="cards")
 app.add_typer(golden_app, name="golden")
 app.add_typer(index_app, name="index")
 app.add_typer(socratic_app, name="socratic")
-
+app.add_typer(formalize_app, name="formalize")
 console = Console()
 
 
@@ -732,6 +756,224 @@ def socratic_report(
         output.parent.mkdir(parents=True, exist_ok=True)
         output.write_text(report, encoding="utf-8")
         console.print(f"Wrote Socratic report: {output}")
+    console.print(report)
+
+
+def _formalization_config(runtime: Runtime) -> AppConfig:
+    project_dir = runtime.config.formalization.lean_project_dir
+    if project_dir is None or project_dir.is_absolute():
+        return runtime.config
+    return runtime.config.model_copy(
+        update={
+            "formalization": runtime.config.formalization.model_copy(
+                update={"lean_project_dir": runtime.path(project_dir)}
+            )
+        }
+    )
+
+
+def _formalization_deps(
+    runtime: Runtime,
+    *,
+    collection: str | None = None,
+) -> FormalizationDeps:
+    selected_config = _formalization_config(runtime)
+    if collection == "default":
+        collection = None
+    if collection is not None and collection not in selected_config.collections:
+        raise ConfigError(f"unknown configured collection '{collection}'")
+    connection = runtime.database.connect()
+    return FormalizationDeps(
+        config=selected_config,
+        engine=PolicyEngine(selected_config),
+        provider_factory=lambda: runtime.registry(
+            prompt_version="formalization-v1",
+            config=selected_config,
+        ),
+        jobs=JobsRepo(connection),
+        sessions=FormalizationSessionsRepo(connection),
+        compiler_runs=CompilerRunsRepo(connection),
+        project_id=runtime.ids["project_id"],
+        collection=collection,
+    )
+
+
+def _formalization_session(runtime: Runtime, session_id: str) -> sqlite3.Row:
+    session = FormalizationSessionsRepo(runtime.database.connect()).get(session_id)
+    if session is None:
+        raise FormalizationError(f"formalization session not found: {session_id}")
+    return session
+
+
+def _formalization_deps_for_session(runtime: Runtime, session_id: str) -> FormalizationDeps:
+    session = _formalization_session(runtime, session_id)
+    collection = str(session["collection"]) if session["collection"] is not None else None
+    return _formalization_deps(runtime, collection=collection)
+
+
+def _lean_compiler(config: AppConfig) -> LeanCompiler:
+    project_dir = config.formalization.lean_project_dir
+    if project_dir is None:
+        raise FormalizationError(
+            "formalization.lean_project_dir must point to the owner-provisioned Lake project"
+        )
+    return SubprocessLeanCompiler(
+        LeanSandboxSettings.from_config(config.formalization, project_dir)
+    )
+
+
+def _load_interpretation_edit(path: Path) -> NormalizedInterpretation:
+    try:
+        return NormalizedInterpretation.model_validate_json(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise FormalizationError(f"could not load interpretation edit {path}: {exc}") from exc
+
+
+def _render_formalization_step(step: FormalizationStep) -> None:
+    console.print(f"Session: {step.session_id}")
+    console.print(f"Status: {step.status.value}")
+    if step.job_id is not None:
+        console.print(f"Job: {step.job_id}")
+    if step.interpretation is not None:
+        console.print("Interpretation:")
+        console.print(step.interpretation.model_dump_json(indent=2), markup=False)
+    if step.generated_statement is not None:
+        console.print("Lean statement:")
+        console.print(step.generated_statement.lean_source, markup=False)
+    if step.error_code is not None:
+        console.print(f"Failure: {step.error_code}: {step.error_message}")
+
+
+@formalize_app.command("start")
+@cli_errors
+def formalize_start(
+    ctx: typer.Context,
+    statement: Annotated[str, typer.Argument(help="The informal mathematical statement.")],
+    collection: Annotated[str | None, typer.Option("--collection")] = None,
+) -> None:
+    runtime = _runtime(ctx)
+    step = start_formalization(
+        statement,
+        deps=_formalization_deps(runtime, collection=collection),
+    )
+    _render_formalization_step(step)
+
+
+@formalize_app.command("confirm")
+@cli_errors
+def formalize_confirm(
+    ctx: typer.Context,
+    session_id: Annotated[str, typer.Argument()],
+    edit: Annotated[
+        Path | None,
+        typer.Option(
+            "--edit",
+            exists=True,
+            dir_okay=False,
+            readable=True,
+            help="JSON file containing the human-edited normalized interpretation.",
+        ),
+    ] = None,
+) -> None:
+    runtime = _runtime(ctx)
+    step = confirm_interpretation(
+        session_id,
+        deps=_formalization_deps_for_session(runtime, session_id),
+        edited=_load_interpretation_edit(edit) if edit is not None else None,
+    )
+    _render_formalization_step(step)
+
+
+@formalize_app.command("generate")
+@cli_errors
+def formalize_generate(
+    ctx: typer.Context,
+    session_id: Annotated[str, typer.Argument()],
+) -> None:
+    runtime = _runtime(ctx)
+    step = generate_statement(
+        session_id,
+        deps=_formalization_deps_for_session(runtime, session_id),
+    )
+    _render_formalization_step(step)
+
+
+@formalize_app.command("elaborate")
+@cli_errors
+def formalize_elaborate(
+    ctx: typer.Context,
+    session_id: Annotated[str, typer.Argument()],
+) -> None:
+    runtime = _runtime(ctx)
+    deps = _formalization_deps_for_session(runtime, session_id)
+    step = elaborate_statement(
+        session_id,
+        deps=deps,
+        compiler=_lean_compiler(deps.config),
+    )
+    _render_formalization_step(step)
+
+
+@formalize_app.command("show")
+@cli_errors
+def formalize_show(
+    ctx: typer.Context,
+    session_id: Annotated[str, typer.Argument()],
+) -> None:
+    runtime = _runtime(ctx)
+    session = _formalization_session(runtime, session_id)
+    console.print(f"Session: {session_id}")
+    console.print(f"Status: {session['status']}; collection={session['collection'] or 'default'}")
+    console.print(f"Statement: {session['statement_text']}")
+    if session["interpretation_json"] is not None:
+        interpretation = NormalizedInterpretation.model_validate_json(
+            session["interpretation_json"]
+        )
+        console.print("Interpretation:")
+        console.print(interpretation.model_dump_json(indent=2), markup=False)
+    if session["generated_statement_json"] is not None:
+        generated = json.loads(session["generated_statement_json"])
+        console.print("Lean statement:")
+        console.print(str(generated["lean_source"]), markup=False)
+    if session["toolchain_id"] is not None:
+        console.print(f"Toolchain: {session['toolchain_id']}")
+    if session["error_code"] is not None:
+        console.print(f"Failure: {session['error_code']}: {session['error_message']}")
+
+    runs = CompilerRunsRepo(runtime.database.connect()).list_for_session(session_id)
+    if not runs:
+        console.print("Compiler runs: none")
+        return
+    table = Table("Run", "Job", "Exit", "Timeout", "Target", "Duration ms")
+    for run in runs:
+        table.add_row(
+            str(run["id"]),
+            str(run["job_id"]),
+            str(run["exit_code"]),
+            "yes" if run["timed_out"] else "no",
+            "yes" if run["target_declaration_exists"] else "no",
+            str(run["duration_ms"]),
+        )
+    console.print(table)
+
+
+@formalize_app.command("report")
+@cli_errors
+def formalize_report(
+    ctx: typer.Context,
+    output: Annotated[Path | None, typer.Option("--output")] = None,
+) -> None:
+    runtime = _runtime(ctx)
+    connection = runtime.database.connect()
+    report = render_formalization_report(
+        sessions=FormalizationSessionsRepo(connection),
+        jobs=JobsRepo(connection),
+        compiler_runs=CompilerRunsRepo(connection),
+    )
+    if output is not None:
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_text(report, encoding="utf-8")
+        console.print(f"Wrote formalization report: {output}")
     console.print(report)
 
 

@@ -9,9 +9,11 @@ import pytest
 
 from paper_rag.config import AppConfig
 from paper_rag.db import (
+    CompilerRunsRepo,
     Database,
     EvaluationExamplesRepo,
     EvaluationRunsRepo,
+    FormalizationSessionsRepo,
     JobsRepo,
     ProofUnitsRepo,
     ProviderCallsRepo,
@@ -56,6 +58,7 @@ def test_migrate_from_empty_then_idempotent(tmp_path: Path) -> None:
         "0003_proof_units",
         "0004_lexical_index",
         "0005_socratic_sessions",
+        "0006_formalization",
     ]
     assert d.migrate() == []
     # chunk_fts accepts the ADR-018 delete-then-insert idiom and BM25 queries.
@@ -86,6 +89,7 @@ def test_migrate_pr0_database_to_pr1(tmp_path: Path) -> None:
         "0003_proof_units",
         "0004_lexical_index",
         "0005_socratic_sessions",
+        "0006_formalization",
     ]
     assert upgraded.connect().execute("SELECT COUNT(*) FROM proof_units").fetchone()[0] == 0
 
@@ -101,7 +105,11 @@ def test_migrate_pr1_database_to_pr2(tmp_path: Path) -> None:
     assert old.migrate() == ["0001_init", "0002_eval_provenance", "0003_proof_units"]
     old.close()
     upgraded = Database(path, migrations_dir=migrations)
-    assert upgraded.migrate() == ["0004_lexical_index", "0005_socratic_sessions"]
+    assert upgraded.migrate() == [
+        "0004_lexical_index",
+        "0005_socratic_sessions",
+        "0006_formalization",
+    ]
     table = (
         upgraded.connect()
         .execute("SELECT name FROM sqlite_master WHERE type='table' AND name='chunk_fts'")
@@ -132,12 +140,44 @@ def test_migrate_pr2_database_to_pr3(tmp_path: Path) -> None:
     old.close()
 
     upgraded = Database(path, migrations_dir=migrations)
-    assert upgraded.migrate() == ["0005_socratic_sessions"]
+    assert upgraded.migrate() == ["0005_socratic_sessions", "0006_formalization"]
     tables = {
         row["name"]
         for row in upgraded.connect().execute("SELECT name FROM sqlite_master WHERE type='table'")
     }
     assert {"socratic_sessions", "socratic_turns"} <= tables
+
+
+def test_migrate_pr3_database_to_pr4(tmp_path: Path) -> None:
+    migrations = Path(__file__).resolve().parents[1] / "migrations"
+    pr3_migrations = tmp_path / "pr3-migrations"
+    pr3_migrations.mkdir()
+    for name in (
+        "0001_init.sql",
+        "0002_eval_provenance.sql",
+        "0003_proof_units.sql",
+        "0004_lexical_index.sql",
+        "0005_socratic_sessions.sql",
+    ):
+        shutil.copyfile(migrations / name, pr3_migrations / name)
+    path = tmp_path / "upgrade.sqlite3"
+    old = Database(path, migrations_dir=pr3_migrations)
+    assert old.migrate() == [
+        "0001_init",
+        "0002_eval_provenance",
+        "0003_proof_units",
+        "0004_lexical_index",
+        "0005_socratic_sessions",
+    ]
+    old.close()
+
+    upgraded = Database(path, migrations_dir=migrations)
+    assert upgraded.migrate() == ["0006_formalization"]
+    tables = {
+        row["name"]
+        for row in upgraded.connect().execute("SELECT name FROM sqlite_master WHERE type='table'")
+    }
+    assert {"formalization_sessions", "compiler_runs"} <= tables
 
 
 def test_foreign_keys_enforced(db: Database) -> None:
@@ -293,6 +333,102 @@ def test_socratic_sessions_and_turns_roundtrip(db: Database, config: AppConfig) 
     assert session["unlock_level"] == 1
     assert len(sessions.list_all(project_id=ids["project_id"])) == 1
     assert [row["id"] for row in turns.list_for_session(session_id)] == [turn_id]
+
+
+def test_formalization_sessions_and_compiler_runs_roundtrip(
+    db: Database, config: AppConfig
+) -> None:
+    ids = ensure_bootstrap(db.connect(), config)
+    sessions = FormalizationSessionsRepo(db.connect())
+    runs = CompilerRunsRepo(db.connect())
+    jobs = JobsRepo(db.connect())
+
+    session_id = sessions.create(
+        project_id=ids["project_id"],
+        statement_text="Every finite subgroup of a field's multiplicative group is cyclic.",
+        collection="private-notes",
+    )
+    session = sessions.get(session_id)
+    assert session is not None
+    assert session["status"] == "DRAFT"
+
+    sessions.set_interpretation(
+        session_id,
+        status="INTERPRETATION_PROPOSED",
+        interpretation_json=json.dumps({"conclusion": "cyclic"}),
+    )
+    assert sessions.get(session_id)["status"] == "INTERPRETATION_PROPOSED"
+
+    sessions.set_interpretation(
+        session_id,
+        status="INTERPRETATION_CONFIRMED",
+        interpretation_json=json.dumps({"conclusion": "cyclic", "confirmed": True}),
+    )
+    sessions.set_generated_statement(
+        session_id,
+        status="STATEMENT_GENERATED",
+        generated_statement_json=json.dumps({"lean_source": "theorem t : True := sorry"}),
+    )
+    assert sessions.get(session_id)["status"] == "STATEMENT_GENERATED"
+
+    job_id, _ = jobs.get_or_create(
+        project_id=ids["project_id"],
+        task_name="formalization",
+        idempotency_key="compile-key",
+        requested_model_id=None,
+        prompt_version="statement_v1",
+        config_hash=config.config_hash,
+        input_content_hash="i" * 64,
+    )
+    run_id = runs.insert(
+        session_id=session_id,
+        job_id=job_id,
+        toolchain_id="leanprover/lean4:v4.25.0#deadbeef",
+        submitted_source_hash="s" * 64,
+        compiled_source_hash="s" * 64,
+        exit_code=0,
+        timed_out=False,
+        target_declaration_exists=True,
+        unsolved_goals=0,
+        transitive_axioms=["sorryAx"],
+        stdout="",
+        stderr="",
+        duration_ms=42,
+    )
+    run = runs.get(run_id)
+    assert run is not None
+    assert json.loads(run["transitive_axioms_json"]) == ["sorryAx"]
+    assert len(runs.list_for_session(session_id)) == 1
+
+    sessions.set_elaborated(session_id, toolchain_id="leanprover/lean4:v4.25.0#deadbeef")
+    row = sessions.get(session_id)
+    assert row["status"] == "STATEMENT_ELABORATED"
+    assert row["toolchain_id"] == "leanprover/lean4:v4.25.0#deadbeef"
+
+    with pytest.raises(sqlite3.IntegrityError):
+        db.connect().execute(
+            "UPDATE formalization_sessions SET status='PROOF_VERIFIED' WHERE id=?",
+            (session_id,),
+        )
+
+
+def test_formalization_session_set_failed_records_error(db: Database, config: AppConfig) -> None:
+    ids = ensure_bootstrap(db.connect(), config)
+    sessions = FormalizationSessionsRepo(db.connect())
+    session_id = sessions.create(
+        project_id=ids["project_id"],
+        statement_text="An underspecified claim.",
+    )
+    sessions.set_failed(
+        session_id,
+        error_code="SessionCostCapExceeded",
+        error_message="session cost cap $1.00 would be exceeded",
+    )
+    row = sessions.get(session_id)
+    assert row["status"] == "FAILED"
+    assert row["error_code"] == "SessionCostCapExceeded"
+    with pytest.raises(KeyError):
+        sessions.set_failed("ghost", error_code="X", error_message="y")
 
 
 def test_proof_units_and_technique_cards_roundtrip(db: Database, config: AppConfig) -> None:

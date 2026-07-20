@@ -39,3 +39,16 @@ class CardError(PaperRagError):
 
 class SocraticError(PaperRagError):
     """A Socratic session or hint request violated its persisted contract."""
+
+
+class FormalizationError(PaperRagError):
+    """A statement-formalization session violated its persisted contract or sandbox policy."""
+
+
+class LeanToolchainError(FormalizationError):
+    """The pinned Lean/Mathlib toolchain is absent or does not match the recorded identity.
+
+    Raised by the sandbox when it refuses to run rather than compile against an unknown or
+    unpinned toolchain (ADR-030); a compiled result must never be attributable to a Lean
+    version other than the one actually present on the host.
+    """

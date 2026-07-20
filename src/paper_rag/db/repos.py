@@ -745,6 +745,165 @@ class SocraticTurnsRepo:
         )
 
 
+class FormalizationSessionsRepo:
+    def __init__(self, conn: sqlite3.Connection):
+        self._conn = conn
+
+    def create(
+        self,
+        *,
+        project_id: str,
+        statement_text: str,
+        collection: str | None = None,
+        session_id: str | None = None,
+    ) -> str:
+        new_id = session_id or _uuid()
+        with self._conn:
+            self._conn.execute(
+                "INSERT INTO formalization_sessions "
+                "(id, project_id, statement_text, collection) VALUES (?, ?, ?, ?)",
+                (new_id, project_id, statement_text, collection),
+            )
+        return new_id
+
+    def get(self, session_id: str) -> sqlite3.Row | None:
+        return self._conn.execute(
+            "SELECT * FROM formalization_sessions WHERE id=?",
+            (session_id,),
+        ).fetchone()
+
+    def list_all(self, *, project_id: str | None = None) -> list[sqlite3.Row]:
+        if project_id is None:
+            return list(
+                self._conn.execute("SELECT * FROM formalization_sessions ORDER BY created_at, id")
+            )
+        return list(
+            self._conn.execute(
+                "SELECT * FROM formalization_sessions WHERE project_id=? ORDER BY created_at, id",
+                (project_id,),
+            )
+        )
+
+    def set_interpretation(
+        self,
+        session_id: str,
+        *,
+        status: str,
+        interpretation_json: str,
+    ) -> None:
+        with self._conn:
+            cursor = self._conn.execute(
+                "UPDATE formalization_sessions SET status=?, interpretation_json=?, "
+                "updated_at=datetime('now') WHERE id=?",
+                (status, interpretation_json, session_id),
+            )
+        if cursor.rowcount == 0:
+            raise KeyError(f"formalization session not found: {session_id}")
+
+    def set_generated_statement(
+        self,
+        session_id: str,
+        *,
+        status: str,
+        generated_statement_json: str,
+    ) -> None:
+        with self._conn:
+            cursor = self._conn.execute(
+                "UPDATE formalization_sessions SET status=?, generated_statement_json=?, "
+                "updated_at=datetime('now') WHERE id=?",
+                (status, generated_statement_json, session_id),
+            )
+        if cursor.rowcount == 0:
+            raise KeyError(f"formalization session not found: {session_id}")
+
+    def set_elaborated(self, session_id: str, *, toolchain_id: str) -> None:
+        with self._conn:
+            cursor = self._conn.execute(
+                "UPDATE formalization_sessions SET status='STATEMENT_ELABORATED', "
+                "toolchain_id=?, updated_at=datetime('now') WHERE id=?",
+                (toolchain_id, session_id),
+            )
+        if cursor.rowcount == 0:
+            raise KeyError(f"formalization session not found: {session_id}")
+
+    def set_failed(
+        self,
+        session_id: str,
+        *,
+        error_code: str,
+        error_message: str,
+        toolchain_id: str | None = None,
+    ) -> None:
+        with self._conn:
+            cursor = self._conn.execute(
+                "UPDATE formalization_sessions SET status='FAILED', error_code=?, "
+                "error_message=?, toolchain_id=COALESCE(?, toolchain_id), "
+                "updated_at=datetime('now') WHERE id=?",
+                (error_code, error_message, toolchain_id, session_id),
+            )
+        if cursor.rowcount == 0:
+            raise KeyError(f"formalization session not found: {session_id}")
+
+
+class CompilerRunsRepo:
+    def __init__(self, conn: sqlite3.Connection):
+        self._conn = conn
+
+    def insert(
+        self,
+        *,
+        session_id: str,
+        job_id: str,
+        toolchain_id: str,
+        submitted_source_hash: str,
+        compiled_source_hash: str | None,
+        exit_code: int | None,
+        timed_out: bool,
+        target_declaration_exists: bool | None,
+        unsolved_goals: int | None,
+        transitive_axioms: list[str],
+        stdout: str | None,
+        stderr: str | None,
+        duration_ms: int | None,
+    ) -> int:
+        with self._conn:
+            cur = self._conn.execute(
+                "INSERT INTO compiler_runs (session_id, job_id, toolchain_id, "
+                "submitted_source_hash, compiled_source_hash, exit_code, timed_out, "
+                "target_declaration_exists, unsolved_goals, transitive_axioms_json, "
+                "stdout, stderr, duration_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    session_id,
+                    job_id,
+                    toolchain_id,
+                    submitted_source_hash,
+                    compiled_source_hash,
+                    exit_code,
+                    int(timed_out),
+                    None if target_declaration_exists is None else int(target_declaration_exists),
+                    unsolved_goals,
+                    json.dumps(transitive_axioms, sort_keys=True),
+                    stdout,
+                    stderr,
+                    duration_ms,
+                ),
+            )
+        if cur.lastrowid is None:
+            raise RuntimeError("SQLite did not return a compiler run id")
+        return cur.lastrowid
+
+    def get(self, run_id: int) -> sqlite3.Row | None:
+        return self._conn.execute("SELECT * FROM compiler_runs WHERE id=?", (run_id,)).fetchone()
+
+    def list_for_session(self, session_id: str) -> list[sqlite3.Row]:
+        return list(
+            self._conn.execute(
+                "SELECT * FROM compiler_runs WHERE session_id=? ORDER BY created_at, id",
+                (session_id,),
+            )
+        )
+
+
 class EvaluationExamplesRepo:
     def __init__(self, conn: sqlite3.Connection):
         self._conn = conn

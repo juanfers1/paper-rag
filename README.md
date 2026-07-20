@@ -5,7 +5,10 @@ retrieval → respuesta con fuentes. PR-0 añade configuración validada, SQLite
 dos protocolos de modelos, políticas por colección y un harness de evaluación reproducible.
 PR-1 añade segmentación en ProofUnits, validación humana ciega, fichas de técnica y golden
 sets con positivos a nivel de prueba. PR-2 añade tres retrievals locales, fusión RRF,
-un relevance gate experimental y comparación reproducible contra el baseline.
+un relevance gate experimental y comparación reproducible contra el baseline. PR-3 añade tutoría
+Socrática N1–N4 con escalamiento estricto, grounding congelado, guardia fail-closed y telemetría de
+desbloqueo. PR-4 añade normalización y confirmación humana de enunciados, generación Lean con
+`sorry` y elaboración sandboxed hasta `STATEMENT_ELABORATED`.
 
 ## Requisitos e instalación
 
@@ -88,7 +91,43 @@ sweep. `ask` conserva `baseline` como default; `--mode fusion` permite probar el
 el gate se abstiene, se registra un job trazable y no se construye ni llama ningún provider.
 Consulte el [`runbook de PR-2`](docs/runbooks/pr2-reevaluation.md).
 
+## Tutoría Socrática
+
+Inicie una sesión, solicite pistas de un nivel a la vez y registre el primer nivel suficiente:
+
+```bash
+paper-rag socratic start "ENUNCIADO" --progress "PROGRESO ACTUAL"
+paper-rag socratic hint SESSION_ID
+paper-rag socratic unblocked SESSION_ID --level N2
+paper-rag socratic show SESSION_ID
+paper-rag socratic report --output reports/socratic.md
+```
+
+La escalada máxima es +1; una violación de contrato se oculta sin retry automático. Consulte el
+[`runbook de PR-3`](docs/runbooks/pr3-socratic-loop.md).
+
+## Formalización del enunciado y Lean
+
+PR-4 requiere un proyecto Lake + Mathlib aprovisionado y fijado por el propietario. Configure
+`formalization.lean_project_dir`; paper-rag no instala Lean ni descarga Mathlib. Luego ejecute:
+
+```bash
+paper-rag formalize start "ENUNCIADO INFORMAL"
+paper-rag formalize confirm SESSION_ID
+# o: paper-rag formalize confirm SESSION_ID --edit interpretation.json
+paper-rag formalize generate SESSION_ID
+paper-rag formalize elaborate SESSION_ID
+paper-rag formalize show SESSION_ID
+paper-rag formalize report --output reports/formalization.md
+```
+
+La confirmación humana es obligatoria. El compilador real rechaza toolchains ausentes o distintos
+del pin, ejecuta el código generado con timeout/límites/aislamiento de red y persiste la evidencia
+antes de permitir `STATEMENT_ELABORATED`. Ese estado solo afirma que el enunciado elabora; no afirma
+que exista una prueba. Consulte el
+[`runbook de PR-4`](docs/runbooks/pr4-statement-formalization.md).
 ## Evaluación
+
 
 Importe y ejecute el golden set de analogías:
 
@@ -159,6 +198,7 @@ ZDR. La política filtra esas restricciones y las capacidades antes de elegir un
 - Un `STATEMENT_ELABORATED` nunca equivale a `PROOF_VERIFIED`; la guardia de dominio
   exige compilación, cero goals, auditoría de axiomas y hashes iguales.
 
-Fuera de PR-2: GUI, OCR, conceptos/discovery, arXiv/Semantic Scholar, gate definitivo,
-pesos/fusión aprendida, taxonomía final, Lean completo, MCP y despliegue remoto. Consulte
+Pendiente después de PR-4: GUI, OCR, conceptos/discovery, arXiv/Semantic Scholar, gate definitivo,
+pesos/fusión aprendida, taxonomía final, generación/reparación/auditoría de pruebas Lean,
+`PROOF_VERIFIED`, MCP y despliegue remoto. Consulte
 [`docs/operating-guide.md`](docs/operating-guide.md) para operar y auditar evaluaciones.

@@ -213,3 +213,49 @@ def test_socratic_cost_cap_can_be_overridden(tmp_path: Path) -> None:
         env={},
     )
     assert cfg.socratic.max_cost_per_session_usd == 2.5
+
+
+def test_formalization_defaults_pin_owner_decisions(tmp_path: Path) -> None:
+    cfg = AppConfig.load(write(tmp_path, VALID), env={})
+
+    assert cfg.formalization.lean_toolchain == "leanprover/lean4:v4.25.0"
+    assert cfg.formalization.elab_timeout_s == 60
+    assert cfg.formalization.memory_cap_gb == 4
+    assert cfg.formalization.network_disabled is True
+    assert cfg.formalization.refuse_if_toolchain_absent is True
+    assert cfg.formalization.max_cost_per_session_usd == 1.0
+    assert cfg.formalization.auto_confirm_interpretation is False
+
+
+@pytest.mark.parametrize(
+    "formalization_yaml",
+    [
+        "elab_timeout_s: 0",
+        "memory_cap_gb: 0",
+        "network_disabled: false",
+        "refuse_if_toolchain_absent: false",
+        "max_cost_per_session_usd: 0",
+        "auto_confirm_interpretation: true",
+    ],
+)
+def test_formalization_policy_rejects_unsupported_or_unsafe_values(
+    tmp_path: Path,
+    formalization_yaml: str,
+) -> None:
+    with pytest.raises(ConfigError):
+        AppConfig.load(
+            write(tmp_path, VALID + f"\nformalization:\n  {formalization_yaml}\n"), env={}
+        )
+
+
+def test_formalization_cost_cap_can_be_overridden(tmp_path: Path) -> None:
+    cfg = AppConfig.load(
+        write(tmp_path, VALID + "\nformalization:\n  max_cost_per_session_usd: 2.5\n"),
+        env={},
+    )
+    assert cfg.formalization.max_cost_per_session_usd == 2.5
+
+
+def test_committed_default_config_relaxes_formalization_tool_execution() -> None:
+    cfg = AppConfig.load(REPO_ROOT / "config.yaml", env={})
+    assert cfg.tasks["formalization"].require_tool_execution is False
