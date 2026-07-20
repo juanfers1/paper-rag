@@ -58,3 +58,20 @@ def test_parse_statement_response_rejects_missing_declaration() -> None:
 def test_parse_statement_response_accepts_unfenced_source() -> None:
     parsed = parse_statement_response("theorem t : True := by sorry")
     assert parsed.declaration_name == "t"
+
+
+def test_parse_statement_response_recovers_from_unterminated_fence() -> None:
+    # A truncated response opens ```lean but never closes it; the declaration must still be
+    # recovered rather than raising a stray ValueError from a missing closing fence.
+    parsed = parse_statement_response("```lean\ntheorem t : True := by sorry")
+    assert parsed.declaration_name == "t"
+    assert "sorry" in parsed.lean_source
+
+
+def test_parse_statement_response_unterminated_fence_missing_sorry_raises_formalization_error() -> (
+    None
+):
+    # An unterminated fence whose body is a proof attempt must fail as a FormalizationError
+    # (so the engine marks the session FAILED), never as an uncaught ValueError.
+    with pytest.raises(FormalizationError, match="sorry"):
+        parse_statement_response("```lean\ntheorem t : True := trivial")

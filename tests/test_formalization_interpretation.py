@@ -59,3 +59,19 @@ def test_parse_interpretation_rejects_missing_required_fields() -> None:
 def test_parse_interpretation_rejects_unknown_fields() -> None:
     with pytest.raises(FormalizationError, match="failed validation"):
         parse_interpretation('{"informal_statement": "s", "conclusion": "c", "surprise": true}')
+
+
+def test_parse_interpretation_recovers_from_unterminated_fence() -> None:
+    # A truncated response opens ```json but never closes it. The (still valid) JSON must
+    # be recovered rather than raising a stray ValueError from a missing closing fence.
+    raw = '```json\n{"informal_statement": "s", "conclusion": "c"}'
+    parsed = parse_interpretation(raw)
+    assert parsed.informal_statement == "s"
+    assert parsed.conclusion == "c"
+
+
+def test_parse_interpretation_unterminated_fence_with_bad_json_raises_formalization_error() -> None:
+    # An unterminated fence whose body is not valid JSON must fail as a FormalizationError
+    # (so the engine marks the session FAILED), never as an uncaught ValueError.
+    with pytest.raises(FormalizationError, match="not valid JSON"):
+        parse_interpretation('```json\n{"informal_statement": "s",')

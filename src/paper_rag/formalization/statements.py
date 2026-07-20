@@ -47,14 +47,22 @@ def render_statement_prompt(interpretation: NormalizedInterpretation) -> tuple[s
 
 
 def _extract_lean_block(raw_text: str) -> str:
-    if "```lean" in raw_text:
-        start = raw_text.index("```lean") + len("```lean")
-        end = raw_text.index("```", start)
-        return raw_text[start:end].strip()
-    if "```" in raw_text:
-        start = raw_text.index("```") + len("```")
-        end = raw_text.index("```", start)
-        return raw_text[start:end].strip()
+    """Return the fenced block's contents, tolerating a missing closing fence.
+
+    A truncated model response can open a ```` ```lean ```` fence without ever closing it;
+    locating the close with ``str.find`` (not ``str.index``) avoids a stray ``ValueError``
+    escaping to the caller. An unterminated fence falls back to the rest of the text, which
+    then fails cleanly in ``parse_statement_response`` if it lacks a ``sorry`` body or a
+    declaration.
+    """
+
+    for fence in ("```lean", "```"):
+        marker = raw_text.find(fence)
+        if marker == -1:
+            continue
+        start = marker + len(fence)
+        end = raw_text.find("```", start)
+        return raw_text[start:].strip() if end == -1 else raw_text[start:end].strip()
     return raw_text.strip()
 
 
