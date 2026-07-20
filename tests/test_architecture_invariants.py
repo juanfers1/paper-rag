@@ -49,3 +49,34 @@ def test_socratic_package_never_imports_provider_clients_directly() -> None:
         if any(value in text for value in banned):
             violations.append(path.name)
     assert violations == []
+
+
+def test_formalization_package_never_imports_provider_clients_directly() -> None:
+    formalization = Path(__file__).resolve().parents[1] / "src" / "paper_rag" / "formalization"
+    banned = (
+        "paper_rag.providers.anthropic_client",
+        "paper_rag.providers.openai_compatible",
+        "build_provider_clients",
+        "AnthropicMessagesProvider",
+        "OpenAICompatibleProvider",
+    )
+    violations: list[str] = []
+    for path in formalization.rglob("*.py"):
+        text = path.read_text(encoding="utf-8")
+        if any(value in text for value in banned):
+            violations.append(path.name)
+    assert violations == []
+
+
+def test_formalization_package_never_reaches_a_proof_verification_status() -> None:
+    """PR-4 must never introduce a code path that produces a PROOF_* VerificationStatus
+    (spec §4.1); that begins in a later PR. Guards against a literal status string leaking
+    into the formalization package outside of imported enum member references."""
+    formalization = Path(__file__).resolve().parents[1] / "src" / "paper_rag" / "formalization"
+    banned = ("PROOF_GENERATED", "PROOF_COMPILED", "PROOF_AUDITED", "PROOF_VERIFIED")
+    violations: list[str] = []
+    for path in formalization.rglob("*.py"):
+        text = path.read_text(encoding="utf-8")
+        if any(value in text for value in banned):
+            violations.append(path.name)
+    assert violations == []
