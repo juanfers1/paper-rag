@@ -14,3 +14,4 @@ Per plan §0.5: anything not in spec §3 scope or plan §5 milestones lands here
 - Configurable guard retry policy with explicit attempt/cost display; never a silent retry loop.
 - Optional LLM hint judge, only after calibration against the existing model-blind human rubric.
 - Learned hint-level escalation from sufficient unlock telemetry, preserving strict +1 as the safe default.
+- Index or dedicated column for session-job lookup; `_load_frozen_context` and `_session_job_ids` currently scan all `proof_guidance` jobs, which is acceptable only at v0 scale.

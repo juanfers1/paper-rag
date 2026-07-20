@@ -89,6 +89,30 @@ def test_n1_rejects_fenced_or_enumerated_proof_steps(hint: str) -> None:
     assert report.violations[0].check == "proof_step_structure"
 
 
+def test_n3_allows_numbered_correspondence_mapping() -> None:
+    report = check_contract(
+        3,
+        "1. object A ↔ object B",
+        retrieved_units=[],
+        technique_vocab=[],
+    )
+
+    assert report.passed
+    assert report.violations == []
+
+
+def test_n4_allows_step_formatted_solution() -> None:
+    report = check_contract(
+        4,
+        "Step 1: apply the established correspondence.",
+        retrieved_units=[],
+        technique_vocab=[],
+    )
+
+    assert report.passed
+    assert report.violations == []
+
+
 @pytest.mark.parametrize("level", [1, 2, 3, 4])
 def test_clean_hint_passes_each_level(level: int) -> None:
     hint = "Which structural property of the goal seems most relevant?"

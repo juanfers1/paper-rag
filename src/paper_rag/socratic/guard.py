@@ -121,6 +121,9 @@ def check_contract(
                 )
                 break
 
+    # ADR-026 scopes proof-step shape heuristics to N1. Higher levels may
+    # legitimately use numbered correspondences or step-formatted solutions.
+    if level == 1:
         structures: list[str] = []
         if _FENCED_DERIVATION.search(hint_text):
             structures.append("fenced derivation or display-math block")
