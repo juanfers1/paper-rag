@@ -1,3 +1,4 @@
+import ast
 from pathlib import Path
 
 
@@ -80,3 +81,46 @@ def test_formalization_package_never_reaches_a_proof_verification_status() -> No
         if any(value in text for value in banned):
             violations.append(path.name)
     assert violations == []
+
+
+def test_untrusted_lean_process_execution_is_confined_to_sandbox_module() -> None:
+    source = Path(__file__).resolve().parents[1] / "src" / "paper_rag"
+    targets = list((source / "formalization").rglob("*.py")) + [source / "cli.py"]
+    violations: list[str] = []
+    for path in targets:
+        if path.name == "sandbox.py":
+            continue
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        imports_subprocess = any(
+            (
+                isinstance(node, ast.Import)
+                and any(alias.name == "subprocess" for alias in node.names)
+            )
+            or (isinstance(node, ast.ImportFrom) and node.module == "subprocess")
+            for node in ast.walk(tree)
+        )
+        direct_os_execution = any(
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and isinstance(node.func.value, ast.Name)
+            and node.func.value.id == "os"
+            and node.func.attr in {"system", "popen", "spawnl", "spawnv"}
+            for node in ast.walk(tree)
+        )
+        if imports_subprocess or direct_os_execution:
+            violations.append(str(path.relative_to(source)))
+    assert violations == []
+
+
+def test_formalization_schema_cannot_persist_proof_statuses() -> None:
+    migration = (
+        Path(__file__).resolve().parents[1] / "migrations" / "0006_formalization.sql"
+    ).read_text(encoding="utf-8")
+    forbidden_sql_literals = (
+        "'PROOF_GENERATED'",
+        "'PROOF_COMPILED'",
+        "'PROOF_AUDITED'",
+        "'PROOF_VERIFIED'",
+    )
+    assert all(value not in migration for value in forbidden_sql_literals)
+    assert "'STATEMENT_ELABORATED'" in migration
