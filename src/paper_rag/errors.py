@@ -39,3 +39,7 @@ class CardError(PaperRagError):
 
 class SocraticError(PaperRagError):
     """A Socratic session or hint request violated its persisted contract."""
+
+
+class FormalizationError(PaperRagError):
+    """A statement-formalization session violated its persisted contract or sandbox policy."""

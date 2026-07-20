@@ -83,6 +83,40 @@ def assert_transition(
         assert_verification_evidence(evidence)
 
 
+class StatementElaborationEvidence(BaseModel):
+    """Evidence required before a session may be marked STATEMENT_ELABORATED (PR-4).
+
+    This is deliberately a much weaker check than VerificationEvidence: it only asserts
+    that the generated (sorry-bodied) *statement* type-checks standalone. It says nothing
+    about unsolved goals being closed or axiom usage, because STATEMENT_ELABORATED != a
+    proof having been verified (spec §4.1) — this evidence can never satisfy
+    assert_verification_evidence, and no code path constructs a VerificationEvidence from it.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    compiler_exit_code: int
+    target_declaration_exists: bool
+    timed_out: bool
+    compiled_source_hash: str
+    submitted_source_hash: str
+
+
+def assert_statement_elaborated(evidence: StatementElaborationEvidence) -> None:
+    """Guard for the STATEMENT_GENERATED -> STATEMENT_ELABORATED transition (PR-4)."""
+    problems: list[str] = []
+    if evidence.timed_out:
+        problems.append("compilation timed out")
+    if evidence.compiler_exit_code != 0:
+        problems.append(f"compiler_exit_code == {evidence.compiler_exit_code}, expected 0")
+    if not evidence.target_declaration_exists:
+        problems.append("target declaration does not exist")
+    if evidence.compiled_source_hash != evidence.submitted_source_hash:
+        problems.append("compiled_source_hash != submitted_source_hash")
+    if problems:
+        raise VerificationError("cannot mark STATEMENT_ELABORATED: " + "; ".join(problems))
+
+
 def assert_verification_evidence(evidence: VerificationEvidence) -> None:
     """spec §4.1: every condition must hold; failures are reported together."""
     problems: list[str] = []
