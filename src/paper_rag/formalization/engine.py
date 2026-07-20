@@ -15,17 +15,25 @@ from dataclasses import dataclass
 
 from pydantic import BaseModel, ConfigDict
 
-from paper_rag.config import AppConfig, stable_hash
+from paper_rag.config import AppConfig, idempotency_key, stable_hash
 from paper_rag.db import CompilerRunsRepo, FormalizationSessionsRepo, JobsRepo
 from paper_rag.domain.errors import BudgetExceededError
-from paper_rag.domain.verification import VerificationStatus
-from paper_rag.errors import ConfigError, FormalizationError
+from paper_rag.domain.verification import (
+    StatementElaborationEvidence,
+    VerificationError,
+    VerificationStatus,
+    assert_statement_elaborated,
+    assert_transition,
+)
+from paper_rag.errors import ConfigError, FormalizationError, LeanToolchainError
 from paper_rag.formalization.interpretation import (
     INTERPRETATION_PROMPT_VERSION,
     NormalizedInterpretation,
     parse_interpretation,
     render_interpretation_prompt,
 )
+from paper_rag.formalization.lean import CompileRequest, LeanCompiler
+from paper_rag.formalization.sandbox import resolve_toolchain_id
 from paper_rag.formalization.statements import (
     STATEMENT_PROMPT_VERSION,
     GeneratedStatement,
@@ -37,6 +45,8 @@ from paper_rag.providers import GenerationRequest, Message, ProviderRegistry
 
 FORMALIZATION_TASK = "formalization"
 GENERATION_MAX_TOKENS = 2048
+
+ELABORATION_JOB_VERSION = "lean_elaboration_v1"
 
 
 class FormalizationStep(BaseModel):
@@ -102,8 +112,14 @@ def _mark_failed(
     job_id: str | None,
     error_code: str,
     error_message: str,
+    toolchain_id: str | None = None,
 ) -> FormalizationStep:
-    deps.sessions.set_failed(session_id, error_code=error_code, error_message=error_message)
+    deps.sessions.set_failed(
+        session_id,
+        error_code=error_code,
+        error_message=error_message,
+        toolchain_id=toolchain_id,
+    )
     return FormalizationStep(
         session_id=session_id,
         status=VerificationStatus.FAILED,
@@ -359,6 +375,195 @@ def generate_statement(session_id: str, *, deps: FormalizationDeps) -> Formaliza
         session_id=session_id,
         status=VerificationStatus.STATEMENT_GENERATED,
         interpretation=interpretation,
+        generated_statement=statement,
+        job_id=job_id,
+    )
+
+
+def _create_elaboration_job(
+    session_id: str,
+    *,
+    deps: FormalizationDeps,
+    submitted_source_hash: str,
+    toolchain_id: str,
+) -> str:
+    input_hash = stable_hash(
+        {
+            "formalization_session_id": session_id,
+            "submitted_source_hash": submitted_source_hash,
+        }
+    )
+    limits = {
+        "toolchain_id": toolchain_id,
+        "timeout_s": deps.config.formalization.elab_timeout_s,
+        "memory_cap_gb": deps.config.formalization.memory_cap_gb,
+        "network_disabled": deps.config.formalization.network_disabled,
+    }
+    job_key = idempotency_key(
+        task_name=FORMALIZATION_TASK,
+        input_content_hash=input_hash,
+        prompt_version=ELABORATION_JOB_VERSION,
+        requested_model_id="",
+        generation_parameters={"provider_call_skipped": True, **limits},
+        relevant_config_hash=deps.config.config_hash,
+    )
+    metadata: dict[str, object] = {
+        "formalization_session_id": session_id,
+        "formalization_step": "elaboration",
+        "provider_call_skipped": True,
+        "submitted_source_hash": submitted_source_hash,
+        **limits,
+    }
+    job_id, created = deps.jobs.get_or_create(
+        project_id=deps.project_id,
+        task_name=FORMALIZATION_TASK,
+        idempotency_key=job_key,
+        requested_model_id=None,
+        prompt_version=ELABORATION_JOB_VERSION,
+        config_hash=deps.config.config_hash,
+        input_content_hash=input_hash,
+        metadata=metadata,
+    )
+    if not created:
+        deps.jobs.restart(job_id)
+    deps.jobs.merge_metadata(job_id, metadata)
+    return job_id
+
+
+def elaborate_statement(
+    session_id: str,
+    *,
+    deps: FormalizationDeps,
+    compiler: LeanCompiler,
+) -> FormalizationStep:
+    """Compile the generated statement and gate STATEMENT_ELABORATED on persisted evidence."""
+
+    _validate_deps(deps)
+    session = _get_session(session_id, deps)
+    status = _status_of(session)
+    if status is not VerificationStatus.STATEMENT_GENERATED:
+        raise FormalizationError(
+            f"session {session_id} is {status.value}; elaborating a statement requires "
+            f"{VerificationStatus.STATEMENT_GENERATED.value}"
+        )
+    statement = GeneratedStatement.model_validate_json(session["generated_statement_json"])
+    project_dir = deps.config.formalization.lean_project_dir
+    if project_dir is None:
+        return _mark_failed(
+            session_id,
+            deps=deps,
+            job_id=None,
+            error_code="LeanProjectNotConfigured",
+            error_message="formalization.lean_project_dir must point to a pinned Lake project",
+        )
+
+    try:
+        toolchain_id = resolve_toolchain_id(project_dir)
+    except LeanToolchainError as exc:
+        return _mark_failed(
+            session_id,
+            deps=deps,
+            job_id=None,
+            error_code=type(exc).__name__,
+            error_message=str(exc),
+        )
+
+    submitted_source_hash = stable_hash(statement.lean_source)
+    job_id = _create_elaboration_job(
+        session_id,
+        deps=deps,
+        submitted_source_hash=submitted_source_hash,
+        toolchain_id=toolchain_id,
+    )
+    request = CompileRequest(
+        session_id=session_id,
+        lean_source=statement.lean_source,
+        toolchain_id=toolchain_id,
+        timeout_s=deps.config.formalization.elab_timeout_s,
+        memory_cap_gb=deps.config.formalization.memory_cap_gb,
+    )
+    try:
+        result = compiler.compile(request)
+    except FormalizationError as exc:
+        deps.jobs.finish(
+            job_id,
+            status="failed",
+            error_code=type(exc).__name__,
+            error_message=str(exc),
+        )
+        return _mark_failed(
+            session_id,
+            deps=deps,
+            job_id=job_id,
+            error_code=type(exc).__name__,
+            error_message=str(exc),
+            toolchain_id=toolchain_id,
+        )
+    except OSError as exc:
+        message = f"Lean compiler process could not be started: {exc}"
+        deps.jobs.finish(
+            job_id,
+            status="failed",
+            error_code="CompilerExecutionError",
+            error_message=message,
+        )
+        return _mark_failed(
+            session_id,
+            deps=deps,
+            job_id=job_id,
+            error_code="CompilerExecutionError",
+            error_message=message,
+            toolchain_id=toolchain_id,
+        )
+
+    run_id = deps.compiler_runs.insert(
+        session_id=session_id,
+        job_id=job_id,
+        toolchain_id=toolchain_id,
+        submitted_source_hash=submitted_source_hash,
+        compiled_source_hash=result.compiled_source_hash,
+        exit_code=result.exit_code,
+        timed_out=result.timed_out,
+        target_declaration_exists=result.target_declaration_exists,
+        unsolved_goals=result.unsolved_goals,
+        transitive_axioms=result.transitive_axioms,
+        stdout=result.stdout,
+        stderr=result.stderr,
+        duration_ms=result.duration_ms,
+    )
+    deps.jobs.merge_metadata(job_id, {"compiler_run_id": run_id})
+    evidence = StatementElaborationEvidence(
+        compiler_exit_code=result.exit_code,
+        target_declaration_exists=result.target_declaration_exists,
+        timed_out=result.timed_out,
+        compiled_source_hash=result.compiled_source_hash,
+        submitted_source_hash=submitted_source_hash,
+    )
+    try:
+        assert_statement_elaborated(evidence)
+        assert_transition(status, VerificationStatus.STATEMENT_ELABORATED)
+    except VerificationError as exc:
+        deps.jobs.finish(
+            job_id,
+            status="failed",
+            error_code="StatementElaborationFailed",
+            error_message=str(exc),
+        )
+        return _mark_failed(
+            session_id,
+            deps=deps,
+            job_id=job_id,
+            error_code="StatementElaborationFailed",
+            error_message=str(exc),
+            toolchain_id=toolchain_id,
+        )
+
+    deps.sessions.set_elaborated(session_id, toolchain_id=toolchain_id)
+    deps.jobs.finish(job_id, status="succeeded")
+    return FormalizationStep(
+        session_id=session_id,
+        status=VerificationStatus.STATEMENT_ELABORATED,
+        interpretation=NormalizedInterpretation.model_validate_json(session["interpretation_json"]),
         generated_statement=statement,
         job_id=job_id,
     )

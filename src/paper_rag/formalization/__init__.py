@@ -3,6 +3,7 @@ from paper_rag.formalization.engine import (
     FormalizationDeps,
     FormalizationStep,
     confirm_interpretation,
+    elaborate_statement,
     generate_statement,
     start_formalization,
 )
@@ -47,6 +48,7 @@ __all__ = [
     "SubprocessLeanCompiler",
     "build_network_prefix",
     "confirm_interpretation",
+    "elaborate_statement",
     "first_declaration_name",
     "generate_statement",
     "parse_interpretation",

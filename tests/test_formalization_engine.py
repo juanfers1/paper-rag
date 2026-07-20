@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from paper_rag.config import AppConfig
+from paper_rag.config import AppConfig, stable_hash
 from paper_rag.db import (
     CompilerRunsRepo,
     Database,
@@ -15,11 +15,15 @@ from paper_rag.db import (
     ensure_bootstrap,
 )
 from paper_rag.domain.verification import VerificationStatus
-from paper_rag.errors import ConfigError, FormalizationError
+from paper_rag.errors import ConfigError, FormalizationError, LeanToolchainError
 from paper_rag.formalization import (
+    CompileRequest,
+    CompileResult,
+    FakeLeanCompiler,
     FormalizationDeps,
     NormalizedInterpretation,
     confirm_interpretation,
+    elaborate_statement,
     generate_statement,
     start_formalization,
 )
@@ -301,3 +305,180 @@ def test_deps_config_mismatch_is_rejected(tmp_path: Path) -> None:
     )
     with pytest.raises(ConfigError):
         start_formalization("Any statement.", deps=bad_deps)
+
+
+def with_lean_project(config: AppConfig, tmp_path: Path) -> AppConfig:
+    project_dir = tmp_path / "lean-project"
+    project_dir.mkdir(exist_ok=True)
+    (project_dir / "lean-toolchain").write_text(
+        config.formalization.lean_toolchain,
+        encoding="utf-8",
+    )
+    (project_dir / "lake-manifest.json").write_text('{"packages": []}', encoding="utf-8")
+    return config.model_copy(
+        update={
+            "formalization": config.formalization.model_copy(
+                update={"lean_project_dir": project_dir}
+            )
+        }
+    )
+
+
+def generate_ready_session(env: dict[str, object], deps: FormalizationDeps) -> str:
+    sessions = env["sessions"]
+    assert isinstance(sessions, FormalizationSessionsRepo)
+    started = start_formalization("Every finite subgroup of F* is cyclic.", deps=deps)
+    confirm_interpretation(started.session_id, deps=deps)
+    generated = generate_statement(started.session_id, deps=deps)
+    assert generated.status is VerificationStatus.STATEMENT_GENERATED
+    return started.session_id
+
+
+class RefusingCompiler:
+    def compile(self, request: CompileRequest) -> CompileResult:
+        del request
+        raise LeanToolchainError("pinned toolchain is unavailable")
+
+
+class HashMismatchCompiler:
+    def compile(self, request: CompileRequest) -> CompileResult:
+        result = FakeLeanCompiler().compile(request)
+        return result.model_copy(update={"compiled_source_hash": "wrong-hash"})
+
+
+def test_elaborate_statement_persists_evidence_and_transitions(tmp_path: Path) -> None:
+    env = formalization_env(tmp_path, [VALID_INTERPRETATION, VALID_STATEMENT])
+    config = with_lean_project(env["config"], tmp_path)
+    deps = env["deps_for"](config)
+    session_id = generate_ready_session(env, deps)
+    compiler = FakeLeanCompiler(stdout="compiled", duration_ms=17)
+
+    step = elaborate_statement(session_id, deps=deps, compiler=compiler)
+
+    assert step.status is VerificationStatus.STATEMENT_ELABORATED
+    assert step.generated_statement is not None
+    assert env["provider"].calls == 2
+    assert len(compiler.requests) == 1
+    request = compiler.requests[0]
+    assert request.timeout_s == config.formalization.elab_timeout_s
+    assert request.memory_cap_gb == config.formalization.memory_cap_gb
+
+    session = env["sessions"].get(session_id)
+    assert session["status"] == "STATEMENT_ELABORATED"
+    assert session["toolchain_id"] == request.toolchain_id
+    runs = env["compiler_runs"].list_for_session(session_id)
+    assert len(runs) == 1
+    run = runs[0]
+    expected_hash = stable_hash(step.generated_statement.lean_source)
+    assert run["submitted_source_hash"] == expected_hash
+    assert run["compiled_source_hash"] == expected_hash
+    assert run["toolchain_id"] == request.toolchain_id
+    assert json.loads(run["transitive_axioms_json"]) == ["sorryAx"]
+    assert run["duration_ms"] == 17
+
+    job = env["jobs"].get(step.job_id)
+    assert job["status"] == "succeeded"
+    metadata = json.loads(job["metadata_json"])
+    assert metadata["formalization_step"] == "elaboration"
+    assert metadata["provider_call_skipped"] is True
+    assert metadata["compiler_run_id"] == run["id"]
+
+
+def test_elaboration_failure_is_persisted_before_session_fails(tmp_path: Path) -> None:
+    env = formalization_env(tmp_path, [VALID_INTERPRETATION, VALID_STATEMENT])
+    config = with_lean_project(env["config"], tmp_path)
+    deps = env["deps_for"](config)
+    session_id = generate_ready_session(env, deps)
+    compiler = FakeLeanCompiler(
+        exit_code=1,
+        target_declaration_exists=False,
+        stderr="type mismatch",
+    )
+
+    step = elaborate_statement(session_id, deps=deps, compiler=compiler)
+
+    assert step.status is VerificationStatus.FAILED
+    assert step.error_code == "StatementElaborationFailed"
+    assert "compiler_exit_code == 1" in (step.error_message or "")
+    runs = env["compiler_runs"].list_for_session(session_id)
+    assert len(runs) == 1
+    assert runs[0]["exit_code"] == 1
+    assert runs[0]["stderr"] == "type mismatch"
+    session = env["sessions"].get(session_id)
+    assert session["status"] == "FAILED"
+    assert session["toolchain_id"] == compiler.requests[0].toolchain_id
+    assert env["jobs"].get(step.job_id)["status"] == "failed"
+
+
+def test_elaboration_timeout_fails_closed_with_persisted_run(tmp_path: Path) -> None:
+    env = formalization_env(tmp_path, [VALID_INTERPRETATION, VALID_STATEMENT])
+    config = with_lean_project(env["config"], tmp_path)
+    deps = env["deps_for"](config)
+    session_id = generate_ready_session(env, deps)
+
+    step = elaborate_statement(
+        session_id,
+        deps=deps,
+        compiler=FakeLeanCompiler(exit_code=-9, timed_out=True, target_declaration_exists=False),
+    )
+
+    assert step.status is VerificationStatus.FAILED
+    assert "compilation timed out" in (step.error_message or "")
+    run = env["compiler_runs"].list_for_session(session_id)[0]
+    assert run["timed_out"] == 1
+    assert run["exit_code"] == -9
+
+
+def test_elaboration_rejects_compiled_source_hash_mismatch(tmp_path: Path) -> None:
+    env = formalization_env(tmp_path, [VALID_INTERPRETATION, VALID_STATEMENT])
+    config = with_lean_project(env["config"], tmp_path)
+    deps = env["deps_for"](config)
+    session_id = generate_ready_session(env, deps)
+
+    step = elaborate_statement(session_id, deps=deps, compiler=HashMismatchCompiler())
+
+    assert step.status is VerificationStatus.FAILED
+    assert "compiled_source_hash != submitted_source_hash" in (step.error_message or "")
+    run = env["compiler_runs"].list_for_session(session_id)[0]
+    assert run["submitted_source_hash"] != run["compiled_source_hash"]
+
+
+def test_elaboration_records_toolchain_refusal_without_compiler_run(tmp_path: Path) -> None:
+    env = formalization_env(tmp_path, [VALID_INTERPRETATION, VALID_STATEMENT])
+    config = with_lean_project(env["config"], tmp_path)
+    deps = env["deps_for"](config)
+    session_id = generate_ready_session(env, deps)
+
+    step = elaborate_statement(session_id, deps=deps, compiler=RefusingCompiler())
+
+    assert step.status is VerificationStatus.FAILED
+    assert step.error_code == "LeanToolchainError"
+    assert env["compiler_runs"].list_for_session(session_id) == []
+    assert env["jobs"].get(step.job_id)["status"] == "failed"
+    session = env["sessions"].get(session_id)
+    assert session["toolchain_id"] is not None
+
+
+def test_elaboration_without_project_configuration_fails_before_compile(tmp_path: Path) -> None:
+    env = formalization_env(tmp_path, [VALID_INTERPRETATION, VALID_STATEMENT])
+    deps = env["deps_for"]()
+    session_id = generate_ready_session(env, deps)
+    compiler = FakeLeanCompiler()
+
+    step = elaborate_statement(session_id, deps=deps, compiler=compiler)
+
+    assert step.status is VerificationStatus.FAILED
+    assert step.error_code == "LeanProjectNotConfigured"
+    assert step.job_id is None
+    assert compiler.requests == []
+    assert env["compiler_runs"].list_for_session(session_id) == []
+
+
+def test_elaboration_requires_generated_statement(tmp_path: Path) -> None:
+    env = formalization_env(tmp_path, [VALID_INTERPRETATION])
+    config = with_lean_project(env["config"], tmp_path)
+    deps = env["deps_for"](config)
+    started = start_formalization("Every finite subgroup of F* is cyclic.", deps=deps)
+
+    with pytest.raises(FormalizationError, match="STATEMENT_GENERATED"):
+        elaborate_statement(started.session_id, deps=deps, compiler=FakeLeanCompiler())
