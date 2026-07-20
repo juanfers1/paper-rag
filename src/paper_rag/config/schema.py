@@ -153,6 +153,22 @@ class RetrievalConfig(BaseModel):
         return self
 
 
+class SocraticConfig(BaseModel):
+    """Owner-selected PR-3 tutoring policy defaults.
+
+    PR-3 implements one escalation and guard policy. Unsupported alternatives are
+    rejected rather than accepted and silently ignored.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    levels_max: int = Field(default=4, ge=1, le=4)
+    max_level_step: Literal[1] = 1
+    guard_violation_policy: Literal["fail_closed"] = "fail_closed"
+    auto_retry_on_guard_violation: Literal[False] = False
+    max_cost_per_session_usd: float = Field(default=1.0, gt=0)
+
+
 class PathsConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -172,6 +188,7 @@ class AppConfig(BaseModel):
     collections: dict[str, CollectionConfig] = Field(default_factory=dict)
     chunking: ChunkingConfig = ChunkingConfig()
     retrieval: RetrievalConfig = RetrievalConfig()
+    socratic: SocraticConfig = SocraticConfig()
     paths: PathsConfig = PathsConfig()
 
     @model_validator(mode="after")

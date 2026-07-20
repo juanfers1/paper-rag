@@ -117,6 +117,40 @@ def test_effective_model_mismatch_is_preserved(registry_parts) -> None:  # type:
     assert result.model_id == "different-upstream-model"
 
 
+def test_request_prompt_template_version_rekeys_and_is_persisted(registry_parts) -> None:  # type: ignore[no-untyped-def]
+    config, database, ids = registry_parts
+    jobs = JobsRepo(database.connect())
+    registry = ProviderRegistry(
+        config,
+        jobs,
+        ProviderCallsRepo(database.connect()),
+        {"fake": FakeProvider()},
+        project_id=ids["project_id"],
+        prompt_version="hint_v1",
+    )
+    first, _ = registry.ensure_job(
+        "fake/model",
+        _request(
+            metadata={
+                "input_content_hash": "same-input",
+                "prompt_template_version": "hint_v1_n1",
+            }
+        ),
+    )
+    second, _ = registry.ensure_job(
+        "fake/model",
+        _request(
+            metadata={
+                "input_content_hash": "same-input",
+                "prompt_template_version": "hint_v1_n2",
+            }
+        ),
+    )
+    assert first != second
+    assert jobs.get(first)["prompt_version"] == "hint_v1_n1"
+    assert jobs.get(second)["prompt_version"] == "hint_v1_n2"
+
+
 def test_secret_is_redacted_from_error_and_persistence(registry_parts) -> None:  # type: ignore[no-untyped-def]
     config, database, ids = registry_parts
     secret = "sk-do-not-log-this"

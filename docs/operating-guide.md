@@ -110,3 +110,11 @@ El modo predeterminado de `ask` sigue siendo baseline. En `--mode fusion`, una a
 antes de construir el registry del provider: queda un job `ask` exitoso con la decisión en
 metadata y cero filas nuevas en `provider_calls`. El procedimiento completo está en
 [`runbooks/pr2-reevaluation.md`](runbooks/pr2-reevaluation.md).
+
+## 9. Operación PR-3
+
+El bucle socrático usa retrieval fusion congelado por sesión, contratos N1–N4, guard determinista
+fail-closed, escalamiento estricto de un nivel y un tope de costo de USD 1.00 por defecto. Los
+comandos `paper-rag socratic start|hint|unblocked|show|list|report` y la evaluación
+`--task socratic-hints` están documentados, junto con la revisión humana ciega, en
+[`runbooks/pr3-socratic-loop.md`](runbooks/pr3-socratic-loop.md).

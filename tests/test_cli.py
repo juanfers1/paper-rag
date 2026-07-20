@@ -80,6 +80,7 @@ models:
   local/model: {{provider: local, structured_output: true, retention_class: local-only}}
 tasks:
   ask: {{models: [local/model]}}
+  proof_guidance: {{models: [local/model]}}
   segmentation: {{models: [local/model], require_structured_output: true, on_exhaustion: pause}}
   technique_cards: {{models: [local/model], on_exhaustion: pause}}
   evaluation: {{fallback_disabled: true}}
@@ -95,10 +96,16 @@ paths:
     )
     monkeypatch.setattr(cli, "_make_embedder", lambda _: DeterministicHashEmbedder())
 
-    def registry(runtime: cli.Runtime, prompt_version: str = "v1") -> ProviderRegistry:
+    def registry(
+        runtime: cli.Runtime,
+        prompt_version: str = "v1",
+        *,
+        config=None,  # type: ignore[no-untyped-def]
+    ) -> ProviderRegistry:
+        selected_config = config or runtime.config
         connection = runtime.database.connect()
         return ProviderRegistry(
-            runtime.config,
+            selected_config,
             JobsRepo(connection),
             ProviderCallsRepo(connection),
             {"local": CLIProvider()},
@@ -281,6 +288,106 @@ def test_cli_pr1_segmentation_cards_and_golden_flow(cli_env) -> None:  # type: i
     assert "record_id=" in fused_answer.output
 
 
+def test_cli_socratic_session_and_guarded_eval_flow(cli_env) -> None:  # type: ignore[no-untyped-def]
+    config = cli_env["config"]
+    assert invoke(config, "add-pdf", str(FIXTURES / "category-theory.pdf")).exit_code == 0
+    assert invoke(config, "segment", "run").exit_code == 0
+    review = cli_env["root"] / "socratic-segment-review.jsonl"
+    assert invoke(config, "segment", "export-review", "--output", str(review)).exit_code == 0
+    decisions = [json.loads(line) for line in review.read_text().splitlines()]
+    for decision in decisions:
+        decision["verdict"] = "valid"
+        decision["reviewer"] = "socratic-cli-owner"
+    review.write_text("".join(json.dumps(row) + "\n" for row in decisions))
+    assert invoke(config, "segment", "import-review", str(review)).exit_code == 0
+    assert invoke(config, "cards", "extract").exit_code == 0
+    assert invoke(config, "index", "rebuild-lexical").exit_code == 0
+    assert invoke(config, "index", "sync-statements").exit_code == 0
+    assert invoke(config, "index", "sync-techniques").exit_code == 0
+
+    started = invoke(
+        config,
+        "socratic",
+        "start",
+        "Show that the Yoneda correspondence is natural.",
+        "--progress",
+        "I identified the representable functor.",
+        "--max-cost-per-session-usd",
+        "2.0",
+    )
+    assert started.exit_code == 0
+    assert "Grounding: grounded" in started.output and "N1 hint:" in started.output
+    session_id = re.search(r"Session: ([0-9a-f-]+)", started.output).group(1)
+
+    skipped = invoke(config, "socratic", "hint", session_id, "--level", "N4")
+    assert skipped.exit_code == 1 and "strict escalation" in skipped.output
+    hinted = invoke(config, "socratic", "hint", session_id)
+    assert hinted.exit_code == 0 and "N2 hint:" in hinted.output
+    shown = invoke(config, "socratic", "show", session_id)
+    assert shown.exit_code == 0 and "N1 hint:" in shown.output and "N2 hint:" in shown.output
+    unlocked = invoke(
+        config,
+        "socratic",
+        "unblocked",
+        session_id,
+        "--level",
+        "N2",
+        "--note",
+        "The technique pointer was enough.",
+    )
+    assert unlocked.exit_code == 0 and "marked unblocked at N2" in unlocked.output
+    closed_hint = invoke(config, "socratic", "hint", session_id)
+    assert closed_hint.exit_code == 1
+    assert "cannot serve" in closed_hint.output and "hints" in closed_hint.output
+    listing = invoke(config, "socratic", "list")
+    assert listing.exit_code == 0 and session_id in listing.output and "unblocked" in listing.output
+    telemetry_path = cli_env["root"] / "socratic-report.md"
+    telemetry = invoke(
+        config,
+        "socratic",
+        "report",
+        "--output",
+        str(telemetry_path),
+    )
+    assert telemetry.exit_code == 0 and telemetry_path.is_file()
+    assert "Median unlock level: N2" in telemetry.output
+
+    imported = invoke(config, "eval", "import", str(FIXTURES / "hint-bench-v0.jsonl"))
+    assert imported.exit_code == 0
+    routing = cli_env["root"] / "socratic-routing.yaml"
+    routing.write_text("models: [local/model]\n")
+    evaluated = invoke(
+        config,
+        "eval",
+        "run",
+        "hint-bench-v0",
+        "--task",
+        "socratic-hints",
+        "--models-config",
+        str(routing),
+        "--levels",
+        "1,2",
+    )
+    assert evaluated.exit_code == 0
+    run_id = int(re.search(r"Evaluation run: (\d+)", evaluated.output).group(1))
+    eval_report = invoke(config, "eval", "report", str(run_id))
+    assert eval_report.exit_code == 0 and "Guard violation rates" in eval_report.output
+    blind = cli_env["root"] / "socratic-blind.jsonl"
+    exported = invoke(
+        config,
+        "eval",
+        "export-blind",
+        str(run_id),
+        "--output",
+        str(blind),
+    )
+    assert exported.exit_code == 0
+    assert "local/model" not in blind.read_text()
+    blind_rows = [json.loads(line) for line in blind.read_text().splitlines()]
+    assert len(blind_rows) == 4
+    assert all("guard_report" in row and "contract_instructions" in row for row in blind_rows)
+
+
 def test_cli_fusion_abstains_without_constructing_or_calling_provider(
     cli_env,
     monkeypatch: pytest.MonkeyPatch,
@@ -312,6 +419,7 @@ def test_cli_fusion_abstains_without_constructing_or_calling_provider(
         ("add-pdfs-dir", "missing"),
         ("eval", "run", "missing-v0", "--task", "retrieval-baseline"),
         ("eval", "run", "missing-v0", "--task", "retrieval-fusion"),
+        ("eval", "run", "missing-v0", "--task", "socratic-hints"),
         ("eval", "report", "999"),
         ("eval", "calibrate-gate", "999"),
         ("eval", "compare", "1"),
@@ -320,6 +428,11 @@ def test_cli_fusion_abstains_without_constructing_or_calling_provider(
         ("index", "sync-statements", "unexpected"),
         ("index", "sync-techniques", "unexpected"),
         ("ask", "question", "--mode", "invalid"),
+        ("socratic", "start", ""),
+        ("socratic", "start", "statement", "--collection", "missing"),
+        ("socratic", "hint", "missing-session"),
+        ("socratic", "show", "missing-session"),
+        ("socratic", "unblocked", "missing-session", "--level", "N1"),
     ],
 )
 def test_cli_failure_paths_are_actionable(cli_env, args: tuple[str, ...]) -> None:  # type: ignore[no-untyped-def]

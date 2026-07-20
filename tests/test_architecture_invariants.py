@@ -32,3 +32,20 @@ def test_retrieval_package_is_local_only() -> None:
         if "paper_rag.providers" in text or "paper_rag.policy" in text:
             violations.append(path.name)
     assert violations == []
+
+
+def test_socratic_package_never_imports_provider_clients_directly() -> None:
+    socratic = Path(__file__).resolve().parents[1] / "src" / "paper_rag" / "socratic"
+    banned = (
+        "paper_rag.providers.anthropic_client",
+        "paper_rag.providers.openai_compatible",
+        "build_provider_clients",
+        "AnthropicMessagesProvider",
+        "OpenAICompatibleProvider",
+    )
+    violations: list[str] = []
+    for path in socratic.rglob("*.py"):
+        text = path.read_text(encoding="utf-8")
+        if any(value in text for value in banned):
+            violations.append(path.name)
+    assert violations == []

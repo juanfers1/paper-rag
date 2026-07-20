@@ -176,3 +176,40 @@ def test_retrieval_mode_is_baseline_or_fusion(tmp_path: Path) -> None:
         AppConfig.load(write(tmp_path, VALID + "\nretrieval:\n  mode: hybrid\n"), env={})
     cfg = AppConfig.load(write(tmp_path, VALID + "\nretrieval:\n  mode: fusion\n"), env={})
     assert cfg.retrieval.mode == "fusion"
+
+
+def test_socratic_defaults_pin_owner_decisions(tmp_path: Path) -> None:
+    cfg = AppConfig.load(write(tmp_path, VALID), env={})
+
+    assert cfg.socratic.levels_max == 4
+    assert cfg.socratic.max_level_step == 1
+    assert cfg.socratic.guard_violation_policy == "fail_closed"
+    assert not cfg.socratic.auto_retry_on_guard_violation
+    assert cfg.socratic.max_cost_per_session_usd == 1.0
+
+
+@pytest.mark.parametrize(
+    "socratic_yaml",
+    [
+        "levels_max: 0",
+        "levels_max: 5",
+        "max_level_step: 2",
+        "guard_violation_policy: warn_only",
+        "auto_retry_on_guard_violation: true",
+        "max_cost_per_session_usd: 0",
+    ],
+)
+def test_socratic_policy_rejects_unsupported_or_unsafe_values(
+    tmp_path: Path,
+    socratic_yaml: str,
+) -> None:
+    with pytest.raises(ConfigError):
+        AppConfig.load(write(tmp_path, VALID + f"\nsocratic:\n  {socratic_yaml}\n"), env={})
+
+
+def test_socratic_cost_cap_can_be_overridden(tmp_path: Path) -> None:
+    cfg = AppConfig.load(
+        write(tmp_path, VALID + "\nsocratic:\n  max_cost_per_session_usd: 2.5\n"),
+        env={},
+    )
+    assert cfg.socratic.max_cost_per_session_usd == 2.5

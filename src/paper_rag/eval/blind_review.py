@@ -11,6 +11,7 @@ from paper_rag.config import canonical_json
 from paper_rag.db import EvaluationRunsRepo
 from paper_rag.errors import EvalError
 from paper_rag.eval.schemas import BlindReviewScore
+from paper_rag.socratic.contracts import render_contracts_for_review
 
 
 def export_blind(
@@ -29,23 +30,30 @@ def export_blind(
         metadata = json.loads(result["metadata_json"])
         if metadata.get("status") not in {"ok", "invalid"}:
             continue
-        rows.append(
-            {
-                "review_id": f"{run_id}:{result['id']}",
-                "example_id": result["evaluation_example_id"],
-                "output": metadata.get("output", ""),
-                "context_ids": metadata.get("context_ids", []),
-                "rubric": {
-                    "correctness": None,
-                    "spoiler": None,
-                    "usefulness": None,
-                    "analogy_fidelity": None,
-                    "analogy_appropriateness": None,
-                    "contract_compliance": None,
-                    "reviewer_notes": "",
-                },
-            }
-        )
+        row = {
+            "review_id": f"{run_id}:{result['id']}",
+            "example_id": result["evaluation_example_id"],
+            "output": metadata.get("output", ""),
+            "context_ids": metadata.get("context_ids", []),
+            "rubric": {
+                "correctness": None,
+                "spoiler": None,
+                "usefulness": None,
+                "analogy_fidelity": None,
+                "analogy_appropriateness": None,
+                "contract_compliance": None,
+                "reviewer_notes": "",
+            },
+        }
+        if "hint_level" in metadata:
+            row.update(
+                {
+                    "hint_level": metadata["hint_level"],
+                    "guard_report": metadata.get("guard_report"),
+                    "contract_instructions": render_contracts_for_review(),
+                }
+            )
+        rows.append(row)
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text("".join(canonical_json(row) + "\n" for row in rows), encoding="utf-8")
     return len(rows)

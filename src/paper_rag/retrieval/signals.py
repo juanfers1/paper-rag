@@ -11,14 +11,16 @@ import json
 import re
 import sqlite3
 from pathlib import Path
-from typing import Any, Literal, Protocol, cast
+from typing import TYPE_CHECKING, Any, Literal, Protocol, cast
 
 import chromadb
 from pydantic import BaseModel, ConfigDict, Field
 
-from paper_rag.core.embeddings import Embedder
-from paper_rag.core.models import Chunk
 from paper_rag.db.repos import ProofUnitsRepo, TechniqueCardsRepo
+
+if TYPE_CHECKING:
+    from paper_rag.core.embeddings import Embedder
+    from paper_rag.core.models import Chunk
 
 SignalName = Literal["statement", "technique", "lexical"]
 

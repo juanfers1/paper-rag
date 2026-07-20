@@ -127,6 +127,13 @@ retrieval:
   top_k: 5
   embedder: bge-small-en-v1.5
 
+socratic:
+  levels_max: 4
+  max_level_step: 1
+  guard_violation_policy: fail_closed
+  auto_retry_on_guard_violation: false
+  max_cost_per_session_usd: 1.00
+
 paths:
   db: data/paper_rag.sqlite3
   chroma: data/chroma_db
