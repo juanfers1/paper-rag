@@ -53,12 +53,12 @@ milestone. Concepts/discovery and arXiv/Semantic Scholar remain deferred PR-1.5 
 PR-4 also does not install `elan`, create a Lake project, fetch Mathlib, update a toolchain, or run
 generated source outside the sandbox. Host provisioning is intentionally an owner operation.
 
-## Planner sign-off requested
+## Planner sign-off
 
 `FormalizationConfig.lean_project_dir: Path | None = None` is the one additive interface beyond the
 frozen F0 surface. It gives the CLI and sandbox a validated location for the owner-provisioned Lake
-project while preserving compatibility (`None` by default). The planner should explicitly accept
-this addition before merge.
+project while preserving compatibility (`None` by default). The planner explicitly accepted this
+addition during the F4–F7 review.
 
 ## Main files modified
 
@@ -122,28 +122,42 @@ Coverage percentage was not collected because the project has no coverage gate. 
 isolated pytest databases and fake provider/compiler transports; it did not mutate owner corpus
 state or make a live provider call.
 
-## Pending real acceptance and risks
+## Real Lean acceptance and remaining risks
 
-The required real Lean acceptance has **not** been claimed. At final local inspection:
+The required real Lean acceptance was completed on 2026-07-20 on macOS arm64. Elan provisioned the
+exact `leanprover/lean4:v4.25.0` toolchain without modifying shell startup files. An external Lake
+project at `/Users/juanfers1/.local/share/paper-rag/pr4_acceptance_v425` pinned Mathlib `v4.25.0`
+(commit `1ccd71f89cbbd82ae7d097723ce1722ca7b01c33`) and its manifest. No machine-specific path was
+committed to `config.yaml`.
 
-- `elan`, `lake`, and `lean` were not available on `PATH`;
-- committed `config.yaml` had no `formalization.lean_project_dir`;
-- no `lean-toolchain` or `lake-manifest.json` existed in this repository.
+The complete persisted engine path used deterministic provider responses for the interpretation
+and statement calls, then the real `SubprocessLeanCompiler` for elaboration:
 
-Therefore the owner must provision the pinned project, configure its path, and execute the runbook
-§8 flow before merge. This is the remaining external acceptance gate, not a deterministic-test
-failure.
+- states: `INTERPRETATION_PROPOSED` → `INTERPRETATION_CONFIRMED` → `STATEMENT_GENERATED` →
+  `STATEMENT_ELABORATED`;
+- provider calls: 2; compiler rows: 1;
+- compiler exit code: 0; timeout: false; target present: true; unsolved goals: 0;
+- submitted/compiled source hashes: equal;
+- transitive axioms: `[sorryAx]`, expected for the statement placeholder;
+- toolchain ID: `leanprover/lean4:v4.25.0#498dcc179943`;
+- real compiler duration: 3,244 ms.
+
+The real output included `'paper_rag_full_acceptance' depends on axioms: [sorryAx]`; the existing
+`parse_lean_output` implementation parsed it correctly, so no parser fix was needed. The host
+selected `/usr/bin/sandbox-exec` with the deny-network profile. Model responses were deterministic
+because this machine has no configured provider credentials; provider transport behavior remains
+covered by the existing registry and CLI tests, while this run specifically clears the external
+Lean/compiler/parser/state-transition gate.
 
 Additional reviewer risks:
 
-- `parse_lean_output` is pinned by canned and injected-runner tests but still needs validation
-  against the exact output of the real pinned Lean/Mathlib toolchain; small parser fixes may be
-  necessary after the acceptance run;
+- future Lean/Mathlib toolchain upgrades must repeat the real parser and sandbox acceptance rather
+  than inheriting this `v4.25.0` result;
 - macOS address-space memory limiting is best effort when the OS rejects `RLIMIT_AS`; timeout and
   CPU limits remain enforced, and the degradation is logged;
 - OS network isolation depends on `sandbox-exec` (macOS) or `unshare --net` (Linux); when unavailable
-  the code logs the degradation and retains the CPU backstop, so the acceptance host should confirm
-  its isolation mechanism;
+  the code logs the degradation and retains the CPU backstop, so acceptance should confirm the
+  selected mechanism;
 - formalization session-job lookup and telemetry currently scan all `formalization` jobs; this is
   acceptable at v0 scale and backlogged for an index/dedicated lookup;
 - local statement, interpretation, generated source, compiler stdout/stderr, and evidence inherit

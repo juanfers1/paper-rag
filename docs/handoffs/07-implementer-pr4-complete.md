@@ -1,4 +1,4 @@
-# Handoff 07 — PR-4 implementation complete; real Lean acceptance pending
+# Handoff 07 — PR-4 implementation and real Lean acceptance complete
 
 Branch: `pr-4`, based on merged PR-3 commit `9cbe103`.
 
@@ -35,6 +35,14 @@ Verified in `/Users/juanfers1/paper-rag` on Python 3.12.13:
 - formalization package and schema cannot produce/persist a PR-4 `PROOF_*` state: passed;
 - PR-0 proof-verification guard source hashes: unchanged and passed.
 
+Real acceptance on 2026-07-20 used Lean and Mathlib `v4.25.0` in an owner-provisioned external
+project. A complete persisted session reached `STATEMENT_ELABORATED` with two deterministic model
+responses and one real sandbox compiler run. The compiler row recorded exit code 0, no timeout,
+target present, zero unsolved goals, equal submitted/compiled hashes, `sorryAx`, and toolchain ID
+`leanprover/lean4:v4.25.0#498dcc179943`. The actual `#print axioms` output matched the existing
+parser, so no code correction was required. `/usr/bin/sandbox-exec` supplied the macOS deny-network
+prefix; the documented best-effort memory warning remained visible.
+
 ## Delivered behavior
 
 1. An informal statement becomes a validated `NormalizedInterpretation` through a policy-routed,
@@ -62,33 +70,20 @@ The accepted ADR decisions are implemented: owner-provisioned pinned Lean/Mathli
 Lean outside model tool execution, 60-second timeout, 4-GB memory cap, no network, hard refusal,
 USD 1.00 session cap, and mandatory explicit confirmation.
 
-One additive interface needs explicit planner acceptance before merge:
+The planner explicitly accepted the one additive interface during review:
 
 ```text
 FormalizationConfig.lean_project_dir: Path | None = None
 ```
 
-This is the only path by which the CLI can identify the owner-provisioned Lake project. It is
+It is the only path by which the CLI can identify the owner-provisioned Lake project. It remains
 optional and backward-compatible; the sandbox never installs or guesses a project.
 
-## External merge gate: real Lean acceptance
+## External merge gate: cleared
 
-The real acceptance run is still pending because this host currently has no `elan`, `lake`, or
-`lean` on `PATH`, committed `config.yaml` has no `lean_project_dir`, and the repository has no pin
-files. No real result was fabricated.
-
-Before merge, the owner should provision the pinned Mathlib project and run the runbook §8 flow.
-Required evidence:
-
-- one complete start → confirm → generate → elaborate session;
-- final status `STATEMENT_ELABORATED`;
-- one `compiler_runs` row with exit code 0, no timeout, target present, matching hashes, and the
-  expected toolchain ID;
-- validation of `parse_lean_output` against the real pinned Lean output;
-- no `PROOF_*` status or proof-verification claim.
-
-If real output requires parser adjustment, add a canned regression and rerun the full gate before
-merge. Keep GitHub #5 as a draft until this evidence and the interface sign-off are recorded.
+The runbook §8 evidence and interface sign-off are now recorded. No `PROOF_*` status or
+proof-verification claim was produced. GitHub #5 can move from draft to ready for final planner
+review.
 
 ## Reviewer focus
 

@@ -174,6 +174,26 @@ Acceptance requires `STATEMENT_ELABORATED`, one `compiler_runs` row with exit co
 hashes, a recorded toolchain ID, and no `PROOF_*` state. Record any real Lean-output parser tweak as
 a tested fix before merge.
 
+### Recorded PR-4 acceptance (2026-07-20)
+
+The merge-gate run used an owner-provisioned project outside this repository at
+`/Users/juanfers1/.local/share/paper-rag/pr4_acceptance_v425`, pinned to Lean and Mathlib
+`v4.25.0`. Deterministic provider responses isolated the compiler acceptance from API credentials;
+the normal policy, job, session, and persistence paths still executed twice before the real
+`SubprocessLeanCompiler` ran.
+
+The persisted state path ended at `STATEMENT_ELABORATED`. The single compiler row recorded exit
+code 0, no timeout, target declaration present, zero unsolved goals, matching submitted/compiled
+hashes, `sorryAx`, and toolchain ID `leanprover/lean4:v4.25.0#498dcc179943`. Actual Lean output was:
+
+```text
+'paper_rag_full_acceptance' depends on axioms: [sorryAx]
+```
+
+The existing parser handled this output without a code change. macOS selected
+`/usr/bin/sandbox-exec` with the deny-network profile; its address-space memory cap remains best
+effort as documented.
+
 ## 9. Troubleshooting
 
 - `LeanProjectNotConfigured`: set `formalization.lean_project_dir`, then start a new session.
