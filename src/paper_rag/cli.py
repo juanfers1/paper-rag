@@ -75,6 +75,7 @@ from paper_rag.formalization import (
     confirm_interpretation,
     elaborate_statement,
     generate_statement,
+    render_formalization_report,
     start_formalization,
 )
 from paper_rag.policy import PolicyEngine
@@ -954,6 +955,26 @@ def formalize_show(
             str(run["duration_ms"]),
         )
     console.print(table)
+
+
+@formalize_app.command("report")
+@cli_errors
+def formalize_report(
+    ctx: typer.Context,
+    output: Annotated[Path | None, typer.Option("--output")] = None,
+) -> None:
+    runtime = _runtime(ctx)
+    connection = runtime.database.connect()
+    report = render_formalization_report(
+        sessions=FormalizationSessionsRepo(connection),
+        jobs=JobsRepo(connection),
+        compiler_runs=CompilerRunsRepo(connection),
+    )
+    if output is not None:
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_text(report, encoding="utf-8")
+        console.print(f"Wrote formalization report: {output}")
+    console.print(report)
 
 
 def _segment_deps(

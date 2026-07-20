@@ -471,6 +471,18 @@ def test_cli_formalization_full_statement_workflow(cli_env) -> None:  # type: ig
     assert "Toolchain: leanprover/lean4:v4.25.0#" in shown.output
     assert "Duration ms" in shown.output
 
+    report_path = cli_env["root"] / "formalization-report.md"
+    report = invoke(
+        config,
+        "formalize",
+        "report",
+        "--output",
+        str(report_path),
+    )
+    assert report.exit_code == 0 and report_path.is_file()
+    assert "Elaboration success rate: 1/1 (100.0%)" in report.output
+    assert f"| {session_id} | default | STATEMENT_ELABORATED |" in report.output
+
     connection = sqlite3.connect(cli_env["root"] / "data.sqlite3")
     assert connection.execute("SELECT COUNT(*) FROM compiler_runs").fetchone()[0] == 1
     assert (

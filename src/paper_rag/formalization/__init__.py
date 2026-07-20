@@ -31,6 +31,7 @@ from paper_rag.formalization.statements import (
     parse_statement_response,
     render_statement_prompt,
 )
+from paper_rag.formalization.telemetry import render_formalization_report
 
 __all__ = [
     "FORMALIZATION_TASK",
@@ -56,6 +57,7 @@ __all__ = [
     "parse_statement_response",
     "render_interpretation_prompt",
     "render_statement_prompt",
+    "render_formalization_report",
     "resolve_toolchain_id",
     "run_sandboxed",
     "start_formalization",
