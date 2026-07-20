@@ -13,9 +13,20 @@ from paper_rag.formalization.interpretation import (
     render_interpretation_prompt,
 )
 from paper_rag.formalization.lean import CompileRequest, CompileResult, LeanCompiler
+from paper_rag.formalization.sandbox import (
+    FakeLeanCompiler,
+    LeanSandboxSettings,
+    SubprocessLeanCompiler,
+    build_network_prefix,
+    parse_lean_output,
+    resolve_toolchain_id,
+    run_sandboxed,
+    toolchain_available,
+)
 from paper_rag.formalization.statements import (
     STATEMENT_PROMPT_VERSION,
     GeneratedStatement,
+    first_declaration_name,
     parse_statement_response,
     render_statement_prompt,
 )
@@ -26,16 +37,25 @@ __all__ = [
     "STATEMENT_PROMPT_VERSION",
     "CompileRequest",
     "CompileResult",
+    "FakeLeanCompiler",
     "FormalizationDeps",
     "FormalizationStep",
     "GeneratedStatement",
     "LeanCompiler",
+    "LeanSandboxSettings",
     "NormalizedInterpretation",
+    "SubprocessLeanCompiler",
+    "build_network_prefix",
     "confirm_interpretation",
+    "first_declaration_name",
     "generate_statement",
     "parse_interpretation",
+    "parse_lean_output",
     "parse_statement_response",
     "render_interpretation_prompt",
     "render_statement_prompt",
+    "resolve_toolchain_id",
+    "run_sandboxed",
     "start_formalization",
+    "toolchain_available",
 ]

@@ -179,6 +179,10 @@ class FormalizationConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     lean_toolchain: str = "leanprover/lean4:v4.25.0"
+    # Owner-provisioned Lake project (pinned lean-toolchain + built Mathlib). PR-4 never
+    # installs it (ADR-030); the sandbox refuses to run when it is absent. None until the
+    # owner supplies a path (e.g. in config.yaml or via the F5 CLI).
+    lean_project_dir: Path | None = None
     elab_timeout_s: int = Field(default=60, gt=0)
     memory_cap_gb: int = Field(default=4, gt=0)
     network_disabled: Literal[True] = True

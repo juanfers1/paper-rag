@@ -14,6 +14,17 @@ STATEMENT_PROMPT_VERSION = "statement_v1"
 _DECLARATION_RE = re.compile(r"^\s*(?:theorem|lemma)\s+([A-Za-z_][A-Za-z0-9_'!]*)", re.MULTILINE)
 
 
+def first_declaration_name(lean_source: str) -> str | None:
+    """Return the first `theorem`/`lemma` name in the source, or None if there is none.
+
+    Single source of truth for the declaration-name regex, reused by the sandbox to target
+    `#print axioms` at the generated statement.
+    """
+
+    match = _DECLARATION_RE.search(lean_source)
+    return match.group(1) if match else None
+
+
 class GeneratedStatement(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -81,9 +92,9 @@ def parse_statement_response(raw_text: str) -> GeneratedStatement:
             "generated statement must contain a 'sorry' placeholder body; a proof attempt "
             "is out of scope for statement generation"
         )
-    match = _DECLARATION_RE.search(lean_source)
-    if match is None:
+    name = first_declaration_name(lean_source)
+    if name is None:
         raise FormalizationError(
             "could not find a 'theorem'/'lemma' declaration in the generated Lean source"
         )
-    return GeneratedStatement(lean_source=lean_source, declaration_name=match.group(1))
+    return GeneratedStatement(lean_source=lean_source, declaration_name=name)
