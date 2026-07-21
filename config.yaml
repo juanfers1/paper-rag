@@ -40,15 +40,7 @@ models:
     retention_class: account-dependent
     supports_zdr: account-dependent
 
-  opencode-go/deepseek-v4-flash:
-    provider: opencode-go-openai
-    tool_calling: true
-    structured_output: false
-    sampling_parameters: true
-    retention_class: zero-retention
-    supports_zdr: true
-
-  opencode-go/glm-5.2:
+  opencode-go/grok-4.5:
     provider: opencode-go-openai
     tool_calling: true
     structured_output: false
@@ -67,35 +59,34 @@ models:
 tasks:
   segmentation:
     models:
+      - opencode-go/grok-4.5
       - anthropic/claude-sonnet-5
-      - anthropic/claude-fable-5
     require_structured_output: true
     max_cost_per_job_usd: 3.00
     on_exhaustion: pause
 
   ask:
     models:
+      - opencode-go/grok-4.5
       - anthropic/claude-sonnet-5
-      - opencode-go/glm-5.2
     max_cost_per_request_usd: 0.30
 
   proof_guidance:
     models:
+      - opencode-go/grok-4.5
       - anthropic/claude-fable-5
-      - anthropic/claude-sonnet-5
     max_cost_per_request_usd: 0.30
 
   technique_cards:
     models:
-      - opencode-go/deepseek-v4-flash
-      - opencode-go/glm-5.2
+      - opencode-go/grok-4.5
     max_cost_per_job_usd: 3.00
     on_exhaustion: pause
 
   formalization:
     models:
+      - opencode-go/grok-4.5
       - anthropic/claude-fable-5
-      - openai/gpt-5.6
     # ADR-032: Lean compilation is a deterministic engine-run subprocess step, never a
     # model tool call, so this task does not require tool-calling/tool-execution support.
     require_tool_execution: false
