@@ -22,6 +22,7 @@
   <p class="placeholder">{{ estimate_note }}</p>
 
   <form method="post" action="{% if action == 'start' %}/socratic/start{% else %}/socratic/{{ session_id }}/hint{% endif %}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <input type="hidden" name="statement" value="{{ form.statement }}">
     <input type="hidden" name="progress" value="{{ form.progress or "" }}">
     {% if action == 'start' %}

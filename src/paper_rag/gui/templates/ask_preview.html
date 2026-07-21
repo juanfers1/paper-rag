@@ -23,6 +23,7 @@
   <p class="placeholder">{{ estimate_note }}</p>
 
   <form method="post" action="/ask">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <input type="hidden" name="question" value="{{ form.question }}">
     <input type="hidden" name="mode" value="{{ form.mode }}">
     <input type="hidden" name="collection" value="{{ form.collection or "" }}">

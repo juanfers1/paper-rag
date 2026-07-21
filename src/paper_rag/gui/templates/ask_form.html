@@ -5,6 +5,7 @@
   <h1>Ask</h1>
   {% if error %}<p class="alert alert-error">{{ error }}</p>{% endif %}
   <form method="post" action="/ask/preview" hx-post="/ask/preview" hx-target="main" hx-swap="innerHTML" hx-indicator="#ask-loader">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <p>
       <label for="question">Question</label>
       <textarea id="question" name="question" rows="3" required>{{ question or "" }}</textarea>

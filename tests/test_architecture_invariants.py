@@ -151,6 +151,75 @@ def test_gui_package_never_reaches_a_proof_verification_status() -> None:
     assert violations == []
 
 
+def test_gui_get_handlers_do_not_generate_or_compile() -> None:
+    """ADR-039: GET route handlers must not call generation, engine step, or compile
+    functions. Every state-changing or cost-incurring action is a POST behind preview→
+    confirm. This AST test scans gui/views/*.py and flags banned calls inside functions
+    decorated with ``@router.get(...)``.
+    """
+    views = Path(__file__).resolve().parents[1] / "src" / "paper_rag" / "gui" / "views"
+    banned_calls = {
+        "generate_with_policy",
+        "ask",
+        "request_hint",
+        "start_session",
+        "mark_unblocked",
+        "start_formalization",
+        "confirm_interpretation",
+        "generate_statement",
+        "elaborate_statement",
+        "preview_generation",
+    }
+    banned_attributes = {
+        "compile",
+        "lean_compiler",
+        "provider_factory",
+        "ask_deps",
+        "socratic_deps",
+        "formalization_deps",
+    }
+    violations: list[str] = []
+
+    for path in views.glob("*.py"):
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.FunctionDef):
+                continue
+            # Check if this function is decorated with @router.get(...)
+            is_get_handler = False
+            for decorator in node.decorator_list:
+                if (
+                    isinstance(decorator, ast.Call)
+                    and isinstance(decorator.func, ast.Attribute)
+                    and isinstance(decorator.func.value, ast.Name)
+                    and decorator.func.value.id == "router"
+                    and decorator.func.attr == "get"
+                ):
+                    is_get_handler = True
+                    break
+            if not is_get_handler:
+                continue
+            # Scan the GET handler body for banned calls
+            for inner in ast.walk(node):
+                if isinstance(inner, ast.Call):
+                    # Direct name calls: ask(...), generate_with_policy(...)
+                    if isinstance(inner.func, ast.Name) and inner.func.id in banned_calls:
+                        violations.append(
+                            f"{path.name}:{node.name}() calls {inner.func.id}() — "
+                            "generation is forbidden in GET handlers (ADR-039)"
+                        )
+                    # Method calls: deps.compile(...), deps.lean_compiler(), etc.
+                    if (
+                        isinstance(inner.func, ast.Attribute)
+                        and inner.func.attr in banned_attributes
+                    ):
+                        violations.append(
+                            f"{path.name}:{node.name}() calls .{inner.func.attr}() — "
+                            "engine/compiler/provider seams are forbidden in GET handlers (ADR-039)"
+                        )
+    assert violations == [], "GET handlers must not generate or compile:\n" + "\n".join(violations)
+
+
 def test_formalization_schema_cannot_persist_proof_statuses() -> None:
     migration = (
         Path(__file__).resolve().parents[1] / "migrations" / "0006_formalization.sql"

@@ -11,11 +11,18 @@ ADR-040: ``gui/`` never imports the provider-construction helper or any provider
 client. Provider transports are constructed by the caller-supplied ``client_factory``
 (built in ``cli.py``, which is exempt from the provider-ban invariant, exactly as it
 builds the registry for every other CLI command).
+
+ADR-039 + §Q4: CSRF protection is enabled when ``config.gui.csrf_required`` is true (the
+default). A per-process token is generated in ``create_app`` and embedded in every POST
+form as a hidden ``csrf_token`` field (exposed as a Jinja2 global). A Starlette middleware
+validates the token and the ``Origin`` header on every state-changing request. Even a
+loopback port is reachable by other local processes/pages, so the token is not optional.
 """
 
 from __future__ import annotations
 
 import logging
+import secrets
 from collections.abc import Callable, Mapping
 from pathlib import Path
 
@@ -23,6 +30,8 @@ from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
+from starlette.requests import Request as StarletteRequest
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from paper_rag.config import AppConfig
 from paper_rag.core import Embedder, SentenceTransformerEmbedder, VectorStore
@@ -67,8 +76,19 @@ def create_app(deps: GuiDeps) -> FastAPI:
     templates.env.globals["enable_socratic"] = deps.config.gui.enable_socratic
     templates.env.globals["enable_formalize"] = deps.config.gui.enable_formalize
 
+    # ADR-039 + §Q4: per-process CSRF token. Generated once per process, embedded in every
+    # POST form as a hidden field, validated by the middleware below. Exposed as a Jinja2
+    # global so templates can render it without each route passing it explicitly.
+    csrf_token = secrets.token_hex(32)
+    templates.env.globals["csrf_token"] = csrf_token
+
     app.state.deps = deps
     app.state.templates = templates
+    app.state.csrf_token = csrf_token
+    app.state.csrf_required = deps.config.gui.csrf_required
+
+    if deps.config.gui.csrf_required:
+        app.add_middleware(CsrfMiddleware)
 
     @app.get("/healthz", include_in_schema=False)
     def healthz() -> JSONResponse:
@@ -79,6 +99,130 @@ def create_app(deps: GuiDeps) -> FastAPI:
     app.include_router(socratic.router)
     app.include_router(formalize.router)
     return app
+
+
+class CsrfMiddleware:
+    """Pure ASGI CSRF middleware (preserves request body for re-reading).
+
+    GET/HEAD/OPTIONS pass through (ADR-039: GET is pure). POST/PUT/PATCH/DELETE require:
+    1. ``csrf_token`` form field matching ``app.state.csrf_token``.
+    2. ``Origin`` header matching the loopback host (same-origin check), when present.
+    Mismatches return 403. The request body is buffered so the route handler's
+    ``Form(...)`` parameters still work after the middleware reads the form.
+    """
+
+    _SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
+
+    def __init__(self, app: ASGIApp) -> None:
+        self._app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http" or scope.get("method") not in (
+            "POST",
+            "PUT",
+            "PATCH",
+            "DELETE",
+        ):
+            await self._app(scope, receive, send)
+            return
+
+        # Buffer the request body so it can be re-read by the route handler.
+        body_chunks: list[bytes] = []
+        more_body = True
+        while more_body:
+            message = await receive()
+            if message["type"] == "http.request":
+                body_chunks.append(message.get("body", b""))
+                more_body = message.get("more_body", False)
+            else:
+                # Pass through non-request messages (e.g. http.disconnect)
+                await send(message)
+                return
+        body = b"".join(body_chunks)
+
+        # Parse the CSRF token from the buffered body (urlencoded form data).
+        token = self._extract_csrf_token(body, scope)
+        # Access the per-process token from the FastAPI app's state.
+        app = scope.get("app")
+        if app is None or not hasattr(app, "state") or not hasattr(app.state, "csrf_token"):
+            await self._send_error(send, 500, "CSRF token not configured")
+            return
+        expected = app.state.csrf_token
+        if not app.state.csrf_required:
+            # CSRF disabled in config; pass through with replayed body.
+            await self._app(scope, self._make_replay_receive(body), send)
+            return
+
+        # Same-origin check
+        request = StarletteRequest(scope)
+        origin = request.headers.get("origin")
+        if origin is not None:
+            host = request.url.hostname or "127.0.0.1"
+            port = request.url.port
+            expected_authority = (
+                f"{host}:{port}"
+                if port is not None and port != (443 if request.url.scheme == "https" else 80)
+                else host
+            )
+            if origin not in (
+                f"http://{expected_authority}",
+                f"https://{expected_authority}",
+            ):
+                await self._send_error(send, 403, "cross-origin request blocked")
+                return
+
+        if token != expected:
+            await self._send_error(send, 403, "invalid or missing CSRF token")
+            return
+
+        # Replace receive with a callable that re-emits the buffered body.
+        await self._app(scope, self._make_replay_receive(body), send)
+
+    def _make_replay_receive(self, body: bytes):  # type: ignore[no-untyped-def]
+        """Return a receive callable that re-emits the buffered body once."""
+        body_sent = False
+
+        async def replay_receive() -> Message:
+            nonlocal body_sent
+            if not body_sent:
+                body_sent = True
+                return {"type": "http.request", "body": body, "more_body": False}
+            return {"type": "http.request", "body": b"", "more_body": False}
+
+        return replay_receive
+
+    def _extract_csrf_token(self, body: bytes, scope: Scope) -> str | None:
+        """Extract csrf_token from urlencoded form body or X-CSRF-Token header."""
+        # Check X-CSRF-Token header first
+        headers = dict(scope.get("headers", []))
+        header_token = headers.get(b"x-csrf-token")
+        if header_token is not None:
+            return header_token.decode("utf-8")
+        # Parse urlencoded form body
+        from urllib.parse import parse_qs
+
+        try:
+            parsed = parse_qs(body.decode("utf-8"))
+            tokens = parsed.get("csrf_token", [])
+            return tokens[0] if tokens else None
+        except (UnicodeDecodeError, ValueError):
+            return None
+
+    async def _send_error(self, send: Send, status: int, message: str) -> None:
+        import json
+
+        body = json.dumps({"error": message}).encode("utf-8")
+        await send(
+            {
+                "type": "http.response.start",
+                "status": status,
+                "headers": [
+                    (b"content-type", b"application/json"),
+                    (b"content-length", str(len(body)).encode("utf-8")),
+                ],
+            }
+        )
+        await send({"type": "http.response.body", "body": body})
 
 
 def _resolve_path(configured: Path, project_dir: Path) -> Path:

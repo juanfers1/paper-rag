@@ -34,6 +34,18 @@ from paper_rag.retrieval import (
 FIXTURES = Path(__file__).parent / "fixtures"
 
 
+def _csrf(client: TestClient) -> str:
+    """Extract the per-process CSRF token from the app state (F7 ADR-039 §Q4)."""
+    return client.app.state.csrf_token  # type: ignore[no-untyped-def]
+
+
+def _post(client: TestClient, url: str, data: dict[str, str] | None = None):  # type: ignore[no-untyped-def]
+    """POST helper that injects the CSRF token automatically."""
+    payload = dict(data or {})
+    payload.setdefault("csrf_token", _csrf(client))
+    return client.post(url, data=payload)
+
+
 class GUIProvider:
     """Minimal fake provider; returns task-appropriate canned output."""
 
@@ -258,7 +270,8 @@ def test_ask_form_renders_with_mode_and_collection_pickers(gui_deps: GuiDeps) ->
 def test_ask_preview_shows_estimate_without_provider_call(gui_deps: GuiDeps) -> None:
     """ADR-039: preview is a POST that builds a CostPreview but makes no provider call."""
     client = TestClient(create_app(gui_deps))
-    response = client.post(
+    response = _post(
+        client,
         "/ask/preview",
         data={"question": "What is Yoneda?", "mode": "baseline", "collection": ""},
     )
@@ -272,7 +285,8 @@ def test_ask_preview_shows_estimate_without_provider_call(gui_deps: GuiDeps) -> 
 def test_ask_confirm_renders_answer_with_sources(gui_deps: GuiDeps) -> None:
     _index_a_paper(gui_deps)
     client = TestClient(create_app(gui_deps))
-    response = client.post(
+    response = _post(
+        client,
         "/ask",
         data={
             "question": "What does Yoneda say?",
@@ -292,7 +306,8 @@ def test_ask_confirm_without_confirmation_re_renders_form(gui_deps: GuiDeps) -> 
     """ADR-039: the confirm step requires an explicit confirmation checkbox."""
     _index_a_paper(gui_deps)
     client = TestClient(create_app(gui_deps))
-    response = client.post(
+    response = _post(
+        client,
         "/ask",
         data={
             "question": "What does Yoneda say?",
@@ -309,7 +324,8 @@ def test_ask_confirm_without_confirmation_re_renders_form(gui_deps: GuiDeps) -> 
 def test_ask_preview_rejects_private_collection_without_opt_in(gui_deps: GuiDeps) -> None:
     """ADR-037: private collections are blocked on the query path without allow_private."""
     client = TestClient(create_app(gui_deps))
-    response = client.post(
+    response = _post(
+        client,
         "/ask/preview",
         data={
             "question": "secret query",
@@ -328,7 +344,8 @@ def test_ask_preview_accepts_private_collection_with_opt_in(gui_deps: GuiDeps) -
     """ADR-037: private collections are queryable with explicit allow_private."""
     _index_a_paper(gui_deps)
     client = TestClient(create_app(gui_deps))
-    response = client.post(
+    response = _post(
+        client,
         "/ask/preview",
         data={
             "question": "secret query",
@@ -426,7 +443,8 @@ def test_socratic_start_form_renders(gui_deps: GuiDeps) -> None:
 
 def test_socratic_start_preview_shows_estimate(gui_deps: GuiDeps) -> None:
     client = TestClient(create_app(gui_deps))
-    response = client.post(
+    response = _post(
+        client,
         "/socratic/start/preview",
         data={"statement": "Prove the theorem.", "progress": ""},
     )
@@ -438,7 +456,8 @@ def test_socratic_start_preview_shows_estimate(gui_deps: GuiDeps) -> None:
 def test_socratic_start_confirm_creates_session_with_first_hint(gui_deps: GuiDeps) -> None:
     _index_a_paper(gui_deps)
     client = TestClient(create_app(gui_deps))
-    response = client.post(
+    response = _post(
+        client,
         "/socratic/start",
         data={"statement": "Prove the theorem.", "progress": "", "confirmed": "on"},
     )
@@ -451,7 +470,8 @@ def test_socratic_start_confirm_creates_session_with_first_hint(gui_deps: GuiDep
 
 def test_socratic_start_confirm_without_confirmation_re_renders_form(gui_deps: GuiDeps) -> None:
     client = TestClient(create_app(gui_deps))
-    response = client.post(
+    response = _post(
+        client,
         "/socratic/start",
         data={"statement": "Prove the theorem.", "progress": "", "confirmed": ""},
     )
@@ -463,7 +483,8 @@ def test_socratic_session_detail_renders_turns(gui_deps: GuiDeps) -> None:
     _index_a_paper(gui_deps)
     client = TestClient(create_app(gui_deps))
     # Start a session first
-    start_response = client.post(
+    start_response = _post(
+        client,
         "/socratic/start",
         data={"statement": "Prove the theorem.", "progress": "", "confirmed": "on"},
     )
@@ -604,7 +625,8 @@ def test_socratic_guard_violation_renders_refusal(tmp_path: Path) -> None:
     object.__setattr__(deps, "_fusion_deps", mocked_fusion_deps)
 
     client = TestClient(create_app(deps))
-    response = client.post(
+    response = _post(
+        client,
         "/socratic/start",
         data={"statement": "Prove the theorem.", "progress": "", "confirmed": "on"},
     )
@@ -705,14 +727,16 @@ paths:
     client = TestClient(create_app(deps))
 
     # 1. Start: preview then confirm
-    preview = client.post(
+    preview = _post(
+        client,
         "/formalize/start/preview",
         data={"statement": "Every finite subgroup of F* is cyclic.", "collection": ""},
     )
     assert preview.status_code == 200
     assert "Cost preview" in preview.text
 
-    start = client.post(
+    start = _post(
+        client,
         "/formalize/start",
         data={
             "statement": "Every finite subgroup of F* is cyclic.",
@@ -731,17 +755,18 @@ paths:
     session_id = match.group(1)
 
     # 2. Confirm interpretation (ADR-034 mandatory)
-    confirm = client.post(f"/formalize/{session_id}/confirm", data={})
+    confirm = _post(client, f"/formalize/{session_id}/confirm", data={})
     assert confirm.status_code == 200
     assert "INTERPRETATION_CONFIRMED" in confirm.text
     assert "Generate statement" in confirm.text
 
     # 3. Generate statement: preview then confirm
-    gen_preview = client.post(f"/formalize/{session_id}/generate/preview", data={})
+    gen_preview = _post(client, f"/formalize/{session_id}/generate/preview", data={})
     assert gen_preview.status_code == 200
     assert "Cost preview" in gen_preview.text
 
-    generate = client.post(
+    generate = _post(
+        client,
         f"/formalize/{session_id}/generate",
         data={"confirmed": "on"},
     )
@@ -751,7 +776,7 @@ paths:
     assert "Elaborate in sandbox" in generate.text
 
     # 4. Elaborate (FakeLeanCompiler returns a successful compile)
-    elaborate = client.post(f"/formalize/{session_id}/elaborate", data={})
+    elaborate = _post(client, f"/formalize/{session_id}/elaborate", data={})
     assert elaborate.status_code == 200
     assert "STATEMENT_ELABORATED" in elaborate.text
     assert "Compiler runs" in elaborate.text
@@ -761,7 +786,8 @@ def test_formalize_elaborate_fails_closed_without_lean_project_dir(gui_deps: Gui
     """F5: elaborate fails closed (LeanProjectNotConfigured) when lean_project_dir is unset."""
     client = TestClient(create_app(gui_deps))
     # Start + confirm + generate to reach STATEMENT_GENERATED
-    start = client.post(
+    start = _post(
+        client,
         "/formalize/start",
         data={"statement": "Every finite subgroup of F* is cyclic.", "confirmed": "on"},
     )
@@ -772,15 +798,15 @@ def test_formalize_elaborate_fails_closed_without_lean_project_dir(gui_deps: Gui
     assert match is not None
     session_id = match.group(1)
 
-    confirm = client.post(f"/formalize/{session_id}/confirm", data={})
+    confirm = _post(client, f"/formalize/{session_id}/confirm", data={})
     assert confirm.status_code == 200
 
-    generate = client.post(f"/formalize/{session_id}/generate", data={"confirmed": "on"})
+    generate = _post(client, f"/formalize/{session_id}/generate", data={"confirmed": "on"})
     assert generate.status_code == 200
     assert "STATEMENT_GENERATED" in generate.text
 
     # Elaborate should fail closed because gui_deps fixture has no lean_project_dir
-    elaborate = client.post(f"/formalize/{session_id}/elaborate", data={})
+    elaborate = _post(client, f"/formalize/{session_id}/elaborate", data={})
     assert elaborate.status_code == 200
     assert "FAILED" in elaborate.text
     assert "LeanProjectNotConfigured" in elaborate.text
@@ -810,7 +836,8 @@ def test_forms_work_without_htmx_no_js_required(gui_deps: GuiDeps) -> None:
     _index_a_paper(gui_deps)
     client = TestClient(create_app(gui_deps))
     # No JS runs; the plain HTML form submissions must work.
-    preview = client.post(
+    preview = _post(
+        client,
         "/ask/preview",
         data={"question": "What is Yoneda?", "mode": "baseline", "collection": ""},
     )
@@ -818,7 +845,8 @@ def test_forms_work_without_htmx_no_js_required(gui_deps: GuiDeps) -> None:
     assert "Cost preview" in preview.text
     # The confirm form's hidden fields carry the question forward.
     assert 'type="hidden" name="question"' in preview.text
-    answer = client.post(
+    answer = _post(
+        client,
         "/ask",
         data={
             "question": "What is Yoneda?",
@@ -847,3 +875,67 @@ def test_htmx_boost_attribute_on_body(gui_deps: GuiDeps) -> None:
     # Plain links still work without JS — TestClient follows them normally.
     papers = client.get("/papers")
     assert papers.status_code == 200
+
+
+# --- F7: CSRF + hardening ----------------------------------------------------------
+
+
+def test_csrf_rejects_post_without_token(gui_deps: GuiDeps) -> None:
+    """F7 §Q4: POST without a CSRF token is rejected with 403."""
+    client = TestClient(create_app(gui_deps))
+    response = client.post(
+        "/ask/preview",
+        data={"question": "test", "mode": "baseline", "collection": ""},
+    )
+    assert response.status_code == 403
+    assert "CSRF" in response.text
+
+
+def test_csrf_rejects_post_with_wrong_token(gui_deps: GuiDeps) -> None:
+    """F7 §Q4: POST with a wrong CSRF token is rejected with 403."""
+    client = TestClient(create_app(gui_deps))
+    response = client.post(
+        "/ask/preview",
+        data={
+            "question": "test",
+            "mode": "baseline",
+            "collection": "",
+            "csrf_token": "wrong-token",
+        },
+    )
+    assert response.status_code == 403
+
+
+def test_csrf_accepts_post_with_correct_token(gui_deps: GuiDeps) -> None:
+    """F7 §Q4: POST with the correct CSRF token is accepted."""
+    client = TestClient(create_app(gui_deps))
+    token = client.app.state.csrf_token
+    response = client.post(
+        "/ask/preview",
+        data={
+            "question": "test",
+            "mode": "baseline",
+            "collection": "",
+            "csrf_token": token,
+        },
+    )
+    assert response.status_code == 200
+
+
+def test_csrf_token_is_embedded_in_post_forms(gui_deps: GuiDeps) -> None:
+    """F7 §Q4: every form template includes the csrf_token hidden field."""
+    client = TestClient(create_app(gui_deps))
+    for path in ["/ask", "/socratic/start", "/formalize/start"]:
+        response = client.get(path)
+        assert 'name="csrf_token"' in response.text, f"{path} missing csrf_token field"
+
+
+def test_get_handlers_make_no_generation_calls(gui_deps: GuiDeps) -> None:
+    """F7 ADR-039: GET handlers are pure reads (architecture-invariant test in
+    test_architecture_invariants.py; this is a runtime confirmation that GET /ask
+    does not call the provider)."""
+    _index_a_paper(gui_deps)
+    client = TestClient(create_app(gui_deps))
+    response = client.get("/ask")
+    assert response.status_code == 200
+    assert "(fake answer)" not in response.text

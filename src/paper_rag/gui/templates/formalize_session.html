@@ -28,6 +28,7 @@
     <summary>Confirm interpretation (ADR-034 mandatory)</summary>
     <p class="placeholder">Optional: paste an edited interpretation JSON to override the proposal.</p>
     <form method="post" action="/formalize/{{ session.session_id }}/confirm">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
       <p>
         <label for="edit_json">Edited interpretation JSON (optional)</label>
         <textarea id="edit_json" name="edit_json" rows="6"></textarea>
@@ -45,6 +46,7 @@
   <pre>{{ session.generated_statement.lean_source }}</pre>
   {% if session.status == "STATEMENT_GENERATED" %}
   <form method="post" action="/formalize/{{ session.session_id }}/elaborate" style="display:inline">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <button type="submit" class="button-primary">Elaborate in sandbox →</button>
   </form>
   <p class="placeholder">Runs the F3 sandbox (no model call; Lean subprocess only).</p>
@@ -77,6 +79,7 @@
 <section class="card">
   <h2>Generate statement</h2>
   <form method="post" action="/formalize/{{ session.session_id }}/generate/preview">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <button type="submit">Preview cost →</button>
   </form>
 </section>
