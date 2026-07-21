@@ -781,6 +781,11 @@ paths:
     assert "STATEMENT_ELABORATED" in elaborate.text
     assert "Compiler runs" in elaborate.text
 
+    # 5. Proof search (closed-loop search endpoint)
+    search = _post(client, f"/formalize/{session_id}/search", data={})
+    assert search.status_code == 200
+    assert "Proof Search Log" in search.text
+
 
 def test_formalize_elaborate_fails_closed_without_lean_project_dir(gui_deps: GuiDeps) -> None:
     """F5: elaborate fails closed (LeanProjectNotConfigured) when lean_project_dir is unset."""

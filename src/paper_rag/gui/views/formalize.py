@@ -527,8 +527,7 @@ def formalize_search(
         if task_config and task_config.models
         else "opencode-go/grok-4.5"
     )
-    registry = deps.provider_factory("formalization-v1", form_deps.config)
-    provider = registry.for_model(model_id)
+    provider = deps.provider_factory("formalization-v1", form_deps.config)
 
     from paper_rag.formalization.search import ProofSearchEngine
 
@@ -549,11 +548,11 @@ def formalize_search(
     search_status = "PROVED" if result.success else "SEARCH_FAILED"
     error_msg = None if result.success else (result.error_message or "Could not close proof")
 
-    # Update session status and statement with the final code
+    # Update session statement with the verified proof code if search succeeded
     if result.success and result.final_code:
         import json
         gen_data = {"lean_source": result.final_code}
-        sessions.update_status(
+        sessions.set_generated_statement(
             session_id,
             status="STATEMENT_ELABORATED",
             generated_statement_json=json.dumps(gen_data),
