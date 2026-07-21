@@ -24,11 +24,20 @@
     </tbody>
   </table>
   <p class="lede">{{ collections|length }} collection{{ "" if collections|length == 1 else "s" }}</p>
-  {% if not include_private %}
-  <p class="placeholder">Private collections are hidden by default (ADR-037). Use <code>?include_private=1</code> to reveal them.</p>
-  {% endif %}
   {% else %}
   <p class="placeholder">No visible collections.</p>
+  {% endif %}
+
+  {% if not include_private %}
+  <p class="placeholder">
+    Private collections are hidden by default (ADR-037). This is surface control, not
+    per-identity authorization — there is no auth under PR-5.
+    <a href="/collections?include_private=1">Reveal private collections →</a>
+  </p>
+  {% else %}
+  <p class="placeholder">
+    Showing all collections including private. <a href="/collections">Hide private →</a>
+  </p>
   {% endif %}
 </section>
 {% endblock %}

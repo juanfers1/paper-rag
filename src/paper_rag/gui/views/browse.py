@@ -101,9 +101,12 @@ def papers(request: Request) -> HTMLResponse:
 
 
 @router.get("/collections", response_class=HTMLResponse, include_in_schema=False)
-def collections(request: Request) -> HTMLResponse:
+def collections(
+    request: Request,
+    include_private: bool = False,
+) -> HTMLResponse:
     deps = _deps(request)
-    names = visible_collections(deps.config)
+    names = visible_collections(deps.config, include_private=include_private)
     rows = [
         {
             "name": name,
@@ -118,7 +121,7 @@ def collections(request: Request) -> HTMLResponse:
         {
             "title": "paper-rag · Collections",
             "collections": rows,
-            "include_private": False,
+            "include_private": include_private,
         },
     )
 

@@ -195,6 +195,17 @@ def test_collections_lists_public_hides_private(gui_deps: GuiDeps) -> None:
     assert "hidden by default" in response.text
 
 
+def test_collections_include_private_reveals_private(gui_deps: GuiDeps) -> None:
+    """ADR-037: ?include_private=1 opts into revealing private collections."""
+    client = TestClient(create_app(gui_deps))
+    response = client.get("/collections?include_private=1")
+    assert response.status_code == 200
+    assert "public-papers" in response.text
+    assert "private-notes" in response.text
+    assert "badge-private" in response.text
+    assert "including private" in response.text
+
+
 def test_telemetry_renders_reports(gui_deps: GuiDeps) -> None:
     client = TestClient(create_app(gui_deps))
     response = client.get("/telemetry")
