@@ -516,8 +516,12 @@ def formalize_search(
 
     compiler = deps.lean_compiler()
     task_config = form_deps.config.tasks.get("formalization")
-    model_id = task_config.models[0] if task_config and task_config.models else "opencode-go/grok-4.5"
-    registry = deps.provider_registry(prompt_version="v1", collection=collection)
+    model_id = (
+        task_config.models[0]
+        if task_config and task_config.models
+        else "opencode-go/grok-4.5"
+    )
+    registry = deps.provider_factory("formalization-v1", form_deps.config)
     provider = registry.for_model(model_id)
 
     from paper_rag.formalization.search import ProofSearchEngine
