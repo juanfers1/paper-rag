@@ -45,7 +45,7 @@ from paper_rag.retrieval import (
     StatementSignal,
     TechniqueSignal,
 )
-from paper_rag.socratic import SocraticDeps
+from paper_rag.socratic import HINT_PROMPT_VERSION, SocraticDeps
 
 # Provider factory seam: (prompt_version, config) -> ProviderRegistry. The config argument
 # lets a per-session override (e.g. a raised Socratic cost cap) flow into the registry the
@@ -141,7 +141,7 @@ class GuiDeps:
         return SocraticDeps(
             config=selected_config,
             engine=PolicyEngine(selected_config),
-            provider_factory=lambda: self.provider_factory("hint-v1", selected_config),
+            provider_factory=lambda: self.provider_factory(HINT_PROMPT_VERSION, selected_config),
             fusion=self._fusion_deps(conn),
             jobs=JobsRepo(conn),
             sessions=SocraticSessionsRepo(conn),

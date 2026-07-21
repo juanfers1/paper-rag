@@ -18,6 +18,7 @@ from paper_rag.policy import PolicyEngine
 from paper_rag.providers import (
     GenerationRequest,
     GenerationResult,
+    LLMProvider,
     ProviderRegistry,
 )
 from paper_rag.providers.retry import RetryPolicy
@@ -32,15 +33,20 @@ FIXTURES = Path(__file__).parent / "fixtures"
 
 
 class GUIProvider:
-    """Minimal fake provider; only used by surfaces that actually call the registry."""
+    """Minimal fake provider; returns task-appropriate canned output."""
 
     def generate(
         self,
         model_id: str,
         request: GenerationRequest,
     ) -> GenerationResult:
+        if request.task == "proof_guidance":
+            # A valid N1 hint: a question, not a technique name or proof step.
+            text = "What broad area does the goal suggest?"
+        else:
+            text = "(fake answer)"
         return GenerationResult(
-            text="(fake answer)",
+            text=text,
             model_id=model_id,
             requested_model_id=model_id,
             provider="fake",
@@ -312,3 +318,277 @@ def test_ask_preview_accepts_private_collection_with_opt_in(gui_deps: GuiDeps) -
     )
     assert response.status_code == 200
     assert "Cost preview" in response.text
+
+
+# --- F4: Socratic surface ----------------------------------------------------------
+
+
+def _gui_deps_with_provider(
+    tmp_path: Path,
+    provider: LLMProvider,
+) -> GuiDeps:
+    """Build GuiDeps with a custom provider (for guard-violation tests)."""
+    config_path = tmp_path / "config_with_provider.yaml"
+    config_path.write_text(
+        f"""
+providers:
+  fake: {{type: openai-compatible, base_url: http://localhost:1/v1, requires_api_key: false}}
+models:
+  fake/model: {{provider: fake, retention_class: local-only}}
+tasks:
+  ask: {{models: [fake/model]}}
+  proof_guidance: {{models: [fake/model]}}
+  formalization: {{models: [fake/model], require_tool_execution: false}}
+  evaluation: {{fallback_disabled: true}}
+collections:
+  public-papers: {{visibility: public}}
+chunking: {{size: 220, overlap: 30}}
+retrieval: {{top_k: 5, embedder: test-hash}}
+paths:
+  db: {tmp_path / "data_p.sqlite3"}
+  chroma: {tmp_path / "chroma_p"}
+  raw_pdfs: {tmp_path / "raw_p"}
+  golden: {tmp_path / "golden_p"}
+  reports: {tmp_path / "reports_p"}
+"""
+    )
+    config = AppConfig.load(config_path, env={})
+    database = Database(tmp_path / "data_p.sqlite3", check_same_thread=False)
+    database.migrate()
+    connection = database.connect()
+    ids = ensure_bootstrap(connection, config)
+    project_id = str(ids["project_id"])
+    embedder = DeterministicHashEmbedder()
+    store = VectorStore(tmp_path / "chroma_p", embedder, fts=ChunkFtsIndex(connection))
+    statements_index = EmbeddingIndex(tmp_path / "chroma_p", embedder, STATEMENTS_COLLECTION)
+    cards_index = EmbeddingIndex(tmp_path / "chroma_p", embedder, TECHNIQUE_CARDS_COLLECTION)
+    engine = PolicyEngine(config)
+
+    def provider_factory(prompt_version: str, selected_config: AppConfig) -> ProviderRegistry:
+        conn = database.connect()
+        return ProviderRegistry(
+            selected_config,
+            JobsRepo(conn),
+            ProviderCallsRepo(conn),
+            {"fake": provider},
+            project_id=project_id,
+            prompt_version=prompt_version,
+            retry=RetryPolicy(max_attempts=1),
+        )
+
+    return GuiDeps(
+        config=config,
+        engine=engine,
+        provider_factory=provider_factory,
+        database=database,
+        store=store,
+        statements_index=statements_index,
+        cards_index=cards_index,
+        project_id=project_id,
+    )
+
+
+def test_socratic_list_empty(gui_deps: GuiDeps) -> None:
+    client = TestClient(create_app(gui_deps))
+    response = client.get("/socratic")
+    assert response.status_code == 200
+    assert "No Socratic sessions yet" in response.text
+
+
+def test_socratic_start_form_renders(gui_deps: GuiDeps) -> None:
+    client = TestClient(create_app(gui_deps))
+    response = client.get("/socratic/start")
+    assert response.status_code == 200
+    assert 'name="statement"' in response.text
+    assert 'name="progress"' in response.text
+
+
+def test_socratic_start_preview_shows_estimate(gui_deps: GuiDeps) -> None:
+    client = TestClient(create_app(gui_deps))
+    response = client.post(
+        "/socratic/start/preview",
+        data={"statement": "Prove the theorem.", "progress": ""},
+    )
+    assert response.status_code == 200
+    assert "Cost preview" in response.text
+    assert "No provider call has been made" in response.text
+
+
+def test_socratic_start_confirm_creates_session_with_first_hint(gui_deps: GuiDeps) -> None:
+    _index_a_paper(gui_deps)
+    client = TestClient(create_app(gui_deps))
+    response = client.post(
+        "/socratic/start",
+        data={"statement": "Prove the theorem.", "progress": "", "confirmed": "on"},
+    )
+    assert response.status_code == 200
+    assert "Socratic session" in response.text
+    assert "N1" in response.text
+    assert "What broad area does the goal suggest?" in response.text
+    assert "passed" in response.text
+
+
+def test_socratic_start_confirm_without_confirmation_re_renders_form(gui_deps: GuiDeps) -> None:
+    client = TestClient(create_app(gui_deps))
+    response = client.post(
+        "/socratic/start",
+        data={"statement": "Prove the theorem.", "progress": "", "confirmed": ""},
+    )
+    assert response.status_code == 200
+    assert "Confirmation is required" in response.text
+
+
+def test_socratic_session_detail_renders_turns(gui_deps: GuiDeps) -> None:
+    _index_a_paper(gui_deps)
+    client = TestClient(create_app(gui_deps))
+    # Start a session first
+    start_response = client.post(
+        "/socratic/start",
+        data={"statement": "Prove the theorem.", "progress": "", "confirmed": "on"},
+    )
+    assert start_response.status_code == 200
+    # Extract session_id from the page
+    import re
+
+    match = re.search(r"/socratic/([a-f0-9-]+)", start_response.text)
+    assert match is not None
+    session_id = match.group(1)
+    # View the session detail
+    response = client.get(f"/socratic/{session_id}")
+    assert response.status_code == 200
+    assert "N1" in response.text
+    assert "What broad area does the goal suggest?" in response.text
+
+
+def test_socratic_guard_violation_renders_refusal(tmp_path: Path) -> None:
+    """F4: a guard-violating hint is withheld and the refusal + violations are rendered.
+
+    The Socratic guard (ADR-026) only fires on grounded sessions. We replicate the
+    ``socratic_env`` pattern from ``test_socratic_engine.py``: insert a validated proof
+    unit + technique card, then monkeypatch ``GuiDeps._fusion_deps`` to return a
+    FusionDeps with mocked signals that always ground the statement.
+    """
+
+    class GuardViolatingProvider:
+        def generate(self, model_id: str, request: GenerationRequest) -> GenerationResult:
+            # Leaks a technique name at N1 -> guard violates (ADR-026)
+            return GenerationResult(
+                text="Use induction immediately.",
+                model_id=model_id,
+                requested_model_id=model_id,
+                provider="fake",
+                input_tokens=1,
+                output_tokens=1,
+                stop_reason="stop",
+                latency_ms=1,
+                record_id=0,
+                estimated_cost_usd=0.0,
+            )
+
+    from paper_rag.config import PARSER_VERSION
+    from paper_rag.db import (
+        ProofUnitsRepo,
+        SourceDocumentsRepo,
+        TechniqueCardsRepo,
+    )
+    from paper_rag.retrieval import FusionDeps, SignalHit
+
+    deps = _gui_deps_with_provider(tmp_path, GuardViolatingProvider())
+    connection = deps.database.connect()
+    units = ProofUnitsRepo(connection)
+    cards = TechniqueCardsRepo(connection)
+    document_id = SourceDocumentsRepo(connection).upsert(
+        collection_id=deps.collections_repo().get_by_name("public-papers")["id"],
+        external_id="paper-1",
+        title="Finite Structures",
+        content_hash="c" * 64,
+    )
+    jobs = JobsRepo(connection)
+    segment_job, _ = jobs.get_or_create(
+        project_id=deps.project_id,
+        task_name="segmentation",
+        idempotency_key="segment:paper-1",
+        requested_model_id="fake/model",
+        prompt_version="seg_v1",
+        config_hash=deps.config.config_hash,
+        input_content_hash="c" * 64,
+    )
+    units.add_proposed(
+        unit_id="pu-socratic-fixture",
+        source_document_id=document_id,
+        paper_id="paper-1",
+        statement_text="Every object in the family has a finite invariant.",
+        proof_text=(
+            "Take the least counterexample and restrict to a smaller object before applying "
+            "the inductive hypothesis to the remaining finite structure."
+        ),
+        char_start=0,
+        char_end=180,
+        statement_char_start=0,
+        statement_char_end=55,
+        proof_char_start=56,
+        proof_char_end=180,
+        statement_kind="theorem",
+        parser_version=PARSER_VERSION,
+        job_id=segment_job,
+    )
+    units.set_review(
+        "pu-socratic-fixture", status="validated", review_metadata={"reviewer": "owner"}
+    )
+    cards.add(
+        card_id="tc-socratic-fixture",
+        proof_unit_id="pu-socratic-fixture",
+        job_id=segment_job,
+        techniques=["induction"],
+        summary="Reduce to a smaller finite object.",
+        evidence_quotes=["least counterexample"],
+        taxonomy_version="open-v0",
+    )
+
+    class GroundedSignal:
+        def __init__(self, name: str) -> None:
+            self.name = name
+            self.unit_id = "pu-socratic-fixture"
+
+        def retrieve(self, query: str, top_k: int) -> list[SignalHit]:
+            return [
+                SignalHit(
+                    signal=self.name,  # type: ignore[arg-type]
+                    rank=1,
+                    score=1.0,
+                    paper_id="paper-1",
+                    proof_id=self.unit_id,
+                    text="A finite-structure statement.",
+                    start_index=0,
+                    parser_version=PARSER_VERSION,
+                )
+            ][:top_k]
+
+    grounded_signals = {
+        name: GroundedSignal(name) for name in ("statement", "technique", "lexical")
+    }
+    original_fusion_deps = deps._fusion_deps
+
+    def mocked_fusion_deps(conn, *, top_k: int | None = None):  # type: ignore[no-untyped-def]
+        # Reach into the real FusionDeps but swap signals for grounded mocks.
+        real = original_fusion_deps(conn, top_k=top_k)
+        return FusionDeps(
+            config=real.config,
+            signals=grounded_signals,
+            proof_units=real.proof_units,
+        )
+
+    # Monkeypatch on the frozen dataclass via __class__ trick: easier to patch the method
+    # on the instance by replacing the bound call. Use object.__setattr__ to bypass frozen.
+    object.__setattr__(deps, "_fusion_deps", mocked_fusion_deps)
+
+    client = TestClient(create_app(deps))
+    response = client.post(
+        "/socratic/start",
+        data={"statement": "Prove the theorem.", "progress": "", "confirmed": "on"},
+    )
+    assert response.status_code == 200
+    assert "guard violated" in response.text
+    assert "Withheld" in response.text
+    # The violating hint text must NOT be shown; only the safe refusal
+    assert "Use induction immediately" not in response.text
