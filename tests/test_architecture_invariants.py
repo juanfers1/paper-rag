@@ -85,7 +85,11 @@ def test_formalization_package_never_reaches_a_proof_verification_status() -> No
 
 def test_untrusted_lean_process_execution_is_confined_to_sandbox_module() -> None:
     source = Path(__file__).resolve().parents[1] / "src" / "paper_rag"
-    targets = list((source / "formalization").rglob("*.py")) + [source / "cli.py"]
+    targets = (
+        list((source / "formalization").rglob("*.py"))
+        + [source / "cli.py"]
+        + list((source / "gui").rglob("*.py"))
+    )
     violations: list[str] = []
     for path in targets:
         if path.name == "sandbox.py":
@@ -109,6 +113,41 @@ def test_untrusted_lean_process_execution_is_confined_to_sandbox_module() -> Non
         )
         if imports_subprocess or direct_os_execution:
             violations.append(str(path.relative_to(source)))
+    assert violations == []
+
+
+def test_gui_package_never_imports_provider_clients_directly() -> None:
+    """ADR-040: the GUI is a thin adapter; it must not import provider SDK clients or the
+    provider-construction helper. ``ProviderRegistry`` (the type) and the injected
+    ``provider_factory`` are the only seams."""
+    gui = Path(__file__).resolve().parents[1] / "src" / "paper_rag" / "gui"
+    banned = (
+        "paper_rag.providers.anthropic_client",
+        "paper_rag.providers.openai_compatible",
+        "build_provider_clients",
+        "AnthropicMessagesProvider",
+        "OpenAICompatibleProvider",
+        "import anthropic",
+        "import openai",
+    )
+    violations: list[str] = []
+    for path in gui.rglob("*.py"):
+        text = path.read_text(encoding="utf-8")
+        if any(value in text for value in banned):
+            violations.append(path.name)
+    assert violations == []
+
+
+def test_gui_package_never_reaches_a_proof_verification_status() -> None:
+    """ADR-040: the GUI must never emit a PROOF_* status (spec §4.1); proof verification
+    is a later PR. Guards against a literal status string leaking into the gui package."""
+    gui = Path(__file__).resolve().parents[1] / "src" / "paper_rag" / "gui"
+    banned = ("PROOF_GENERATED", "PROOF_COMPILED", "PROOF_AUDITED", "PROOF_VERIFIED")
+    violations: list[str] = []
+    for path in gui.rglob("*.py"):
+        text = path.read_text(encoding="utf-8")
+        if any(value in text for value in banned):
+            violations.append(path.name)
     assert violations == []
 
 

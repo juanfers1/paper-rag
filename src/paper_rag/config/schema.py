@@ -201,6 +201,23 @@ class PathsConfig(BaseModel):
     reports: Path = Path("reports")
 
 
+class GuiConfig(BaseModel):
+    """Thin web GUI settings (PR-5 ADR-036). Loopback-only, single-user, no auth.
+
+    The GUI is a pure adapter over the existing engines; these fields only control
+    the bind address, surface toggles, and CSRF posture. LAN/remote binding is
+    out of scope and rejected by the CLI command.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    host: str = "127.0.0.1"  # loopback only; LAN bind is out of scope (ADR-036)
+    port: int = Field(default=8787, gt=0, lt=65536)
+    enable_socratic: bool = True
+    enable_formalize: bool = True
+    csrf_required: bool = True
+
+
 class AppConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -212,6 +229,7 @@ class AppConfig(BaseModel):
     retrieval: RetrievalConfig = RetrievalConfig()
     socratic: SocraticConfig = SocraticConfig()
     formalization: FormalizationConfig = FormalizationConfig()
+    gui: GuiConfig = GuiConfig()
     paths: PathsConfig = PathsConfig()
 
     @model_validator(mode="after")

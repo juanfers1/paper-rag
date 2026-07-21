@@ -1353,5 +1353,48 @@ def eval_import_scores(
     console.print(f"Imported {count} score(s) for run {run_id}")
 
 
+@app.command("gui")
+@cli_errors
+def gui_command(
+    ctx: typer.Context,
+    host: Annotated[
+        str | None,
+        typer.Option("--host", help="Loopback bind address (default 127.0.0.1)."),
+    ] = None,
+    port: Annotated[
+        int | None,
+        typer.Option("--port", min=1, max=65535, help="Bind port (default from config.gui.port)."),
+    ] = None,
+) -> None:
+    """Launch the thin web GUI (ADR-036..040). Loopback only; no auth."""
+    runtime = _runtime(ctx)
+    selected_host = host or runtime.config.gui.host
+    selected_port = port or runtime.config.gui.port
+    # Defensive double-check; run_server also refuses non-loopback hosts.
+    if selected_host not in {"127.0.0.1", "localhost", "::1"}:
+        raise ConfigError(f"refusing non-loopback host '{selected_host}' (ADR-036: loopback only)")
+    console.print(
+        f"Starting paper-rag GUI on http://{selected_host}:{selected_port} "
+        "(loopback only, single-user, no auth). Ctrl-C to stop."
+    )
+    from paper_rag.gui import run_server
+    from paper_rag.providers import LLMProvider
+
+    # ADR-040: the client factory is built here (cli.py is exempt from the provider-ban
+    # invariant) and injected into run_server so gui/ never imports build_provider_clients.
+    env = runtime.env
+
+    def client_factory(config: AppConfig) -> dict[str, LLMProvider]:
+        return build_provider_clients(config, env)
+
+    run_server(
+        runtime.config,
+        project_dir=runtime.config_path.parent,
+        client_factory=client_factory,
+        host=selected_host,
+        port=selected_port,
+    )
+
+
 if __name__ == "__main__":
     app()
