@@ -49,13 +49,39 @@
   <section class="card">
     <h2>Generated Lean statement</h2>
     <pre class="lean-code"><code>{{ session.generated_statement.lean_source | lean_highlight }}</code></pre>
-    {% if session.status == "STATEMENT_GENERATED" %}
-    <form method="post" action="/formalize/{{ session.session_id }}/elaborate" style="display:inline">
-      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-      <button type="submit" class="button-primary">Elaborate in sandbox →</button>
-    </form>
-    <p class="placeholder">Runs the F3 sandbox (no model call; Lean subprocess only).</p>
+    {% if session.status in ["STATEMENT_GENERATED", "STATEMENT_ELABORATED"] %}
+    <div style="margin-top: 1rem; display: flex; gap: 0.75rem; align-items: center;">
+      {% if session.status == "STATEMENT_GENERATED" %}
+      <form method="post" action="/formalize/{{ session.session_id }}/elaborate" style="display:inline">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <button type="submit" class="button-primary">Elaborate in sandbox →</button>
+      </form>
+      {% endif %}
+      <form method="post" action="/formalize/{{ session.session_id }}/search" style="display:inline">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <button type="submit" class="button button-primary" style="background: linear-gradient(135deg, var(--color-accent), var(--color-accent-2)); color: #fff;">✨ Auto-Search Proof in Sandbox →</button>
+      </form>
+    </div>
     {% endif %}
+  </section>
+  {% endif %}
+
+  {% if search_result %}
+  <section class="card">
+    <h2>Proof Search Log ({% if search_result.success %}<span style="color: var(--color-success);">PROVED 100%</span>{% else %}<span style="color: var(--color-warning);">SEARCH INCOMPLETE</span>{% endif %})</h2>
+    <p class="lede">Total Duration: {{ search_result.total_duration_ms }} ms | Iterations: {{ search_result.steps | length }}</p>
+
+    <div style="display: flex; flex-direction: column; gap: 0.75rem; margin-top: 1rem;">
+      {% for s in search_result.steps %}
+      <div class="turn" style="background: var(--color-subtle); border-radius: var(--radius-md); padding: 0.75rem;">
+        <div style="display: flex; justify-content: space-between; font-size: 0.85rem; font-weight: 600;">
+          <span>Step {{ s.step_index }}: Tactic <code>{{ s.tactic_code }}</code></span>
+          <span>Exit Code: {{ s.exit_code }} | Goals: {{ s.unsolved_goals }}</span>
+        </div>
+        <pre class="lean-code" style="margin-top: 0.5rem; font-size: 0.8rem;"><code>{{ s.full_code | lean_highlight }}</code></pre>
+      </div>
+      {% endfor %}
+    </div>
   </section>
   {% endif %}
 

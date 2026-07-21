@@ -1,5 +1,6 @@
 <!doctype html>
 <html lang="en">
+
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -8,9 +9,11 @@
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.10/dist/katex.min.css">
   <script src="/static/vendor/htmx.min.js" defer></script>
   <script src="https://cdn.jsdelivr.net/npm/katex@0.16.10/dist/katex.min.js" defer></script>
-  <script src="https://cdn.jsdelivr.net/npm/katex@0.16.10/dist/contrib/auto-render.min.js" defer onload="if(window.renderMath){window.renderMath();}"></script>
+  <script src="https://cdn.jsdelivr.net/npm/katex@0.16.10/dist/contrib/auto-render.min.js" defer
+    onload="if(window.renderMath){window.renderMath();}"></script>
   <script src="/static/app.js" defer></script>
 </head>
+
 <body hx-boost="true">
   <a class="skip-link" href="#main">Skip to content</a>
   <div class="workbench">
@@ -29,9 +32,8 @@
           <li><a href="/telemetry">📈 Telemetry</a></li>
         </ul>
       </nav>
-      <form class="upload-dropzone" method="post"
-            action="/papers/upload?csrf_token={{ csrf_token }}"
-            enctype="multipart/form-data" aria-label="Upload a research PDF">
+      <form class="upload-dropzone" method="post" action="/papers/upload?csrf_token={{ csrf_token }}"
+        enctype="multipart/form-data" aria-label="Upload a research PDF">
         <input type="file" id="pdf-upload" name="file" accept=".pdf,application/pdf" required>
         <label for="pdf-upload" class="drop-label">
           <span class="drop-icon" aria-hidden="true">↑</span>
@@ -43,13 +45,15 @@
       </form>
       <section class="recent-sessions" aria-label="Recent sessions">
         <h2 class="sidebar-heading">Recent sessions</h2>
-        {% if (recent_socratic is defined and recent_socratic) or (recent_formalization is defined and recent_formalization) %}
+        {% if (recent_socratic is defined and recent_socratic) or (recent_formalization is defined and
+        recent_formalization) %}
         <ul class="recent-list">
           {% for session in (recent_socratic or []) %}
           <li>
             <a href="/socratic/{{ session.id }}">
               <span class="recent-kind" aria-hidden="true">🎓</span>
-              <span class="recent-text">{{ session.statement[:42] }}{% if session.statement|length > 42 %}…{% endif %}</span>
+              <span class="recent-text">{{ session.statement[:42] }}{% if session.statement|length > 42 %}…{% endif
+                %}</span>
             </a>
           </li>
           {% endfor %}
@@ -57,7 +61,8 @@
           <li>
             <a href="/formalize/{{ session.id }}">
               <span class="recent-kind" aria-hidden="true">📐</span>
-              <span class="recent-text">{{ session.statement[:42] }}{% if session.statement|length > 42 %}…{% endif %}</span>
+              <span class="recent-text">{{ session.statement[:42] }}{% if session.statement|length > 42 %}…{% endif
+                %}</span>
             </a>
           </li>
           {% endfor %}
@@ -78,4 +83,5 @@
     </aside>
   </div>
 </body>
+
 </html>

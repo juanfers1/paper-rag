@@ -485,6 +485,106 @@ def formalize_elaborate(
     )
 
 
+@router.post(
+    "/formalize/{session_id}/search",
+    response_class=HTMLResponse,
+    include_in_schema=False,
+)
+def formalize_search(
+    request: Request,
+    session_id: str,
+) -> HTMLResponse:
+    deps = _deps(request)
+    session_data = _session_row(deps, session_id)
+    gen = session_data.get("generated_statement")
+    if not gen or not gen.get("lean_source"):
+        return _render_session_view(request, deps, session_id, error="No Lean statement generated to search.")
+
+    connection = deps.database.connect()
+    sessions = FormalizationSessionsRepo(connection)
+    session = sessions.get(session_id)
+    if session is None:
+        raise FormalizationError(f"formalization session not found: {session_id}")
+
+    collection = str(session["collection"]) if session["collection"] is not None else None
+    form_deps = deps.formalization_deps(collection=collection)
+
+    if form_deps.config.formalization.lean_project_dir is None:
+        return _render_session_view(
+            request, deps, session_id, error="LeanProjectNotConfigured: lean_project_dir must point to a pinned Lake project"
+        )
+
+    compiler = deps.lean_compiler()
+    task_config = form_deps.config.tasks.get("formalization")
+    model_id = task_config.models[0] if task_config and task_config.models else "opencode-go/grok-4.5"
+    registry = deps.provider_registry(prompt_version="v1", collection=collection)
+    provider = registry.for_model(model_id)
+
+    from paper_rag.formalization.search import ProofSearchEngine
+
+    engine = ProofSearchEngine(
+        compiler=compiler,
+        provider=provider,
+        model_id=model_id,
+        toolchain_id=str(session["toolchain_id"] or form_deps.config.formalization.lean_toolchain),
+        max_depth=4,
+    )
+
+    result = engine.search(
+        session_id=session_id,
+        initial_code=str(gen["lean_source"]),
+        statement_text=str(session["statement_text"]),
+    )
+
+    search_status = "PROVED" if result.success else "SEARCH_FAILED"
+    error_msg = None if result.success else (result.error_message or "Could not close proof")
+
+    # Update session status and statement with the final code
+    if result.success and result.final_code:
+        import json
+        gen_data = {"lean_source": result.final_code}
+        sessions.update_status(
+            session_id,
+            status="STATEMENT_ELABORATED",
+            generated_statement_json=json.dumps(gen_data),
+        )
+
+    updated_data = _session_row(deps, session_id)
+    templates = request.app.state.templates
+    return templates.TemplateResponse(
+        request,
+        "formalize_session.html",
+        {
+            "title": f"paper-rag · Formalize · {session_id[:8]}",
+            "session": updated_data,
+            "just_started": False,
+            "search_result": result,
+            "search_status": search_status,
+            "error": error_msg if not result.success else None,
+        },
+    )
+
+
+def _render_session_view(
+    request: Request,
+    deps: GuiDeps,
+    session_id: str,
+    error: str | None = None,
+) -> HTMLResponse:
+    session_data = _session_row(deps, session_id)
+    templates = request.app.state.templates
+    return templates.TemplateResponse(
+        request,
+        "formalize_session.html",
+        {
+            "title": f"paper-rag · Formalize · {session_id[:8]}",
+            "session": session_data,
+            "just_started": False,
+            "error": error,
+        },
+    )
+
+
 class _PlaceholderCompiler:
     """Never called; elaborate_statement returns FAILED before reaching compile()."""
 

@@ -1,0 +1,114 @@
+"""Tests for closed-loop proof search engine (ProofSearchEngine)."""
+
+from __future__ import annotations
+
+from paper_rag.formalization.sandbox import FakeLeanCompiler
+from paper_rag.formalization.search import ProofSearchEngine, extract_lean_code
+from paper_rag.providers import GenerationRequest, GenerationResult, LLMProvider
+
+
+class MockTacticProvider:
+    def __init__(self, tactics: list[str]) -> None:
+        self.tactics = tactics
+        self.call_count = 0
+
+    def generate(self, model_id: str, request: GenerationRequest) -> GenerationResult:
+        tactic = self.tactics[min(self.call_count, len(self.tactics) - 1)]
+        self.call_count += 1
+        return GenerationResult(
+            text=f"```lean\n{tactic}\n```",
+            model_id=model_id,
+            requested_model_id=model_id,
+            provider="fake",
+            input_tokens=10,
+            output_tokens=10,
+            stop_reason="stop",
+            latency_ms=5,
+            record_id=1,
+            estimated_cost_usd=0.0,
+        )
+
+
+def test_extract_lean_code_markdown() -> None:
+    text = "Here is the code:\n```lean\ntheorem foo : 1 = 1 := rfl\n```"
+    assert extract_lean_code(text) == "theorem foo : 1 = 1 := rfl"
+
+
+def test_proof_search_already_verified() -> None:
+    compiler = FakeLeanCompiler(exit_code=0, unsolved_goals=0, transitive_axioms=[])
+    provider = MockTacticProvider([])
+    engine = ProofSearchEngine(
+        compiler=compiler,
+        provider=provider,  # type: ignore[arg-type]
+        model_id="fake/model",
+        toolchain_id="fake-toolchain#123",
+    )
+    result = engine.search("session-1", "theorem foo : 1 = 1 := rfl")
+    assert result.success is True
+    assert len(result.steps) == 1
+    assert result.final_code == "theorem foo : 1 = 1 := rfl"
+
+
+def test_proof_search_iterative_success() -> None:
+    # First call: compiler says sorryAx present.
+    # Second call: compiler says closed (0 unsolved goals, no sorryAx).
+    class DynamicFakeCompiler:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def compile(self, request):  # type: ignore[no-untyped-def]
+            from paper_rag.formalization.lean import CompileResult
+
+            self.calls += 1
+            if "omega" in request.lean_source or "rfl" in request.lean_source:
+                return CompileResult(
+                    exit_code=0,
+                    timed_out=False,
+                    target_declaration_exists=True,
+                    unsolved_goals=0,
+                    transitive_axioms=[],
+                    compiled_source_hash="hash123",
+                    stdout="",
+                    stderr="",
+                    duration_ms=5,
+                )
+            return CompileResult(
+                exit_code=0,
+                timed_out=False,
+                target_declaration_exists=True,
+                unsolved_goals=1,
+                transitive_axioms=["sorryAx"],
+                compiled_source_hash="hash456",
+                stdout="unsolved goals: ⊢ 1 = 1",
+                stderr="",
+                duration_ms=5,
+            )
+
+    compiler = DynamicFakeCompiler()
+    provider = MockTacticProvider(["omega"])
+    engine = ProofSearchEngine(
+        compiler=compiler,  # type: ignore[arg-type]
+        provider=provider,  # type: ignore[arg-type]
+        model_id="fake/model",
+        toolchain_id="fake-toolchain#123",
+        max_depth=3,
+    )
+    result = engine.search("session-2", "theorem foo (n m : ℕ) : n + m = m + n := by sorry")
+    assert result.success is True
+    assert "omega" in result.final_code
+    assert len(result.steps) == 2
+
+
+def test_proof_search_max_depth_exceeded() -> None:
+    compiler = FakeLeanCompiler(exit_code=0, unsolved_goals=1, transitive_axioms=["sorryAx"])
+    provider = MockTacticProvider(["sorry"])
+    engine = ProofSearchEngine(
+        compiler=compiler,
+        provider=provider,  # type: ignore[arg-type]
+        model_id="fake/model",
+        toolchain_id="fake-toolchain#123",
+        max_depth=2,
+    )
+    result = engine.search("session-3", "theorem foo : 1 = 1 := by sorry")
+    assert result.success is False
+    assert "Reached maximum search depth" in (result.error_message or "")
