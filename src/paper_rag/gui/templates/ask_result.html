@@ -1,10 +1,14 @@
 {% extends "base.html" %}
 {% block title %}{{ title }}{% endblock %}
 {% block content %}
-<section class="card">
-  <h1>{% if abstained %}Abstained{% else %}Answer{% endif %}</h1>
-  <p class="lede">Question: {{ question }}</p>
-  <p class="lede">Mode: {{ mode }} · Collection: {{ collection }}</p>
+<div class="canvas-content">
+  <header class="canvas-header">
+    <span class="mode-badge">Ask</span>
+    <h1>{% if abstained %}Abstained{% else %}Answer{% endif %}</h1>
+  </header>
+
+  <div class="msg-user">{{ question }}</div>
+  <p class="placeholder">Mode: {{ mode }} · Collection: {{ collection }}</p>
 
   {% if abstained %}
   <div class="alert alert-warning">
@@ -17,28 +21,34 @@
     </details>
   </div>
   {% else %}
-  <div class="answer-text">
-    {{ text }}
-  </div>
-  {% if sources %}
-  <h2>Sources</h2>
-  <ul class="source-list">
-    {% for source in sources %}
-    <li>
-      <strong>{{ source.title }}</strong>
-      ({{ source.authors }})
-      [<code>{{ source.paper_id }}</code>]
-      {% if source.chunk_ids %}<details><summary>{{ source.chunk_ids | length }} chunk{{ "" if source.chunk_ids | length == 1 else "s" }}</summary><ul>{% for cid in source.chunk_ids %}<li><code>{{ cid }}</code></li>{% endfor %}</ul></details>{% endif %}
-    </li>
-    {% endfor %}
-  </ul>
+  <section class="msg-ai">
+    <div class="answer-text">{{ text }}</div>
+    {% if sources %}
+    <details class="evidence" open>
+      <summary>Retrieval evidence &amp; citations</summary>
+      <h2>Sources</h2>
+      <ul class="source-list">
+        {% for source in sources %}
+        <li>
+          <strong>{{ source.title }}</strong>
+          ({{ source.authors }})
+          [<code>{{ source.paper_id }}</code>]
+          {% if source.chunk_ids %}<details><summary>{{ source.chunk_ids | length }} chunk{{ "" if source.chunk_ids | length == 1 else "s" }}</summary><ul>{% for cid in source.chunk_ids %}<li><code>{{ cid }}</code></li>{% endfor %}</ul></details>{% endif %}
+        </li>
+        {% endfor %}
+      </ul>
+    </details>
+    {% endif %}
+    <details class="evidence">
+      <summary>Thinking process &amp; provenance</summary>
+      <dl class="provenance">
+        <dt>record_id</dt><dd>{{ record_id }}</dd>
+        <dt>requested_model</dt><dd><code>{{ requested_model_id }}</code></dd>
+        <dt>effective_model</dt><dd><code>{{ effective_model_id }}</code></dd>
+      </dl>
+    </details>
+  </section>
   {% endif %}
-  <dl class="provenance">
-    <dt>record_id</dt><dd>{{ record_id }}</dd>
-    <dt>requested_model</dt><dd><code>{{ requested_model_id }}</code></dd>
-    <dt>effective_model</dt><dd><code>{{ effective_model_id }}</code></dd>
-  </dl>
-  {% endif %}
-</section>
-<p><a href="/ask">Ask another question →</a></p>
+  <p><a href="/ask">Ask another question →</a></p>
+</div>
 {% endblock %}

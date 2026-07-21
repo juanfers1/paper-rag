@@ -1,43 +1,59 @@
 {% extends "base.html" %}
 {% block title %}{{ title }}{% endblock %}
 {% block content %}
-<section class="card">
-  <h1>Ask</h1>
+<div class="canvas-content">
+  <header class="canvas-header">
+    <span class="mode-badge">Ask</span>
+    <h1>Grounded Q&amp;A</h1>
+  </header>
   {% if error %}<p class="alert alert-error">{{ error }}</p>{% endif %}
-  <form method="post" action="/ask/preview" hx-post="/ask/preview" hx-target="main" hx-swap="innerHTML" hx-indicator="#ask-loader">
+  <section class="hero hero-compact">
+    <h2 class="hero-title">What do you want to know?</h2>
+    <p class="lede">Answers grounded in your indexed research papers, with citations.</p>
+  </section>
+  <form id="ask-form" class="input-dock" method="post" action="/ask/preview"
+        hx-post="/ask/preview" hx-target="main" hx-select="#main" hx-swap="innerHTML"
+        hx-indicator="#ask-loader">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-    <p>
-      <label for="question">Question</label>
-      <textarea id="question" name="question" rows="3" required>{{ question or "" }}</textarea>
-    </p>
-    <p>
-      <label for="mode">Retrieval mode</label>
-      <select id="mode" name="mode">
-        <option value="baseline" {% if default_mode == "baseline" %}selected{% endif %}>baseline</option>
-        <option value="fusion" {% if default_mode == "fusion" %}selected{% endif %}>fusion (RRF + relevance gate)</option>
-      </select>
-    </p>
-    <p>
-      <label for="collection">Collection</label>
-      <select id="collection" name="collection">
-        <option value="">(default)</option>
-        {% for c in collections %}
-        <option value="{{ c.name }}" {% if selected_collection == c.name %}selected{% endif %}>
-          {{ c.name }} ({{ c.visibility }})
-        </option>
-        {% endfor %}
-      </select>
-    </p>
-    <p>
-      <label class="checkbox-label">
-        <input type="checkbox" name="allow_private" {% if allow_private %}checked{% endif %}>
-        Allow private collections (ADR-037 explicit opt-in)
-      </label>
-    </p>
-    <p>
-      <button type="submit">Preview cost →</button>
+    <label class="inspector-label" for="question">Question</label>
+    <textarea id="question" name="question" rows="3" required
+              placeholder="Ask across your indexed papers…">{{ question or "" }}</textarea>
+    <div class="dock-actions">
+      <a class="dock-upload" href="/papers">+ Upload PDF</a>
+      <span class="dock-hint">Mode &amp; collection are set in the inspector →</span>
       <span id="ask-loader" class="htmx-indicator"><span class="loader"></span> Estimating…</span>
-    </p>
+      <button type="submit" class="send-button">Preview cost →</button>
+    </div>
   </form>
+</div>
+{% endblock %}
+{% block inspector %}
+<section class="inspector-card">
+  <h2 class="inspector-heading">RAG &amp; retrieval</h2>
+  <div class="inspector-form-row">
+    <label class="inspector-label" for="mode">Retrieval mode</label>
+    <select id="mode" name="mode" form="ask-form">
+      <option value="baseline" {% if default_mode == "baseline" %}selected{% endif %}>Baseline</option>
+      <option value="fusion" {% if default_mode == "fusion" %}selected{% endif %}>Fusion (RRF + relevance gate)</option>
+    </select>
+  </div>
+  <div class="inspector-form-row">
+    <label class="inspector-label" for="collection">Collection</label>
+    <select id="collection" name="collection" form="ask-form">
+      <option value="">(default)</option>
+      {% for c in collections %}
+      <option value="{{ c.name }}" {% if selected_collection == c.name %}selected{% endif %}>
+        {{ c.name }} ({{ c.visibility }})
+      </option>
+      {% endfor %}
+    </select>
+  </div>
+  <div class="inspector-form-row">
+    <label class="checkbox-label">
+      <input type="checkbox" name="allow_private" form="ask-form" {% if allow_private %}checked{% endif %}>
+      Allow private collections (ADR-037 explicit opt-in)
+    </label>
+  </div>
 </section>
+{% include "_inspector.html" %}
 {% endblock %}

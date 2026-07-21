@@ -5,28 +5,77 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{% block title %}paper-rag{% endblock %}</title>
   <link rel="stylesheet" href="/static/styles.css">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.10/dist/katex.min.css">
   <script src="/static/vendor/htmx.min.js" defer></script>
+  <script src="https://cdn.jsdelivr.net/npm/katex@0.16.10/dist/katex.min.js" defer></script>
+  <script src="https://cdn.jsdelivr.net/npm/katex@0.16.10/dist/contrib/auto-render.min.js" defer onload="if(window.renderMath){window.renderMath();}"></script>
+  <script src="/static/app.js" defer></script>
 </head>
 <body hx-boost="true">
   <a class="skip-link" href="#main">Skip to content</a>
-  <header class="site-header">
-    <nav class="site-nav" aria-label="Primary">
-      <a class="brand" href="/">paper-rag</a>
-      <ul class="nav-links">
-        <li><a href="/papers">Papers</a></li>
-        <li><a href="/collections">Collections</a></li>
-        <li><a href="/ask">Ask</a></li>
-        {% if enable_socratic %}<li><a href="/socratic">Socratic</a></li>{% endif %}
-        {% if enable_formalize %}<li><a href="/formalize">Formalize</a></li>{% endif %}
-        <li><a href="/telemetry">Telemetry</a></li>
-      </ul>
-    </nav>
-  </header>
-  <main id="main" class="site-main">
-    {% block content %}{% endblock %}
-  </main>
-  <footer class="site-footer">
-    <p>paper-rag GUI · loopback-only · single-user · no auth (ADR-036)</p>
-  </footer>
+  <div class="workbench">
+    <aside class="sidebar-left">
+      <div class="brand-row">
+        <a class="brand" href="/">paper-rag</a>
+        <span class="badge badge-public status-badge">local</span>
+      </div>
+      <nav class="site-nav" aria-label="Primary">
+        <ul class="nav-links">
+          <li><a href="/ask">💬 Ask Chat</a></li>
+          {% if enable_socratic %}<li><a href="/socratic">🎓 Socratic Tutor</a></li>{% endif %}
+          {% if enable_formalize %}<li><a href="/formalize">📐 Lean Formalizer</a></li>{% endif %}
+          <li><a href="/papers">📚 Papers</a></li>
+          <li><a href="/collections">📁 Collections</a></li>
+          <li><a href="/telemetry">📈 Telemetry</a></li>
+        </ul>
+      </nav>
+      <form class="upload-dropzone" method="post"
+            action="/papers/upload?csrf_token={{ csrf_token }}"
+            enctype="multipart/form-data" aria-label="Upload a research PDF">
+        <input type="file" id="pdf-upload" name="file" accept=".pdf,application/pdf" required>
+        <label for="pdf-upload" class="drop-label">
+          <span class="drop-icon" aria-hidden="true">↑</span>
+          <span class="drop-text">Drop a research PDF here
+            <span class="drop-browse">or browse files</span>
+          </span>
+        </label>
+        <button type="submit" class="button upload-button">Upload →</button>
+      </form>
+      <section class="recent-sessions" aria-label="Recent sessions">
+        <h2 class="sidebar-heading">Recent sessions</h2>
+        {% if (recent_socratic is defined and recent_socratic) or (recent_formalization is defined and recent_formalization) %}
+        <ul class="recent-list">
+          {% for session in (recent_socratic or []) %}
+          <li>
+            <a href="/socratic/{{ session.id }}">
+              <span class="recent-kind" aria-hidden="true">🎓</span>
+              <span class="recent-text">{{ session.statement[:42] }}{% if session.statement|length > 42 %}…{% endif %}</span>
+            </a>
+          </li>
+          {% endfor %}
+          {% for session in (recent_formalization or []) %}
+          <li>
+            <a href="/formalize/{{ session.id }}">
+              <span class="recent-kind" aria-hidden="true">📐</span>
+              <span class="recent-text">{{ session.statement[:42] }}{% if session.statement|length > 42 %}…{% endif %}</span>
+            </a>
+          </li>
+          {% endfor %}
+        </ul>
+        {% else %}
+        <p class="placeholder">Sessions you start will appear here.</p>
+        {% endif %}
+      </section>
+    </aside>
+    <main id="main" class="canvas-main">
+      {% block content %}{% endblock %}
+      <footer class="site-footer">
+        <p>paper-rag GUI · loopback-only · single-user · no auth (ADR-036)</p>
+      </footer>
+    </main>
+    <aside class="sidebar-right" aria-label="Inspector">
+      {% block inspector %}{% include "_inspector.html" %}{% endblock %}
+    </aside>
+  </div>
 </body>
 </html>

@@ -1,0 +1,53 @@
+{# Default right-inspector: static, config-derived workbench status. The controls here
+   are display-only — routing/retrieval policy lives in config.yaml; per-query controls
+   (mode, collection, allow_private) are rendered by the surface templates themselves. #}
+<section class="inspector-card">
+  <h2 class="inspector-heading">Model</h2>
+  <label class="inspector-label" for="inspector-model">Active model</label>
+  <select id="inspector-model" class="inspector-select" disabled
+          title="Model routing is configured in config.yaml">
+    {% for model in gui_models %}
+    <option value="{{ model.id }}"
+            {% if gui_ask_chain and gui_ask_chain[0] == model.id %}selected{% endif %}>
+      {{ model.id }}
+    </option>
+    {% endfor %}
+  </select>
+  {% if gui_ask_chain | length > 1 %}
+  <p class="inspector-note">Fallback: {{ gui_ask_chain[1:] | join(" → ") }}</p>
+  {% endif %}
+  <p class="inspector-note">Routing is configured in <code>config.yaml</code>.</p>
+</section>
+
+<section class="inspector-card">
+  <h2 class="inspector-heading">Retrieval</h2>
+  <dl class="inspector-facts">
+    <dt>Mode</dt>
+    <dd>
+      <span class="badge badge-project">{{ gui_retrieval_mode }}</span>
+      {% if gui_retrieval_mode == "fusion" %}<span class="inspector-note">RRF + relevance gate</span>{% endif %}
+    </dd>
+  </dl>
+  <label class="inspector-label" for="inspector-topk">Top-K <output>{{ gui_top_k }}</output></label>
+  <input id="inspector-topk" class="inspector-range" type="range" min="1" max="10"
+         value="{{ gui_top_k }}" disabled
+         title="retrieval.top_k is configured in config.yaml">
+  <p class="inspector-note">Defaults from <code>config.yaml</code>.</p>
+</section>
+
+{% if enable_formalize %}
+<section class="inspector-card">
+  <h2 class="inspector-heading">Lean 4 formalization</h2>
+  <p><code class="toolchain-badge">{{ gui_lean_toolchain }}</code></p>
+  <p class="inspector-note">
+    <span class="status-dot {{ "status-ok" if gui_lean_ready else "status-warn" }}" aria-hidden="true"></span>
+    {% if gui_lean_ready %}Sandbox ready{% else %}No Lean project configured{% endif %}
+  </p>
+</section>
+{% endif %}
+
+<section class="inspector-card telemetry-card">
+  <h2 class="inspector-heading">Telemetry</h2>
+  <p class="inspector-note">Provider cost and latency metrics live on the telemetry report.</p>
+  <p><a class="button" href="/telemetry">Open telemetry →</a></p>
+</section>

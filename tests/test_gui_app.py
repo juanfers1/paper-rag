@@ -939,3 +939,95 @@ def test_get_handlers_make_no_generation_calls(gui_deps: GuiDeps) -> None:
     response = client.get("/ask")
     assert response.status_code == 200
     assert "(fake answer)" not in response.text
+
+
+# --- F8: Workbench shell + PDF upload --------------------------------------
+
+
+def test_workbench_shell_renders_on_all_surfaces(gui_deps: GuiDeps) -> None:
+    """The 3-column workbench (left sidebar, canvas, right inspector) wraps every surface."""
+    client = TestClient(create_app(gui_deps))
+    for path in ["/", "/papers", "/collections", "/ask", "/socratic", "/formalize", "/telemetry"]:
+        response = client.get(path)
+        assert response.status_code == 200, f"{path} failed"
+        assert 'class="sidebar-left"' in response.text, f"{path} missing left sidebar"
+        assert 'class="canvas-main"' in response.text, f"{path} missing canvas"
+        assert 'class="sidebar-right"' in response.text, f"{path} missing right inspector"
+        assert 'class="upload-dropzone"' in response.text, f"{path} missing upload box"
+
+
+def test_index_hero_and_starter_cards_render(gui_deps: GuiDeps) -> None:
+    """The overview hero renders the serif title and starter pill links."""
+    client = TestClient(create_app(gui_deps))
+    response = client.get("/")
+    assert response.status_code == 200
+    assert "Open research, ready to explore." in response.text
+    assert 'class="starter-pill"' in response.text
+    assert 'href="/ask"' in response.text
+    assert 'href="/socratic/start"' in response.text
+    assert 'href="/formalize/start"' in response.text
+
+
+def test_upload_paper_indexes_pdf_and_redirects(gui_deps: GuiDeps) -> None:
+    """POST /papers/upload ingests a PDF like the CLI add-pdf command, then redirects."""
+    client = TestClient(create_app(gui_deps))
+    token = _csrf(client)
+    pdf_bytes = (FIXTURES / "category-theory.pdf").read_bytes()
+    response = client.post(
+        f"/papers/upload?csrf_token={token}",
+        files={"file": ("category-theory.pdf", pdf_bytes, "application/pdf")},
+        follow_redirects=False,
+    )
+    assert response.status_code == 303
+    assert response.headers["location"] == "/papers"
+    papers = client.get("/papers")
+    assert papers.status_code == 200
+    assert "Universal Properties" in papers.text
+    assert "1 paper" in papers.text
+
+
+def test_upload_paper_rejects_non_pdf(gui_deps: GuiDeps) -> None:
+    """Non-PDF uploads re-render the papers page with an error banner (no redirect)."""
+    client = TestClient(create_app(gui_deps))
+    token = _csrf(client)
+    response = client.post(
+        f"/papers/upload?csrf_token={token}",
+        files={"file": ("notes.txt", b"hello", "text/plain")},
+    )
+    assert response.status_code == 200
+    assert "only PDF uploads are supported" in response.text
+    assert "No papers indexed" in response.text
+
+
+def test_upload_paper_requires_csrf_token(gui_deps: GuiDeps) -> None:
+    """F7 §Q4: the multipart upload is rejected without a CSRF token."""
+    client = TestClient(create_app(gui_deps))
+    pdf_bytes = (FIXTURES / "category-theory.pdf").read_bytes()
+    response = client.post(
+        "/papers/upload",
+        files={"file": ("category-theory.pdf", pdf_bytes, "application/pdf")},
+    )
+    assert response.status_code == 403
+
+
+def test_formalize_lean_block_renders_sorry_highlight(gui_deps: GuiDeps) -> None:
+    """The generated Lean statement renders as real (unescaped) sorry highlight markup."""
+    client = TestClient(create_app(gui_deps))
+    start = _post(
+        client,
+        "/formalize/start",
+        data={"statement": "Every finite subgroup of F* is cyclic.", "confirmed": "on"},
+    )
+    assert start.status_code == 200
+    import re
+
+    match = re.search(r"/formalize/([a-f0-9-]+)", start.text)
+    assert match is not None
+    session_id = match.group(1)
+    confirm = _post(client, f"/formalize/{session_id}/confirm", data={})
+    assert confirm.status_code == 200
+    generate = _post(client, f"/formalize/{session_id}/generate", data={"confirmed": "on"})
+    assert generate.status_code == 200
+    assert '<mark class="sorry-tag">sorry</mark>' in generate.text
+    # The tag must be markup, not escaped text
+    assert "&lt;mark" not in generate.text

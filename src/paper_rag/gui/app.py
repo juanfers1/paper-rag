@@ -30,6 +30,7 @@ from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
+from markupsafe import Markup, escape
 from starlette.requests import Request as StarletteRequest
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
@@ -61,6 +62,17 @@ _STATIC_DIR = _PACKAGE_DIR / "static"
 
 _LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
 
+
+def _lean_highlight(source: str) -> Markup:
+    """Escape Lean source, then tag ``sorry`` for the workbench code-block styling.
+
+    Escaping happens first; the literal ``sorry`` contains no HTML metacharacters, so the
+    post-escape replacement is safe and the rendered text still contains ``sorry``. The
+    replace runs on a plain ``str`` — ``Markup.replace`` would re-escape the tag.
+    """
+    escaped = str(escape(source))
+    return Markup(escaped.replace("sorry", '<mark class="sorry-tag">sorry</mark>'))
+
 # Client factory seam: (config) -> {provider_name: LLMProvider}. Built by the CLI (which
 # is exempt from the provider-ban invariant) and injected here so the GUI package never
 # imports the provider-construction helper or any provider SDK client (ADR-040).
@@ -75,6 +87,22 @@ def create_app(deps: GuiDeps) -> FastAPI:
     # Expose GUI toggles to every template (base.html uses them for nav).
     templates.env.globals["enable_socratic"] = deps.config.gui.enable_socratic
     templates.env.globals["enable_formalize"] = deps.config.gui.enable_formalize
+    # Workbench inspector context (right sidebar): static, config-derived defaults. These
+    # are display-only — routing/retrieval policy is owned by config.yaml; wiring them to
+    # the backend would change route signatures, which the GUI contract forbids.
+    templates.env.globals["gui_models"] = [
+        {"id": model_id, "sampling": model.sampling_parameters}
+        for model_id, model in deps.config.models.items()
+    ]
+    ask_task = deps.config.tasks.get("ask")
+    templates.env.globals["gui_ask_chain"] = list(ask_task.models) if ask_task else []
+    templates.env.globals["gui_top_k"] = deps.config.retrieval.top_k
+    templates.env.globals["gui_retrieval_mode"] = deps.config.retrieval.mode
+    templates.env.globals["gui_lean_toolchain"] = deps.config.formalization.lean_toolchain
+    templates.env.globals["gui_lean_ready"] = (
+        deps.config.formalization.lean_project_dir is not None
+    )
+    templates.env.filters["lean_highlight"] = _lean_highlight
 
     # ADR-039 + §Q4: per-process CSRF token. Generated once per process, embedded in every
     # POST form as a hidden field, validated by the middleware below. Exposed as a Jinja2
@@ -193,15 +221,28 @@ class CsrfMiddleware:
         return replay_receive
 
     def _extract_csrf_token(self, body: bytes, scope: Scope) -> str | None:
-        """Extract csrf_token from urlencoded form body or X-CSRF-Token header."""
+        """Extract csrf_token from header, query string, or urlencoded form body.
+
+        Header (``X-CSRF-Token``) wins. The query string is checked next because
+        ``multipart/form-data`` bodies (PDF upload) cannot be parsed here — the
+        middleware only buffers raw bytes — so the upload form carries the token in its
+        action URL. Loopback-only, single-user (ADR-036): the token already appears in
+        every rendered form, so the query-string channel exposes nothing new.
+        """
         # Check X-CSRF-Token header first
         headers = dict(scope.get("headers", []))
         header_token = headers.get(b"x-csrf-token")
         if header_token is not None:
             return header_token.decode("utf-8")
-        # Parse urlencoded form body
         from urllib.parse import parse_qs
 
+        # Multipart forms carry the token in the query string (see docstring).
+        query_tokens = parse_qs(scope.get("query_string", b"").decode("utf-8")).get(
+            "csrf_token", []
+        )
+        if query_tokens:
+            return query_tokens[0]
+        # Parse urlencoded form body
         try:
             parsed = parse_qs(body.decode("utf-8"))
             tokens = parsed.get("csrf_token", [])

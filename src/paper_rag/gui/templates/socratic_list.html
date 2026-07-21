@@ -1,28 +1,33 @@
 {% extends "base.html" %}
 {% block title %}{{ title }}{% endblock %}
 {% block content %}
-<section class="card">
-  <h1>Socratic sessions</h1>
-  {% if sessions %}
-  <table>
-    <thead><tr><th>Session</th><th>Status</th><th>Statement</th><th>Collection</th><th>Turns</th><th>Unlock</th></tr></thead>
-    <tbody>
-    {% for s in sessions %}
-    <tr>
-      <td><a href="/socratic/{{ s.id }}">{{ s.id[:8] }}…</a></td>
-      <td>{{ s.status }}</td>
-      <td>{{ s.statement[:80] }}{% if s.statement|length > 80 %}…{% endif %}</td>
-      <td>{{ s.collection }}</td>
-      <td>{{ s.turns }}</td>
-      <td>{{ s.unlock }}</td>
-    </tr>
-    {% endfor %}
-    </tbody>
-  </table>
-  <p class="lede">{{ sessions|length }} session{{ "" if sessions|length == 1 else "s" }}</p>
-  {% else %}
-  <p class="placeholder">No Socratic sessions yet.</p>
-  {% endif %}
-</section>
-<p><a href="/socratic/start" class="button-primary">Start a new session →</a></p>
+<div class="canvas-content">
+  <header class="canvas-header">
+    <span class="mode-badge">Socratic Tutor</span>
+    <h1>Socratic sessions</h1>
+  </header>
+  <section class="card">
+    {% if sessions %}
+    <table>
+      <thead><tr><th>Session</th><th>Status</th><th>Statement</th><th>Collection</th><th>Turns</th><th>Unlock</th></tr></thead>
+      <tbody>
+      {% for s in sessions %}
+      <tr>
+        <td><a href="/socratic/{{ s.id }}">{{ s.id[:8] }}…</a></td>
+        <td>{{ s.status }}</td>
+        <td>{{ s.statement[:80] }}{% if s.statement|length > 80 %}…{% endif %}</td>
+        <td>{{ s.collection }}</td>
+        <td>{{ s.turns }}</td>
+        <td>{{ s.unlock }}</td>
+      </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+    <p class="lede">{{ sessions|length }} session{{ "" if sessions|length == 1 else "s" }}</p>
+    {% else %}
+    <p class="placeholder">No Socratic sessions yet.</p>
+    {% endif %}
+  </section>
+  <p><a href="/socratic/start" class="button-primary">Start a new session →</a></p>
+</div>
 {% endblock %}

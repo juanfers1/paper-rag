@@ -1,19 +1,25 @@
 {% extends "base.html" %}
 {% block title %}{{ title }}{% endblock %}
 {% block content %}
-{% if enable_socratic %}
-<section class="card">
-  <h1>Socratic telemetry</h1>
-  <pre>{{ socratic_report }}</pre>
-</section>
-{% endif %}
-{% if enable_formalize %}
-<section class="card">
-  <h1>Formalization telemetry</h1>
-  <pre>{{ formalization_report }}</pre>
-</section>
-{% endif %}
-{% if not enable_socratic and not enable_formalize %}
-<section class="card"><p class="placeholder">All telemetry surfaces disabled in config.</p></section>
-{% endif %}
+<div class="canvas-content">
+  <header class="canvas-header">
+    <span class="mode-badge">Telemetry</span>
+    <h1>Usage telemetry</h1>
+  </header>
+  {% if enable_socratic %}
+  <section class="card">
+    <h2>Socratic telemetry</h2>
+    <pre>{{ socratic_report }}</pre>
+  </section>
+  {% endif %}
+  {% if enable_formalize %}
+  <section class="card">
+    <h2>Formalization telemetry</h2>
+    <pre>{{ formalization_report }}</pre>
+  </section>
+  {% endif %}
+  {% if not enable_socratic and not enable_formalize %}
+  <section class="card"><p class="placeholder">All telemetry surfaces disabled in config.</p></section>
+  {% endif %}
+</div>
 {% endblock %}

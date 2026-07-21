@@ -1,45 +1,50 @@
 {% extends "base.html" %}
 {% block title %}{{ title }}{% endblock %}
 {% block content %}
-<section class="card">
-  <h1>Cost preview — Socratic {{ action }}</h1>
-  <p class="lede">Review the estimate before confirming. No provider call has been made.</p>
+<div class="canvas-content">
+  <header class="canvas-header">
+    <span class="mode-badge">Socratic Tutor</span>
+    <h1>Cost preview — Socratic {{ action }}</h1>
+  </header>
+  <section class="card">
+    <p class="lede">Review the estimate before confirming. No provider call has been made.</p>
 
-  <dl class="preview-details">
-    <dt>Statement</dt><dd>{{ form.statement }}</dd>
-    {% if form.progress %}<dt>Progress</dt><dd>{{ form.progress }}</dd>{% endif %}
-    <dt>Action</dt><dd>{{ preview.will_run }}</dd>
-    <dt>Model chain</dt><dd><code>{{ preview.model_chain | join(" → ") }}</code></dd>
-    <dt>Estimated cost</dt>
-    <dd>
-      {% if preview.estimate_usd is none %}
-        <span class="badge badge-private">unknown (no pricing declared)</span>
-      {% else %}
-        <strong>${{ "%.6f" | format(preview.estimate_usd) }}</strong>
+    <dl class="preview-details">
+      <dt>Statement</dt><dd>{{ form.statement }}</dd>
+      {% if form.progress %}<dt>Progress</dt><dd>{{ form.progress }}</dd>{% endif %}
+      <dt>Action</dt><dd>{{ preview.will_run }}</dd>
+      <dt>Model chain</dt><dd><code>{{ preview.model_chain | join(" → ") }}</code></dd>
+      <dt>Estimated cost</dt>
+      <dd>
+        {% if preview.estimate_usd is none %}
+          <span class="badge badge-private">unknown (no pricing declared)</span>
+        {% else %}
+          <strong>${{ "%.6f" | format(preview.estimate_usd) }}</strong>
+        {% endif %}
+      </dd>
+    </dl>
+    <p class="placeholder">{{ estimate_note }}</p>
+
+    <form method="post" action="{% if action == 'start' %}/socratic/start{% else %}/socratic/{{ session_id }}/hint{% endif %}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="statement" value="{{ form.statement }}">
+      <input type="hidden" name="progress" value="{{ form.progress or "" }}">
+      {% if action == 'start' %}
+      <input type="hidden" name="collection" value="{{ form.collection or "" }}">
+      <input type="hidden" name="allow_private" value="{% if form.allow_private %}on{% endif %}">
       {% endif %}
-    </dd>
-  </dl>
-  <p class="placeholder">{{ estimate_note }}</p>
-
-  <form method="post" action="{% if action == 'start' %}/socratic/start{% else %}/socratic/{{ session_id }}/hint{% endif %}">
-    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-    <input type="hidden" name="statement" value="{{ form.statement }}">
-    <input type="hidden" name="progress" value="{{ form.progress or "" }}">
-    {% if action == 'start' %}
-    <input type="hidden" name="collection" value="{{ form.collection or "" }}">
-    <input type="hidden" name="allow_private" value="{% if form.allow_private %}on{% endif %}">
-    {% endif %}
-    <p>
-      <label class="checkbox-label">
-        <input type="checkbox" name="confirmed" required>
-        I confirm: proceed with the provider call.
-      </label>
-    </p>
-    <p>
-      <button type="submit" class="button-primary">Confirm and {{ action }} →</button>
-      {% if action == 'start' %}<a href="/socratic/start" class="button">Cancel</a>
-      {% else %}<a href="/socratic/{{ session_id }}" class="button">Cancel</a>{% endif %}
-    </p>
-  </form>
-</section>
+      <p>
+        <label class="checkbox-label">
+          <input type="checkbox" name="confirmed" required>
+          I confirm: proceed with the provider call.
+        </label>
+      </p>
+      <p>
+        <button type="submit" class="button-primary">Confirm and {{ action }} →</button>
+        {% if action == 'start' %}<a href="/socratic/start" class="button">Cancel</a>
+        {% else %}<a href="/socratic/{{ session_id }}" class="button">Cancel</a>{% endif %}
+      </p>
+    </form>
+  </section>
+</div>
 {% endblock %}

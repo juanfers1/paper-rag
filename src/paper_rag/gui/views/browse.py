@@ -1,15 +1,26 @@
-"""Read-only browse routes (F1): overview, papers, collections, telemetry.
+"""Browse routes (F1): overview, papers, collections, telemetry — plus PDF upload.
 
-Every handler is a pure GET over existing repos/renderers — no provider calls, no engine
-steps, no writes (ADR-039). The collection listing already applies the ADR-037 visibility
-gate; F2 adds the ``?include_private`` opt-in toggle and the per-query accessibility check.
+Every GET handler is a pure read over existing repos/renderers — no provider calls, no
+engine steps, no writes (ADR-039). The collection listing already applies the ADR-037
+visibility gate; F2 adds the ``?include_private`` opt-in toggle and the per-query
+accessibility check.
+
+The single write route, ``POST /papers/upload``, mirrors the CLI ``add-pdf`` command:
+it saves the uploaded PDF under ``paths.raw_pdfs`` and indexes it with the local
+embedder (``ingest_pdf`` → ``chunk_paper`` → ``store.add_chunks`` → source-document
+upsert). No provider call is involved, so the ADR-039 preview→confirm flow does not
+apply; being state-changing, it is a POST guarded by the CSRF middleware.
 """
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Request
-from fastapi.responses import HTMLResponse
+from pathlib import Path
+from typing import Annotated, Any
 
+from fastapi import APIRouter, File, Request, UploadFile
+from fastapi.responses import HTMLResponse, RedirectResponse, Response
+
+from paper_rag.core import chunk_paper, ingest_pdf
 from paper_rag.db import (
     CompilerRunsRepo,
     FormalizationSessionsRepo,
@@ -17,6 +28,7 @@ from paper_rag.db import (
     ProviderCallsRepo,
     SocraticSessionsRepo,
     SocraticTurnsRepo,
+    SourceDocumentsRepo,
 )
 from paper_rag.formalization import render_formalization_report
 from paper_rag.gui.access import visible_collections
@@ -77,27 +89,84 @@ def overview(request: Request) -> HTMLResponse:
     )
 
 
+def _papers_context(deps: GuiDeps, *, error: str | None = None) -> dict[str, Any]:
+    """Template context for the papers listing; ``error`` renders an alert banner."""
+    paper_rows = deps.store.list_papers()
+    context: dict[str, Any] = {
+        "title": "paper-rag · Papers",
+        "papers": [
+            {
+                "paper_id": paper.paper_id,
+                "title": paper.title,
+                "authors": ", ".join(paper.authors) or "unknown authors",
+                "chunks": paper.chunks,
+            }
+            for paper in paper_rows
+        ],
+    }
+    if error is not None:
+        context["error"] = error
+    return context
+
+
 @router.get("/papers", response_class=HTMLResponse, include_in_schema=False)
 def papers(request: Request) -> HTMLResponse:
     deps = _deps(request)
-    paper_rows = deps.store.list_papers()
     templates = request.app.state.templates
-    return templates.TemplateResponse(
-        request,
-        "papers.html",
-        {
-            "title": "paper-rag · Papers",
-            "papers": [
-                {
-                    "paper_id": paper.paper_id,
-                    "title": paper.title,
-                    "authors": ", ".join(paper.authors) or "unknown authors",
-                    "chunks": paper.chunks,
-                }
-                for paper in paper_rows
-            ],
-        },
-    )
+    return templates.TemplateResponse(request, "papers.html", _papers_context(deps))
+
+
+@router.post("/papers/upload", response_class=HTMLResponse, include_in_schema=False)
+def upload_paper(request: Request, file: Annotated[UploadFile, File(...)]) -> Response:
+    """Ingest an uploaded PDF into the local store (mirrors CLI ``add-pdf``).
+
+    Local-only indexing: PDF parse + chunk + local embedder; no provider call, so no
+    cost preview is required. The CSRF token travels in the action URL's query string
+    because the pure-ASGI middleware cannot parse multipart bodies. On success the
+    boosted form follows a 303 back to /papers; invalid input re-renders the listing
+    with an error banner (works with and without htmx).
+    """
+    deps = _deps(request)
+    templates = request.app.state.templates
+    filename = Path(file.filename or "").name
+    if not filename or not filename.lower().endswith(".pdf"):
+        return templates.TemplateResponse(
+            request,
+            "papers.html",
+            _papers_context(
+                deps, error=f"only PDF uploads are supported (got '{file.filename}')"
+            ),
+        )
+    raw_dir = deps.config.paths.raw_pdfs
+    raw_dir.mkdir(parents=True, exist_ok=True)
+    target = raw_dir / filename
+    target.write_bytes(file.file.read())
+    try:
+        paper = ingest_pdf(target)
+        chunks = chunk_paper(paper, deps.config.chunking)
+        deps.store.add_chunks(chunks)
+    except Exception as exc:  # unreadable/corrupt PDF: fail with a visible banner
+        target.unlink(missing_ok=True)
+        return templates.TemplateResponse(
+            request,
+            "papers.html",
+            _papers_context(deps, error=f"could not ingest '{filename}': {exc}"),
+        )
+    collection_row = deps.collections_repo().get_by_name("default")
+    if collection_row is not None:
+        SourceDocumentsRepo(deps.database.connect()).upsert(
+            collection_id=str(collection_row["id"]),
+            external_id=paper.id,
+            title=paper.title,
+            content_hash=paper.content_hash,
+            metadata={
+                "authors": paper.authors,
+                "source_path": str(paper.source_path),
+                "num_chunks": len(chunks),
+                "page_count": paper.page_count,
+            },
+        )
+    return RedirectResponse(url="/papers", status_code=303)
 
 
 @router.get("/collections", response_class=HTMLResponse, include_in_schema=False)
