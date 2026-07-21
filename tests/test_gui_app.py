@@ -784,3 +784,66 @@ def test_formalize_elaborate_fails_closed_without_lean_project_dir(gui_deps: Gui
     assert elaborate.status_code == 200
     assert "FAILED" in elaborate.text
     assert "LeanProjectNotConfigured" in elaborate.text
+
+
+# --- F6: Visual polish + no-JS fallback -------------------------------------------
+
+
+def test_base_template_includes_nav_and_skip_link(gui_deps: GuiDeps) -> None:
+    """F6: the base template renders the accessibility skip link + nav for all surfaces."""
+    client = TestClient(create_app(gui_deps))
+    for path in ["/", "/papers", "/collections", "/ask", "/socratic", "/formalize", "/telemetry"]:
+        response = client.get(path)
+        assert response.status_code == 200, f"{path} failed"
+        assert 'class="skip-link"' in response.text, f"{path} missing skip link"
+        assert 'class="nav-links"' in response.text, f"{path} missing nav"
+        assert "/static/styles.css" in response.text, f"{path} missing stylesheet"
+        assert "/static/vendor/htmx.min.js" in response.text, f"{path} missing htmx"
+
+
+def test_forms_work_without_htmx_no_js_required(gui_deps: GuiDeps) -> None:
+    """F6: every form is a plain HTML form that POSTs without JS; HTMX is enhancement only.
+
+    TestClient does not execute JavaScript, so this test exercises the no-JS fallback
+    by construction. The preview→confirm→ask flow must complete end-to-end.
+    """
+    _index_a_paper(gui_deps)
+    client = TestClient(create_app(gui_deps))
+    # No JS runs; the plain HTML form submissions must work.
+    preview = client.post(
+        "/ask/preview",
+        data={"question": "What is Yoneda?", "mode": "baseline", "collection": ""},
+    )
+    assert preview.status_code == 200
+    assert "Cost preview" in preview.text
+    # The confirm form's hidden fields carry the question forward.
+    assert 'type="hidden" name="question"' in preview.text
+    answer = client.post(
+        "/ask",
+        data={
+            "question": "What is Yoneda?",
+            "mode": "baseline",
+            "collection": "",
+            "confirmed": "on",
+        },
+    )
+    assert answer.status_code == 200
+    assert "(fake answer)" in answer.text
+
+
+def test_responsive_meta_viewport_present(gui_deps: GuiDeps) -> None:
+    """F6: the viewport meta tag is present for responsive layout."""
+    client = TestClient(create_app(gui_deps))
+    response = client.get("/")
+    assert 'name="viewport"' in response.text
+    assert "width=device-width" in response.text
+
+
+def test_htmx_boost_attribute_on_body(gui_deps: GuiDeps) -> None:
+    """F6: hx-boost progressive enhancement is on body; links still work without JS."""
+    client = TestClient(create_app(gui_deps))
+    response = client.get("/")
+    assert 'hx-boost="true"' in response.text
+    # Plain links still work without JS — TestClient follows them normally.
+    papers = client.get("/papers")
+    assert papers.status_code == 200

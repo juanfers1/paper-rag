@@ -63,6 +63,9 @@ def create_app(deps: GuiDeps) -> FastAPI:
     app = FastAPI(title="paper-rag GUI", docs_url=None, redoc_url=None, openapi_url=None)
     app.mount("/static", StaticFiles(directory=str(_STATIC_DIR)), name="static")
     templates = Jinja2Templates(directory=str(_TEMPLATES_DIR))
+    # Expose GUI toggles to every template (base.html uses them for nav).
+    templates.env.globals["enable_socratic"] = deps.config.gui.enable_socratic
+    templates.env.globals["enable_formalize"] = deps.config.gui.enable_formalize
 
     app.state.deps = deps
     app.state.templates = templates
