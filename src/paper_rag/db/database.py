@@ -14,19 +14,30 @@ class Database:
 
     Applied migration ids are recorded in ``schema_migrations``; applied files are
     never edited — schema changes are new migration files (plan §0.4.4).
+
+    ``check_same_thread`` defaults to ``True`` (CLI single-threaded use). The PR-5 web GUI
+    sets it to ``False`` because FastAPI serves requests in a worker thread; SQLite in WAL
+    mode is safe for this single-user, loopback-only context with serialized writes.
     """
 
-    def __init__(self, path: Path, migrations_dir: Path | None = None):
+    def __init__(
+        self,
+        path: Path,
+        migrations_dir: Path | None = None,
+        *,
+        check_same_thread: bool = True,
+    ):
         self.path = path
         self.migrations_dir = (
             migrations_dir if migrations_dir is not None else (_DEFAULT_MIGRATIONS_DIR)
         )
         self._conn: sqlite3.Connection | None = None
+        self._check_same_thread = check_same_thread
 
     def connect(self) -> sqlite3.Connection:
         if self._conn is None:
             self.path.parent.mkdir(parents=True, exist_ok=True)
-            conn = sqlite3.connect(self.path)
+            conn = sqlite3.connect(self.path, check_same_thread=self._check_same_thread)
             conn.row_factory = sqlite3.Row
             conn.execute("PRAGMA foreign_keys=ON")
             conn.execute("PRAGMA journal_mode=WAL")

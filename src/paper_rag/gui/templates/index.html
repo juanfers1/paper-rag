@@ -4,6 +4,58 @@
 <section class="card">
   <h1>paper-rag</h1>
   <p class="lede">Thin web GUI over the local RAG engines. Loopback-only, single-user, no auth.</p>
-  <p class="placeholder">The overview dashboard lands in F1. Use the navigation above to reach each surface.</p>
+</section>
+
+<section class="card">
+  <h2>Counts</h2>
+  <ul class="counts">
+    <li><a href="/papers">{{ paper_count }} paper{{ "" if paper_count == 1 else "s" }}</a></li>
+    <li><a href="/collections">{{ collection_count }} collection{{ "" if collection_count == 1 else "s" }}</a></li>
+    {% if enable_socratic %}<li>{{ socratic_count }} Socratic session{{ "" if socratic_count == 1 else "s" }}</li>{% endif %}
+    {% if enable_formalize %}<li>{{ formalization_count }} formalization session{{ "" if formalization_count == 1 else "s" }}</li>{% endif %}
+  </ul>
+</section>
+
+{% if enable_socratic and recent_socratic %}
+<section class="card">
+  <h2>Recent Socratic sessions</h2>
+  <table>
+    <thead><tr><th>Session</th><th>Status</th><th>Statement</th><th>Collection</th></tr></thead>
+    <tbody>
+    {% for session in recent_socratic %}
+      <tr>
+        <td><a href="/socratic/{{ session.id }}">{{ session.id[:8] }}…</a></td>
+        <td>{{ session.status }}</td>
+        <td>{{ session.statement[:80] }}{% if session.statement|length > 80 %}…{% endif %}</td>
+        <td>{{ session.collection }}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</section>
+{% endif %}
+
+{% if enable_formalize and recent_formalization %}
+<section class="card">
+  <h2>Recent formalization sessions</h2>
+  <table>
+    <thead><tr><th>Session</th><th>Status</th><th>Statement</th><th>Collection</th></tr></thead>
+    <tbody>
+    {% for session in recent_formalization %}
+      <tr>
+        <td><a href="/formalize/{{ session.id }}">{{ session.id[:8] }}…</a></td>
+        <td>{{ session.status }}</td>
+        <td>{{ session.statement[:80] }}{% if session.statement|length > 80 %}…{% endif %}</td>
+        <td>{{ session.collection }}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</section>
+{% endif %}
+
+<section class="card">
+  <h2>Telemetry</h2>
+  <p><a href="/telemetry">View full Socratic and formalization reports →</a></p>
 </section>
 {% endblock %}

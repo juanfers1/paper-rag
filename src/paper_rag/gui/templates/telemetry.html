@@ -1,0 +1,19 @@
+{% extends "base.html" %}
+{% block title %}{{ title }}{% endblock %}
+{% block content %}
+{% if enable_socratic %}
+<section class="card">
+  <h1>Socratic telemetry</h1>
+  <pre>{{ socratic_report }}</pre>
+</section>
+{% endif %}
+{% if enable_formalize %}
+<section class="card">
+  <h1>Formalization telemetry</h1>
+  <pre>{{ formalization_report }}</pre>
+</section>
+{% endif %}
+{% if not enable_socratic and not enable_formalize %}
+<section class="card"><p class="placeholder">All telemetry surfaces disabled in config.</p></section>
+{% endif %}
+{% endblock %}

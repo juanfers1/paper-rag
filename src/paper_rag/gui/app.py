@@ -19,8 +19,8 @@ import logging
 from collections.abc import Callable, Mapping
 from pathlib import Path
 
-from fastapi import FastAPI, Request
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi import FastAPI
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
@@ -34,6 +34,7 @@ from paper_rag.db import (
 )
 from paper_rag.errors import ConfigError
 from paper_rag.gui.deps import GuiDeps
+from paper_rag.gui.views import browse
 from paper_rag.policy import PolicyEngine
 from paper_rag.providers import LLMProvider, ProviderRegistry
 from paper_rag.retrieval import (
@@ -70,15 +71,7 @@ def create_app(deps: GuiDeps) -> FastAPI:
     def healthz() -> JSONResponse:
         return JSONResponse({"status": "ok"})
 
-    @app.get("/", response_class=HTMLResponse, include_in_schema=False)
-    def index(request: Request) -> HTMLResponse:
-        # F0 placeholder; F1 replaces with the real overview dashboard.
-        return templates.TemplateResponse(
-            request,
-            "index.html",
-            {"title": "paper-rag"},
-        )
-
+    app.include_router(browse.router)
     return app
 
 
@@ -104,7 +97,7 @@ def _build_deps(
     """
     db_path = _resolve_path(config.paths.db, project_dir)
     chroma_path = _resolve_path(config.paths.chroma, project_dir)
-    database = Database(db_path)
+    database = Database(db_path, check_same_thread=False)
     database.migrate()
     connection = database.connect()
     ids = ensure_bootstrap(connection, config)

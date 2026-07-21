@@ -5,8 +5,13 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from paper_rag.config import AppConfig
-from paper_rag.core import DeterministicHashEmbedder, VectorStore
+from paper_rag.config import AppConfig, ChunkingConfig
+from paper_rag.core import (
+    DeterministicHashEmbedder,
+    VectorStore,
+    chunk_paper,
+    ingest_pdf,
+)
 from paper_rag.db import Database, JobsRepo, ProviderCallsRepo, ensure_bootstrap
 from paper_rag.gui import GuiDeps, create_app
 from paper_rag.policy import PolicyEngine
@@ -22,6 +27,8 @@ from paper_rag.retrieval import (
     ChunkFtsIndex,
     EmbeddingIndex,
 )
+
+FIXTURES = Path(__file__).parent / "fixtures"
 
 
 class GUIProvider:
@@ -75,7 +82,7 @@ paths:
     )
     config = AppConfig.load(config_path, env={})
 
-    database = Database(tmp_path / "data.sqlite3")
+    database = Database(tmp_path / "data.sqlite3", check_same_thread=False)
     database.migrate()
     connection = database.connect()
     ids = ensure_bootstrap(connection, config)
@@ -118,12 +125,14 @@ def test_healthz_returns_ok(gui_deps: GuiDeps) -> None:
     assert response.json() == {"status": "ok"}
 
 
-def test_index_renders_overview_placeholder(gui_deps: GuiDeps) -> None:
+def test_index_renders_overview(gui_deps: GuiDeps) -> None:
     client = TestClient(create_app(gui_deps))
     response = client.get("/")
     assert response.status_code == 200
     assert "paper-rag" in response.text
     assert "Thin web GUI" in response.text
+    assert "Counts" in response.text
+    assert "Telemetry" in response.text
 
 
 def test_static_styles_css_is_served(gui_deps: GuiDeps) -> None:
@@ -147,3 +156,48 @@ def test_create_app_is_pure_factory_no_side_effects_at_import(gui_deps: GuiDeps)
     assert first is not second
     assert first.state.deps is gui_deps
     assert second.state.deps is gui_deps
+
+
+def _index_a_paper(deps: GuiDeps) -> str:
+    """Index a fixture PDF into the shared store; returns its paper_id."""
+    paper = ingest_pdf(FIXTURES / "category-theory.pdf")
+    chunks = chunk_paper(paper, ChunkingConfig(size=220, overlap=30))
+    deps.store.add_chunks(chunks)
+    return paper.id
+
+
+def test_papers_lists_indexed_papers(gui_deps: GuiDeps) -> None:
+    paper_id = _index_a_paper(gui_deps)
+    client = TestClient(create_app(gui_deps))
+    response = client.get("/papers")
+    assert response.status_code == 200
+    assert paper_id in response.text
+    assert "Universal Properties" in response.text
+    assert "1 paper" in response.text
+
+
+def test_papers_empty_state(gui_deps: GuiDeps) -> None:
+    client = TestClient(create_app(gui_deps))
+    response = client.get("/papers")
+    assert response.status_code == 200
+    assert "No papers indexed" in response.text
+
+
+def test_collections_lists_public_hides_private(gui_deps: GuiDeps) -> None:
+    """ADR-037: private collections are excluded from the default listing."""
+    client = TestClient(create_app(gui_deps))
+    response = client.get("/collections")
+    assert response.status_code == 200
+    assert "public-papers" in response.text
+    assert "badge-public" in response.text
+    # private-notes is configured but must NOT appear in the default listing
+    assert "private-notes" not in response.text
+    assert "hidden by default" in response.text
+
+
+def test_telemetry_renders_reports(gui_deps: GuiDeps) -> None:
+    client = TestClient(create_app(gui_deps))
+    response = client.get("/telemetry")
+    assert response.status_code == 200
+    assert "Socratic telemetry" in response.text
+    assert "Formalization telemetry" in response.text
