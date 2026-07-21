@@ -497,10 +497,11 @@ def formalize_search(
     deps = _deps(request)
     session_data = _session_row(deps, session_id)
     gen = session_data.get("generated_statement")
-    if not gen or not gen.get("lean_source"):
+    if not isinstance(gen, dict) or not gen.get("lean_source"):
         return _render_session_view(
             request, deps, session_id, error="No Lean statement generated to search."
         )
+    lean_source = str(gen["lean_source"])
 
     connection = deps.database.connect()
     sessions = FormalizationSessionsRepo(connection)
@@ -541,7 +542,7 @@ def formalize_search(
 
     result = engine.search(
         session_id=session_id,
-        initial_code=str(gen["lean_source"]),
+        initial_code=lean_source,
         statement_text=str(session["statement_text"]),
     )
 
