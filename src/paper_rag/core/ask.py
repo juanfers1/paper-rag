@@ -216,7 +216,10 @@ def ask(question: str, *, deps: AskDeps) -> Answer | AbstentionAnswer:
                 content=f"Question:\n{question}\n\nPaper excerpts:\n{context or '(none)'}",
             )
         ],
-        metadata={"retrieval_context_ids": [hit.chunk_id for hit in hits]},
+        metadata={
+            "retrieval_context_ids": [hit.chunk_id for hit in hits],
+            "retrieval_mode": "baseline",
+        },
     )
     generated = generate_with_policy(
         deps.engine,

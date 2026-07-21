@@ -34,7 +34,7 @@ from paper_rag.db import (
 )
 from paper_rag.errors import ConfigError
 from paper_rag.gui.deps import GuiDeps
-from paper_rag.gui.views import browse
+from paper_rag.gui.views import ask, browse
 from paper_rag.policy import PolicyEngine
 from paper_rag.providers import LLMProvider, ProviderRegistry
 from paper_rag.retrieval import (
@@ -72,6 +72,7 @@ def create_app(deps: GuiDeps) -> FastAPI:
         return JSONResponse({"status": "ok"})
 
     app.include_router(browse.router)
+    app.include_router(ask.router)
     return app
 
 

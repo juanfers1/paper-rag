@@ -212,3 +212,103 @@ def test_telemetry_renders_reports(gui_deps: GuiDeps) -> None:
     assert response.status_code == 200
     assert "Socratic telemetry" in response.text
     assert "Formalization telemetry" in response.text
+
+
+# --- F3: Ask surface (ADR-038 + ADR-039) -------------------------------------------
+
+
+def test_ask_form_renders_with_mode_and_collection_pickers(gui_deps: GuiDeps) -> None:
+    client = TestClient(create_app(gui_deps))
+    response = client.get("/ask")
+    assert response.status_code == 200
+    assert 'name="mode"' in response.text
+    assert 'name="collection"' in response.text
+    assert "public-papers" in response.text
+    # private-notes must NOT appear in the picker without opt-in
+    assert "private-notes" not in response.text
+
+
+def test_ask_preview_shows_estimate_without_provider_call(gui_deps: GuiDeps) -> None:
+    """ADR-039: preview is a POST that builds a CostPreview but makes no provider call."""
+    client = TestClient(create_app(gui_deps))
+    response = client.post(
+        "/ask/preview",
+        data={"question": "What is Yoneda?", "mode": "baseline", "collection": ""},
+    )
+    assert response.status_code == 200
+    assert "Cost preview" in response.text
+    assert "No provider call has been made" in response.text
+    # The fake provider's answer must NOT appear in the preview
+    assert "(fake answer)" not in response.text
+
+
+def test_ask_confirm_renders_answer_with_sources(gui_deps: GuiDeps) -> None:
+    _index_a_paper(gui_deps)
+    client = TestClient(create_app(gui_deps))
+    response = client.post(
+        "/ask",
+        data={
+            "question": "What does Yoneda say?",
+            "mode": "baseline",
+            "collection": "",
+            "confirmed": "on",
+        },
+    )
+    assert response.status_code == 200
+    assert "Answer" in response.text
+    assert "(fake answer)" in response.text
+    assert "Sources" in response.text
+    assert "record_id" in response.text
+
+
+def test_ask_confirm_without_confirmation_re_renders_form(gui_deps: GuiDeps) -> None:
+    """ADR-039: the confirm step requires an explicit confirmation checkbox."""
+    _index_a_paper(gui_deps)
+    client = TestClient(create_app(gui_deps))
+    response = client.post(
+        "/ask",
+        data={
+            "question": "What does Yoneda say?",
+            "mode": "baseline",
+            "collection": "",
+            "confirmed": "",
+        },
+    )
+    assert response.status_code == 200
+    assert "Confirmation is required" in response.text
+    assert "(fake answer)" not in response.text
+
+
+def test_ask_preview_rejects_private_collection_without_opt_in(gui_deps: GuiDeps) -> None:
+    """ADR-037: private collections are blocked on the query path without allow_private."""
+    client = TestClient(create_app(gui_deps))
+    response = client.post(
+        "/ask/preview",
+        data={
+            "question": "secret query",
+            "mode": "baseline",
+            "collection": "private-notes",
+            "allow_private": "",
+        },
+    )
+    assert response.status_code == 200
+    assert "private" in response.text.lower()
+    assert "explicit opt-in" in response.text
+    assert "Cost preview" not in response.text
+
+
+def test_ask_preview_accepts_private_collection_with_opt_in(gui_deps: GuiDeps) -> None:
+    """ADR-037: private collections are queryable with explicit allow_private."""
+    _index_a_paper(gui_deps)
+    client = TestClient(create_app(gui_deps))
+    response = client.post(
+        "/ask/preview",
+        data={
+            "question": "secret query",
+            "mode": "baseline",
+            "collection": "private-notes",
+            "allow_private": "on",
+        },
+    )
+    assert response.status_code == 200
+    assert "Cost preview" in response.text

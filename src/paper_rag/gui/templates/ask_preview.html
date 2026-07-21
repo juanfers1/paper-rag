@@ -1,0 +1,42 @@
+{% extends "base.html" %}
+{% block title %}{{ title }}{% endblock %}
+{% block content %}
+<section class="card">
+  <h1>Cost preview</h1>
+  <p class="lede">Review the estimate before confirming. No provider call has been made.</p>
+
+  <dl class="preview-details">
+    <dt>Question</dt><dd>{{ form.question }}</dd>
+    <dt>Mode</dt><dd>{{ form.mode }}</dd>
+    <dt>Collection</dt><dd>{{ form.collection or "default" }}</dd>
+    <dt>Action</dt><dd>{{ preview.will_run }}</dd>
+    <dt>Model chain</dt><dd><code>{{ preview.model_chain | join(" → ") }}</code></dd>
+    <dt>Estimated cost</dt>
+    <dd>
+      {% if preview.estimate_usd is none %}
+        <span class="badge badge-private">unknown (no pricing declared)</span>
+      {% else %}
+        <strong>${{ "%.6f" | format(preview.estimate_usd) }}</strong>
+      {% endif %}
+    </dd>
+  </dl>
+  <p class="placeholder">{{ estimate_note }}</p>
+
+  <form method="post" action="/ask">
+    <input type="hidden" name="question" value="{{ form.question }}">
+    <input type="hidden" name="mode" value="{{ form.mode }}">
+    <input type="hidden" name="collection" value="{{ form.collection or "" }}">
+    <input type="hidden" name="allow_private" value="{% if form.allow_private %}on{% endif %}">
+    <p>
+      <label class="checkbox-label">
+        <input type="checkbox" name="confirmed" required>
+        I confirm: proceed with the provider call.
+      </label>
+    </p>
+    <p>
+      <button type="submit" class="button-primary">Confirm and ask →</button>
+      <a href="/ask" class="button">Cancel</a>
+    </p>
+  </form>
+</section>
+{% endblock %}

@@ -145,5 +145,6 @@ def test_ask_uses_policy_and_returns_source_refs(indexed_store, tmp_path: Path) 
         f"Paper excerpts:\n{expected_context}"
     )
     assert registry.requests[0].metadata == {
-        "retrieval_context_ids": [hit.chunk_id for hit in expected_hits]
+        "retrieval_context_ids": [hit.chunk_id for hit in expected_hits],
+        "retrieval_mode": "baseline",
     }
