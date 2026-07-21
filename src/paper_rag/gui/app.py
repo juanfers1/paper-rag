@@ -26,8 +26,8 @@ import secrets
 from collections.abc import Callable, Mapping
 from pathlib import Path
 
-from fastapi import FastAPI
-from fastapi.responses import JSONResponse
+from fastapi import FastAPI, Request
+from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from markupsafe import Markup, escape
@@ -42,7 +42,7 @@ from paper_rag.db import (
     ProviderCallsRepo,
     ensure_bootstrap,
 )
-from paper_rag.errors import ConfigError
+from paper_rag.errors import ConfigError, PaperRagError
 from paper_rag.gui.deps import GuiDeps
 from paper_rag.gui.views import ask, browse, formalize, socratic
 from paper_rag.policy import PolicyEngine
@@ -118,6 +118,47 @@ def create_app(deps: GuiDeps) -> FastAPI:
     if deps.config.gui.csrf_required:
         app.add_middleware(CsrfMiddleware)
 
+    @app.exception_handler(PaperRagError)
+    @app.exception_handler(Exception)
+    async def paper_rag_exception_handler(request: Request, exc: Exception) -> HTMLResponse:
+        logger.exception("GUI request failed with exception: %s", exc)
+        ctx = _format_error_context(exc)
+
+        is_htmx = request.headers.get("HX-Request") == "true"
+        if is_htmx:
+            hint_html = (
+                f'<div style="margin-top:0.75rem; padding:0.75rem; background:var(--color-subtle); '
+                f'border-radius:var(--radius-sm); font-size:0.9rem;">'
+                f'<strong>💡 How to resolve:</strong> {ctx["hint"]}</div>'
+                if ctx.get("hint")
+                else ""
+            )
+            html_snippet = (
+                f'<div class="alert alert-error" style="border-left: 4px solid '
+                f'var(--color-danger); padding: 1.25rem; margin-top: 1rem;">'
+                f'<div style="font-weight:600; font-size:1.05rem; margin-bottom:0.5rem; '
+                f'display:flex; align-items:center; gap:0.5rem;">'
+                f'<span>{ctx["icon"]}</span> {ctx["title"]}</div>'
+                f'<p style="margin-bottom:0.5rem;">{escape(ctx["message"])}</p>'
+                f'{hint_html}'
+                f'</div>'
+            )
+            return HTMLResponse(content=html_snippet, status_code=400)
+
+        return templates.TemplateResponse(
+            request,
+            "error.html",
+            {
+                "title": ctx["title"],
+                "error_type": ctx["error_type"],
+                "icon": ctx["icon"],
+                "message": ctx["message"],
+                "hint": ctx["hint"],
+                "details": ctx["details"],
+            },
+            status_code=400,
+        )
+
     @app.get("/healthz", include_in_schema=False)
     def healthz() -> JSONResponse:
         return JSONResponse({"status": "ok"})
@@ -127,6 +168,82 @@ def create_app(deps: GuiDeps) -> FastAPI:
     app.include_router(socratic.router)
     app.include_router(formalize.router)
     return app
+
+
+def _format_error_context(exc: Exception) -> dict[str, str]:
+    msg = str(exc)
+    msg_lower = msg.lower()
+
+    key_terms = [
+        "api_key",
+        "api key",
+        "unauthorized",
+        "authentication",
+        "401",
+        "403",
+        "requires_api_key",
+    ]
+    if any(k in msg_lower for k in key_terms):
+        return {
+            "error_type": "🔑 API Key Missing",
+            "icon": "🔑",
+            "title": "Provider API Key Required",
+            "message": "An API key is required to contact the selected LLM provider.",
+            "hint": (
+                "Export your provider API key in your terminal session before "
+                "running paper-rag:<br>"
+                "<code>export OPENCODE_GO_API_KEY=your_key</code><br>"
+                "<code>export OPENAI_API_KEY=your_key</code><br>"
+                "<code>export ANTHROPIC_API_KEY=your_key</code><br>"
+                "or set credentials in your system environment."
+            ),
+            "details": msg,
+        }
+
+    lean_terms = ["lean_project_dir", "lake project", "lean-toolchain", "toolchain"]
+    if any(k in msg_lower for k in lean_terms):
+        return {
+            "error_type": "📐 Lean 4 Toolchain",
+            "icon": "📐",
+            "title": "Lean Project Not Configured",
+            "message": "Formalization and proof search require a pinned Lean 4 Lake project.",
+            "hint": (
+                'Set <code>formalization.lean_project_dir: "/path/to/lean-project"</code> '
+                "in your <code>config.yaml</code>."
+            ),
+            "details": msg,
+        }
+
+    conn_terms = ["timeout", "connection", "connect", "unreachable", "503", "502"]
+    if any(k in msg_lower for k in conn_terms):
+        return {
+            "error_type": "📡 Provider Connection Error",
+            "icon": "📡",
+            "title": "LLM Provider Connection Failed",
+            "message": "Could not establish a connection to the configured LLM provider service.",
+            "hint": "Check your network connection, proxy settings, or local server base URL.",
+            "details": msg,
+        }
+
+    budget_terms = ["budget", "cost cap", "quota", "limit exceeded"]
+    if any(k in msg_lower for k in budget_terms):
+        return {
+            "error_type": "💰 Cost Budget Exceeded",
+            "icon": "💰",
+            "title": "Session Cost Cap Reached",
+            "message": "The cost budget limit for this session has been reached.",
+            "hint": "Increase cost limit in <code>config.yaml</code> or reset session parameters.",
+            "details": msg,
+        }
+
+    return {
+        "error_type": "⚠️ Application Error",
+        "icon": "⚠️",
+        "title": exc.__class__.__name__,
+        "message": msg or "An unexpected error occurred during request processing.",
+        "hint": "Verify input parameters or check system logs for diagnostic details.",
+        "details": msg,
+    }
 
 
 class CsrfMiddleware:

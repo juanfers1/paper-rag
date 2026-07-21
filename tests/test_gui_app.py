@@ -1036,3 +1036,21 @@ def test_formalize_lean_block_renders_sorry_highlight(gui_deps: GuiDeps) -> None
     assert '<mark class="sorry-tag">sorry</mark>' in generate.text
     # The tag must be markup, not escaped text
     assert "&lt;mark" not in generate.text
+
+
+def test_gui_error_page_renders_friendly_api_key_card(gui_deps: GuiDeps) -> None:
+    """Uncaught exceptions and ProviderErrors render a user-friendly HTML error card."""
+    from paper_rag.errors import ProviderError
+
+    app = create_app(gui_deps)
+
+    @app.get("/test-error")
+    def _error_route() -> None:
+        raise ProviderError("opencode-go requires_api_key: missing OPENCODE_GO_API_KEY")
+
+    client = TestClient(app)
+    response = client.get("/test-error")
+    assert response.status_code == 400
+    assert "Provider API Key Required" in response.text
+    assert "Export your provider API key" in response.text
+    assert "OPENCODE_GO_API_KEY" in response.text
