@@ -368,15 +368,50 @@ class CsrfMiddleware:
             return None
 
     async def _send_error(self, send: Send, status: int, message: str) -> None:
-        import json
-
-        body = json.dumps({"error": message}).encode("utf-8")
+        html_str = (
+            '<!doctype html><html lang="en"><head><meta charset="utf-8">'
+            '<meta name="viewport" content="width=device-width, initial-scale=1">'
+            '<title>paper-rag · Security Error</title>'
+            '<link rel="stylesheet" href="/static/styles.css"></head>'
+            '<body style="background:var(--color-bg, #0b0f19); color:var(--color-text, #e2e8f0); '
+            'font-family:sans-serif; padding:2rem; display:flex; align-items:center; '
+            'justify-content:center; min-height:80vh;">'
+            '<div class="card" style="max-width:520px; width:100%; '
+            'background:var(--color-surface, #141b2d); '
+            'border-left:4px solid var(--color-danger, #f87171); border-radius:12px; '
+            'padding:1.75rem; box-shadow:0 10px 30px rgba(0,0,0,0.5); '
+            'border:1px solid var(--color-border, #1e293b);">'
+            '<div style="display:flex; align-items:center; gap:0.5rem; margin-bottom:0.75rem;">'
+            '<span style="background:rgba(239,68,68,0.15); color:var(--color-danger, #f87171); '
+            'padding:0.2rem 0.6rem; border-radius:12px; font-size:0.75rem; font-weight:600; '
+            'text-transform:uppercase; letter-spacing:0.05em;">Security</span>'
+            '</div>'
+            '<h2 style="margin-top:0; color:var(--color-text, #f87171); display:flex; '
+            'align-items:center; gap:0.5rem; font-size:1.25rem;">🔒 Security Request Rejected</h2>'
+            f'<p style="color:var(--color-text-muted, #94a3b8); margin-bottom:1rem; '
+            f'font-size:0.95rem;">{escape(message)}</p>'
+            '<div style="margin-top:1rem; padding:0.85rem; '
+            'background:var(--color-subtle, #0f172a); '
+            'border-radius:8px; font-size:0.88rem; border:1px solid var(--color-border, #1e293b);">'
+            '<strong style="color:var(--color-accent, #60a5fa);">💡 How to resolve:</strong>'
+            '<p style="margin-top:0.35rem; margin-bottom:0; color:var(--color-text, #cbd5e1);">'
+            'Please refresh the page and resubmit your action. '
+            'If uploading a file, verify the page was loaded directly from loopback.</p>'
+            '</div>'
+            '<div style="margin-top:1.5rem; display:flex; gap:0.75rem;">'
+            '<a href="javascript:history.back()" class="button" '
+            'style="display:inline-flex; align-items:center; gap:0.35rem;">← Go Back</a>'
+            '<a href="/" class="button button-primary">Return to Workbench</a>'
+            '</div>'
+            '</div></body></html>'
+        )
+        body = html_str.encode("utf-8")
         await send(
             {
                 "type": "http.response.start",
                 "status": status,
                 "headers": [
-                    (b"content-type", b"application/json"),
+                    (b"content-type", b"text/html; charset=utf-8"),
                     (b"content-length", str(len(body)).encode("utf-8")),
                 ],
             }
