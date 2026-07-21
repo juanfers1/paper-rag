@@ -9,11 +9,11 @@ from __future__ import annotations
 import logging
 import re
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass, field
-from typing import Sequence
 
-from paper_rag.formalization.lean import CompileRequest, CompileResult, LeanCompiler
-from paper_rag.providers import GenerationRequest, LLMProvider
+from paper_rag.formalization.lean import CompileRequest, LeanCompiler
+from paper_rag.providers import GenerationRequest, LLMProvider, Message
 
 logger = logging.getLogger(__name__)
 
@@ -46,9 +46,6 @@ def extract_lean_code(text: str) -> str:
     if match:
         return match.group(1).strip()
     return text.strip()
-
-
-from paper_rag.providers.models import GenerationRequest, Message
 
 
 class ProofSearchEngine:
@@ -114,7 +111,10 @@ class ProofSearchEngine:
         ):
             total_duration = int((time.perf_counter() - start_time) * 1000)
             return ProofSearchResult(
-                success=True, final_code=current_code, steps=steps, total_duration_ms=total_duration
+                success=True,
+                final_code=current_code,
+                steps=steps,
+                total_duration_ms=total_duration,
             )
 
         # Iterative search loop
@@ -131,8 +131,8 @@ class ProofSearchEngine:
                 task="formalization",
                 system=(
                     "You are an expert Lean 4 formal prover. "
-                    "Your goal is to replace `by sorry` with valid Lean 4 tactics or a complete proof "
-                    "that closes all goals without using `sorry`."
+                    "Your goal is to replace `by sorry` with valid Lean 4 tactics or a "
+                    "complete proof that closes all goals without using `sorry`."
                 ),
                 messages=[Message(role="user", content=prompt)],
                 params={"temperature": 0.2},
@@ -157,7 +157,9 @@ class ProofSearchEngine:
             if "theorem " in tactic_code or "import " in tactic_code:
                 candidate_code = tactic_code
             else:
-                candidate_code = re.sub(r"\bby\s+sorry\b", f"by {tactic_code}", current_code, count=1)
+                candidate_code = re.sub(
+                    r"\bby\s+sorry\b", f"by {tactic_code}", current_code, count=1
+                )
                 if candidate_code == current_code:
                     candidate_code = current_code.replace("sorry", tactic_code, 1)
 
@@ -218,10 +220,11 @@ class ProofSearchEngine:
             parts.append(f"Lean 4 Compiler Output:\n```\n{compiler_output}\n```")
         parts.append(f"Unsolved Goals Count: {unsolved_goals}")
         if premises:
-            parts.append("Relevant Mathlib Premises / Tactics:\n" + "\n".join(f"- {p}" for p in premises))
+            premise_list = "\n".join(f"- {p}" for p in premises)
+            parts.append(f"Relevant Mathlib Premises / Tactics:\n{premise_list}")
 
         parts.append(
-            "Please provide a complete Lean 4 proof or candidate tactic sequence to close the goal. "
-            "Respond inside a ```lean ... ``` code block."
+            "Please provide a complete Lean 4 proof or candidate tactic sequence "
+            "to close the goal. Respond inside a ```lean ... ``` code block."
         )
         return "\n\n".join(parts)

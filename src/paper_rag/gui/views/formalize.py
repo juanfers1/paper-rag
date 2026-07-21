@@ -498,7 +498,9 @@ def formalize_search(
     session_data = _session_row(deps, session_id)
     gen = session_data.get("generated_statement")
     if not gen or not gen.get("lean_source"):
-        return _render_session_view(request, deps, session_id, error="No Lean statement generated to search.")
+        return _render_session_view(
+            request, deps, session_id, error="No Lean statement generated to search."
+        )
 
     connection = deps.database.connect()
     sessions = FormalizationSessionsRepo(connection)
@@ -511,7 +513,10 @@ def formalize_search(
 
     if form_deps.config.formalization.lean_project_dir is None:
         return _render_session_view(
-            request, deps, session_id, error="LeanProjectNotConfigured: lean_project_dir must point to a pinned Lake project"
+            request,
+            deps,
+            session_id,
+            error="LeanProjectNotConfigured: lean_project_dir must point to a pinned Lake project",
         )
 
     compiler = deps.lean_compiler()

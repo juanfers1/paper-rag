@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from paper_rag.formalization.sandbox import FakeLeanCompiler
 from paper_rag.formalization.search import ProofSearchEngine, extract_lean_code
-from paper_rag.providers import GenerationRequest, GenerationResult, LLMProvider
+from paper_rag.providers import GenerationRequest, GenerationResult
 
 
 class MockTacticProvider:
