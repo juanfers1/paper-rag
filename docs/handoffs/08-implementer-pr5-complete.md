@@ -53,6 +53,12 @@ Verified in `/Users/juanfers1/paper-rag` on Python 3.12.13:
    unset, a `_PlaceholderCompiler` is passed to `elaborate_statement` so the fail-closed
    path inside the engine (which sets `LeanProjectNotConfigured`) is reached, preserving
    PR-4 behavior byte-identical.
+8. **`env` parameter on `run_server`/`_build_deps`** (planner review fix): the GUI
+   registry now receives `secret_values` computed from `env` exactly as the CLI does
+   (`env.get(config.api_key_env_for(name), "")` for each provider), restoring API-key
+   redaction parity. The original `secret_values=[]` dropped redaction; this fix threads
+   the env through the `client_factory` seam without `gui/` importing the
+   provider-construction helper.
 
 ## Frozen PR-0…PR-4 guards (byte-identical, untouched)
 

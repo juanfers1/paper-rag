@@ -135,8 +135,9 @@ class CsrfMiddleware:
                 body_chunks.append(message.get("body", b""))
                 more_body = message.get("more_body", False)
             else:
-                # Pass through non-request messages (e.g. http.disconnect)
-                await send(message)
+                # Mid-request disconnect (http.disconnect): the client is gone; stop
+                # processing without sending anything (sending a receive-side message
+                # back through send() would be a protocol error).
                 return
         body = b"".join(body_chunks)
 
@@ -238,15 +239,20 @@ def _build_deps(
     *,
     project_dir: Path,
     client_factory: ClientFactory,
+    env: Mapping[str, str],
     embedder: Embedder | None = None,
 ) -> GuiDeps:
     """Build ``GuiDeps`` from config + a caller-supplied client factory.
 
     Mirrors ``cli.py::Runtime`` wiring without importing provider clients (ADR-040). The
     ``client_factory`` is the only seam through which provider transports enter the GUI.
+    ``env`` supplies the API-key values used for redaction parity with the CLI
+    (``secret_values`` in ``ProviderRegistry``); it is never logged or persisted.
     """
     db_path = _resolve_path(config.paths.db, project_dir)
     chroma_path = _resolve_path(config.paths.chroma, project_dir)
+    # check_same_thread=False: FastAPI serves requests in a worker thread. Safe under
+    # single-user loopback with WAL mode and serialized writes; not built for concurrency.
     database = Database(db_path, check_same_thread=False)
     database.migrate()
     connection = database.connect()
@@ -265,6 +271,11 @@ def _build_deps(
     def provider_factory(prompt_version: str, selected_config: AppConfig) -> ProviderRegistry:
         clients = client_factory(selected_config)
         conn = database.connect()
+        # Redaction parity with cli.py::Runtime.registry — the same secret values flow
+        # into ProviderRegistry so provider errors/text are redacted before persistence.
+        secret_values = [
+            env.get(selected_config.api_key_env_for(name), "") for name in selected_config.providers
+        ]
         return ProviderRegistry(
             selected_config,
             JobsRepo(conn),
@@ -272,7 +283,7 @@ def _build_deps(
             clients,
             project_id=project_id,
             prompt_version=prompt_version,
-            secret_values=[],
+            secret_values=secret_values,
         )
 
     return GuiDeps(
@@ -292,6 +303,7 @@ def run_server(
     *,
     project_dir: Path,
     client_factory: ClientFactory,
+    env: Mapping[str, str],
     host: str | None = None,
     port: int | None = None,
     embedder: Embedder | None = None,
@@ -305,6 +317,7 @@ def run_server(
         config,
         project_dir=project_dir,
         client_factory=client_factory,
+        env=env,
         embedder=embedder,
     )
     app = create_app(deps)

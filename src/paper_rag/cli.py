@@ -1391,6 +1391,7 @@ def gui_command(
         runtime.config,
         project_dir=runtime.config_path.parent,
         client_factory=client_factory,
+        env=runtime.env,
         host=selected_host,
         port=selected_port,
     )
