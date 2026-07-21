@@ -1,0 +1,26 @@
+{% extends "base.html" %}
+{% block title %}{{ title }}{% endblock %}
+{% block content %}
+<section class="card">
+  <h1>Formalization sessions</h1>
+  {% if sessions %}
+  <table>
+    <thead><tr><th>Session</th><th>Status</th><th>Statement</th><th>Collection</th></tr></thead>
+    <tbody>
+    {% for s in sessions %}
+    <tr>
+      <td><a href="/formalize/{{ s.id }}">{{ s.id[:8] }}…</a></td>
+      <td>{{ s.status }}</td>
+      <td>{{ s.statement[:80] }}{% if s.statement|length > 80 %}…{% endif %}</td>
+      <td>{{ s.collection }}</td>
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  <p class="lede">{{ sessions|length }} session{{ "" if sessions|length == 1 else "s" }}</p>
+  {% else %}
+  <p class="placeholder">No formalization sessions yet.</p>
+  {% endif %}
+</section>
+<p><a href="/formalize/start" class="button-primary">Start a new session →</a></p>
+{% endblock %}

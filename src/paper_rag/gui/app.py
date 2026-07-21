@@ -34,7 +34,7 @@ from paper_rag.db import (
 )
 from paper_rag.errors import ConfigError
 from paper_rag.gui.deps import GuiDeps
-from paper_rag.gui.views import ask, browse, socratic
+from paper_rag.gui.views import ask, browse, formalize, socratic
 from paper_rag.policy import PolicyEngine
 from paper_rag.providers import LLMProvider, ProviderRegistry
 from paper_rag.retrieval import (
@@ -74,6 +74,7 @@ def create_app(deps: GuiDeps) -> FastAPI:
     app.include_router(browse.router)
     app.include_router(ask.router)
     app.include_router(socratic.router)
+    app.include_router(formalize.router)
     return app
 
 

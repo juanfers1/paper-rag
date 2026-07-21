@@ -1,0 +1,85 @@
+{% extends "base.html" %}
+{% block title %}{{ title }}{% endblock %}
+{% block content %}
+<section class="card">
+  <h1>Formalization session</h1>
+  <p class="lede"><code>{{ session.session_id }}</code></p>
+  {% if error %}<p class="alert alert-error">{{ error }}</p>{% endif %}
+  {% if session.error_code %}
+  <div class="alert alert-error">
+    <strong>FAILED: {{ session.error_code }}</strong>
+    <p>{{ session.error_message }}</p>
+  </div>
+  {% endif %}
+  <dl class="provenance">
+    <dt>Status</dt><dd>{{ session.status }}</dd>
+    <dt>Statement</dt><dd>{{ session.statement_text }}</dd>
+    <dt>Collection</dt><dd>{{ session.collection }}</dd>
+    {% if session.toolchain_id %}<dt>Toolchain</dt><dd><code>{{ session.toolchain_id }}</code></dd>{% endif %}
+  </dl>
+</section>
+
+{% if session.interpretation %}
+<section class="card">
+  <h2>Interpretation</h2>
+  <pre>{{ session.interpretation | tojson(indent=2) }}</pre>
+  {% if session.status == "INTERPRETATION_PROPOSED" %}
+  <details>
+    <summary>Confirm interpretation (ADR-034 mandatory)</summary>
+    <p class="placeholder">Optional: paste an edited interpretation JSON to override the proposal.</p>
+    <form method="post" action="/formalize/{{ session.session_id }}/confirm">
+      <p>
+        <label for="edit_json">Edited interpretation JSON (optional)</label>
+        <textarea id="edit_json" name="edit_json" rows="6"></textarea>
+      </p>
+      <button type="submit" class="button-primary">Confirm interpretation →</button>
+    </form>
+  </details>
+  {% endif %}
+</section>
+{% endif %}
+
+{% if session.generated_statement %}
+<section class="card">
+  <h2>Generated Lean statement</h2>
+  <pre>{{ session.generated_statement.lean_source }}</pre>
+  {% if session.status == "STATEMENT_GENERATED" %}
+  <form method="post" action="/formalize/{{ session.session_id }}/elaborate" style="display:inline">
+    <button type="submit" class="button-primary">Elaborate in sandbox →</button>
+  </form>
+  <p class="placeholder">Runs the F3 sandbox (no model call; Lean subprocess only).</p>
+  {% endif %}
+</section>
+{% endif %}
+
+{% if session.compiler_runs %}
+<section class="card">
+  <h2>Compiler runs</h2>
+  <table>
+    <thead><tr><th>Run</th><th>Job</th><th>Exit</th><th>Timeout</th><th>Target</th><th>Duration ms</th></tr></thead>
+    <tbody>
+    {% for run in session.compiler_runs %}
+    <tr>
+      <td><code>{{ run.id }}</code></td>
+      <td><code>{{ run.job_id }}</code></td>
+      <td>{{ run.exit_code }}</td>
+      <td>{{ "yes" if run.timed_out else "no" }}</td>
+      <td>{{ "yes" if run.target_declaration_exists else "no" }}</td>
+      <td>{{ run.duration_ms }}</td>
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</section>
+{% endif %}
+
+{% if session.status == "INTERPRETATION_CONFIRMED" and not session.generated_statement %}
+<section class="card">
+  <h2>Generate statement</h2>
+  <form method="post" action="/formalize/{{ session.session_id }}/generate/preview">
+    <button type="submit">Preview cost →</button>
+  </form>
+</section>
+{% endif %}
+<p><a href="/formalize">← Back to sessions</a></p>
+{% endblock %}

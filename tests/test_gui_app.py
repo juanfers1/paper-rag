@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -13,6 +14,7 @@ from paper_rag.core import (
     ingest_pdf,
 )
 from paper_rag.db import Database, JobsRepo, ProviderCallsRepo, ensure_bootstrap
+from paper_rag.formalization import FakeLeanCompiler
 from paper_rag.gui import GuiDeps, create_app
 from paper_rag.policy import PolicyEngine
 from paper_rag.providers import (
@@ -43,6 +45,25 @@ class GUIProvider:
         if request.task == "proof_guidance":
             # A valid N1 hint: a question, not a technique name or proof step.
             text = "What broad area does the goal suggest?"
+        elif request.task == "formalization":
+            step = request.metadata.get("formalization_step")
+            if step == "interpretation":
+                text = json.dumps(
+                    {
+                        "informal_statement": "Every finite subgroup of F* is cyclic.",
+                        "hypotheses": ["G is a finite subgroup of F*"],
+                        "conclusion": "G is cyclic",
+                        "math_objects": ["field", "subgroup"],
+                    }
+                )
+            elif step == "statement_generation":
+                text = (
+                    "```lean\n"
+                    "theorem finite_subgroup_cyclic (G : Type*) [Group G] : True := by sorry\n"
+                    "```"
+                )
+            else:
+                text = "(fake formalization)"
         else:
             text = "(fake answer)"
         return GenerationResult(
@@ -592,3 +613,174 @@ def test_socratic_guard_violation_renders_refusal(tmp_path: Path) -> None:
     assert "Withheld" in response.text
     # The violating hint text must NOT be shown; only the safe refusal
     assert "Use induction immediately" not in response.text
+
+
+# --- F5: Formalization surface (ADR-034 mandatory confirm + ADR-039) ---------------
+
+
+def test_formalize_list_empty(gui_deps: GuiDeps) -> None:
+    client = TestClient(create_app(gui_deps))
+    response = client.get("/formalize")
+    assert response.status_code == 200
+    assert "No formalization sessions yet" in response.text
+
+
+def test_formalize_start_form_renders(gui_deps: GuiDeps) -> None:
+    client = TestClient(create_app(gui_deps))
+    response = client.get("/formalize/start")
+    assert response.status_code == 200
+    assert 'name="statement"' in response.text
+
+
+def test_formalize_full_flow_with_fake_lean_compiler(tmp_path: Path) -> None:
+    """F5: start -> confirm -> generate -> elaborate with FakeLeanCompiler."""
+    lean_project = tmp_path / "lean-project"
+    lean_project.mkdir()
+    (lean_project / "lean-toolchain").write_text("leanprover/lean4:v4.25.0")
+    (lean_project / "lake-manifest.json").write_text('{"packages": []}')
+
+    config_path = tmp_path / "config_formalize.yaml"
+    config_path.write_text(
+        f"""
+providers:
+  fake: {{type: openai-compatible, base_url: http://localhost:1/v1, requires_api_key: false}}
+models:
+  fake/model: {{provider: fake, retention_class: local-only}}
+tasks:
+  ask: {{models: [fake/model]}}
+  proof_guidance: {{models: [fake/model]}}
+  formalization: {{models: [fake/model], require_tool_execution: false}}
+  evaluation: {{fallback_disabled: true}}
+collections:
+  public-papers: {{visibility: public}}
+chunking: {{size: 220, overlap: 30}}
+retrieval: {{top_k: 5, embedder: test-hash}}
+formalization:
+  lean_project_dir: {lean_project}
+paths:
+  db: {tmp_path / "data_f.sqlite3"}
+  chroma: {tmp_path / "chroma_f"}
+  raw_pdfs: {tmp_path / "raw_f"}
+  golden: {tmp_path / "golden_f"}
+  reports: {tmp_path / "reports_f"}
+"""
+    )
+    config = AppConfig.load(config_path, env={})
+    database = Database(tmp_path / "data_f.sqlite3", check_same_thread=False)
+    database.migrate()
+    connection = database.connect()
+    ids = ensure_bootstrap(connection, config)
+    project_id = str(ids["project_id"])
+    embedder = DeterministicHashEmbedder()
+    store = VectorStore(tmp_path / "chroma_f", embedder, fts=ChunkFtsIndex(connection))
+    statements_index = EmbeddingIndex(tmp_path / "chroma_f", embedder, STATEMENTS_COLLECTION)
+    cards_index = EmbeddingIndex(tmp_path / "chroma_f", embedder, TECHNIQUE_CARDS_COLLECTION)
+    engine = PolicyEngine(config)
+
+    def provider_factory(prompt_version: str, selected_config: AppConfig) -> ProviderRegistry:
+        conn = database.connect()
+        return ProviderRegistry(
+            selected_config,
+            JobsRepo(conn),
+            ProviderCallsRepo(conn),
+            {"fake": GUIProvider()},
+            project_id=project_id,
+            prompt_version=prompt_version,
+            retry=RetryPolicy(max_attempts=1),
+        )
+
+    deps = GuiDeps(
+        config=config,
+        engine=engine,
+        provider_factory=provider_factory,
+        database=database,
+        store=store,
+        statements_index=statements_index,
+        cards_index=cards_index,
+        project_id=project_id,
+    )
+    # Inject the FakeLeanCompiler so elaborate_statement works without a real toolchain.
+    object.__setattr__(deps, "lean_compiler", lambda: FakeLeanCompiler())
+
+    client = TestClient(create_app(deps))
+
+    # 1. Start: preview then confirm
+    preview = client.post(
+        "/formalize/start/preview",
+        data={"statement": "Every finite subgroup of F* is cyclic.", "collection": ""},
+    )
+    assert preview.status_code == 200
+    assert "Cost preview" in preview.text
+
+    start = client.post(
+        "/formalize/start",
+        data={
+            "statement": "Every finite subgroup of F* is cyclic.",
+            "collection": "",
+            "confirmed": "on",
+        },
+    )
+    assert start.status_code == 200
+    assert "INTERPRETATION_PROPOSED" in start.text
+    assert "Confirm interpretation" in start.text
+    # Extract session_id
+    import re
+
+    match = re.search(r"/formalize/([a-f0-9-]+)", start.text)
+    assert match is not None
+    session_id = match.group(1)
+
+    # 2. Confirm interpretation (ADR-034 mandatory)
+    confirm = client.post(f"/formalize/{session_id}/confirm", data={})
+    assert confirm.status_code == 200
+    assert "INTERPRETATION_CONFIRMED" in confirm.text
+    assert "Generate statement" in confirm.text
+
+    # 3. Generate statement: preview then confirm
+    gen_preview = client.post(f"/formalize/{session_id}/generate/preview", data={})
+    assert gen_preview.status_code == 200
+    assert "Cost preview" in gen_preview.text
+
+    generate = client.post(
+        f"/formalize/{session_id}/generate",
+        data={"confirmed": "on"},
+    )
+    assert generate.status_code == 200
+    assert "STATEMENT_GENERATED" in generate.text
+    assert "sorry" in generate.text
+    assert "Elaborate in sandbox" in generate.text
+
+    # 4. Elaborate (FakeLeanCompiler returns a successful compile)
+    elaborate = client.post(f"/formalize/{session_id}/elaborate", data={})
+    assert elaborate.status_code == 200
+    assert "STATEMENT_ELABORATED" in elaborate.text
+    assert "Compiler runs" in elaborate.text
+
+
+def test_formalize_elaborate_fails_closed_without_lean_project_dir(gui_deps: GuiDeps) -> None:
+    """F5: elaborate fails closed (LeanProjectNotConfigured) when lean_project_dir is unset."""
+    client = TestClient(create_app(gui_deps))
+    # Start + confirm + generate to reach STATEMENT_GENERATED
+    start = client.post(
+        "/formalize/start",
+        data={"statement": "Every finite subgroup of F* is cyclic.", "confirmed": "on"},
+    )
+    assert start.status_code == 200
+    import re
+
+    match = re.search(r"/formalize/([a-f0-9-]+)", start.text)
+    assert match is not None
+    session_id = match.group(1)
+
+    confirm = client.post(f"/formalize/{session_id}/confirm", data={})
+    assert confirm.status_code == 200
+
+    generate = client.post(f"/formalize/{session_id}/generate", data={"confirmed": "on"})
+    assert generate.status_code == 200
+    assert "STATEMENT_GENERATED" in generate.text
+
+    # Elaborate should fail closed because gui_deps fixture has no lean_project_dir
+    elaborate = client.post(f"/formalize/{session_id}/elaborate", data={})
+    assert elaborate.status_code == 200
+    assert "FAILED" in elaborate.text
+    assert "LeanProjectNotConfigured" in elaborate.text
