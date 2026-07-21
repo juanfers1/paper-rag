@@ -85,28 +85,31 @@ def create_app(deps: GuiDeps) -> FastAPI:
     app.mount("/static", StaticFiles(directory=str(_STATIC_DIR)), name="static")
     templates = Jinja2Templates(directory=str(_TEMPLATES_DIR))
     cfg = deps.config
-    gui_cfg = cfg.gui
-    retrieval_cfg = cfg.retrieval
-    formalize_cfg = cfg.formalization
+    gui_cfg = getattr(cfg, "gui", None)
+    retrieval_cfg = getattr(cfg, "retrieval", None)
+    formalize_cfg = getattr(cfg, "formalization", None)
 
     # Expose GUI toggles to every template (base.html uses them for nav).
-    templates.env.globals["enable_socratic"] = gui_cfg.enable_socratic
-    templates.env.globals["enable_formalize"] = gui_cfg.enable_formalize
+    templates.env.globals["enable_socratic"] = getattr(gui_cfg, "enable_socratic", True)
+    templates.env.globals["enable_formalize"] = getattr(gui_cfg, "enable_formalize", True)
     # Workbench inspector context (right sidebar): static, config-derived defaults. These
     # are display-only — routing/retrieval policy is owned by config.yaml; wiring them to
     # the backend would change route signatures, which the GUI contract forbids.
+    models_dict = getattr(cfg, "models", {})
     templates.env.globals["gui_models"] = [
-        {"id": model_id, "sampling": model.sampling_parameters}
-        for model_id, model in cfg.models.items()
+        {"id": model_id, "sampling": getattr(model, "sampling_parameters", True)}
+        for model_id, model in models_dict.items()
     ]
-    ask_task = cfg.tasks.get("ask")
-    templates.env.globals["gui_ask_chain"] = (
-        list(ask_task.models) if ask_task is not None else []
+    tasks_dict = getattr(cfg, "tasks", {})
+    ask_task = tasks_dict.get("ask")
+    ask_models = getattr(ask_task, "models", []) if ask_task is not None else []
+    templates.env.globals["gui_ask_chain"] = list(ask_models)
+    templates.env.globals["gui_top_k"] = getattr(retrieval_cfg, "top_k", 5)
+    templates.env.globals["gui_retrieval_mode"] = getattr(retrieval_cfg, "mode", "baseline")
+    templates.env.globals["gui_lean_toolchain"] = getattr(formalize_cfg, "lean_toolchain", "")
+    templates.env.globals["gui_lean_ready"] = (
+        getattr(formalize_cfg, "lean_project_dir", None) is not None
     )
-    templates.env.globals["gui_top_k"] = retrieval_cfg.top_k
-    templates.env.globals["gui_retrieval_mode"] = retrieval_cfg.mode
-    templates.env.globals["gui_lean_toolchain"] = formalize_cfg.lean_toolchain
-    templates.env.globals["gui_lean_ready"] = formalize_cfg.lean_project_dir is not None
     templates.env.filters["lean_highlight"] = _lean_highlight
 
     # ADR-039 + §Q4: per-process CSRF token. Generated once per process, embedded in every
@@ -118,9 +121,9 @@ def create_app(deps: GuiDeps) -> FastAPI:
     app.state.deps = deps
     app.state.templates = templates
     app.state.csrf_token = csrf_token
-    app.state.csrf_required = gui_cfg.csrf_required
+    app.state.csrf_required = getattr(gui_cfg, "csrf_required", True)
 
-    if gui_cfg.csrf_required:
+    if getattr(gui_cfg, "csrf_required", True):
         app.add_middleware(CsrfMiddleware)
 
     @app.exception_handler(PaperRagError)
