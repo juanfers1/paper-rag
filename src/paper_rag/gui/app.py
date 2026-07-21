@@ -1,0 +1,328 @@
+"""FastAPI factory for the thin web GUI (ADR-036, ADR-040).
+
+``create_app(deps)`` is a pure factory: it wires routes, a Jinja2 template environment, and
+a static-files mount against the already-built ``GuiDeps``. It performs no network or DB
+side effects at import or call time. ``run_server(config, *, env, project_dir,
+client_factory, ...)`` is the operator entry point: it builds ``GuiDeps`` (mirroring
+``cli.py::Runtime``) and launches uvicorn on the loopback address validated by the CLI
+command.
+
+ADR-040: ``gui/`` never imports the provider-construction helper or any provider SDK
+client. Provider transports are constructed by the caller-supplied ``client_factory``
+(built in ``cli.py``, which is exempt from the provider-ban invariant, exactly as it
+builds the registry for every other CLI command).
+
+ADR-039 + §Q4: CSRF protection is enabled when ``config.gui.csrf_required`` is true (the
+default). A per-process token is generated in ``create_app`` and embedded in every POST
+form as a hidden ``csrf_token`` field (exposed as a Jinja2 global). A Starlette middleware
+validates the token and the ``Origin`` header on every state-changing request. Even a
+loopback port is reachable by other local processes/pages, so the token is not optional.
+"""
+
+from __future__ import annotations
+
+import logging
+import secrets
+from collections.abc import Callable, Mapping
+from pathlib import Path
+
+from fastapi import FastAPI
+from fastapi.responses import JSONResponse
+from fastapi.staticfiles import StaticFiles
+from fastapi.templating import Jinja2Templates
+from starlette.requests import Request as StarletteRequest
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
+
+from paper_rag.config import AppConfig
+from paper_rag.core import Embedder, SentenceTransformerEmbedder, VectorStore
+from paper_rag.db import (
+    Database,
+    JobsRepo,
+    ProviderCallsRepo,
+    ensure_bootstrap,
+)
+from paper_rag.errors import ConfigError
+from paper_rag.gui.deps import GuiDeps
+from paper_rag.gui.views import ask, browse, formalize, socratic
+from paper_rag.policy import PolicyEngine
+from paper_rag.providers import LLMProvider, ProviderRegistry
+from paper_rag.retrieval import (
+    STATEMENTS_COLLECTION,
+    TECHNIQUE_CARDS_COLLECTION,
+    ChunkFtsIndex,
+    EmbeddingIndex,
+)
+
+logger = logging.getLogger(__name__)
+
+_PACKAGE_DIR = Path(__file__).resolve().parent
+_TEMPLATES_DIR = _PACKAGE_DIR / "templates"
+_STATIC_DIR = _PACKAGE_DIR / "static"
+
+_LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
+
+# Client factory seam: (config) -> {provider_name: LLMProvider}. Built by the CLI (which
+# is exempt from the provider-ban invariant) and injected here so the GUI package never
+# imports the provider-construction helper or any provider SDK client (ADR-040).
+ClientFactory = Callable[[AppConfig], Mapping[str, LLMProvider]]
+
+
+def create_app(deps: GuiDeps) -> FastAPI:
+    """Pure factory: routes + templates + static mount over ``deps``. No side effects."""
+    app = FastAPI(title="paper-rag GUI", docs_url=None, redoc_url=None, openapi_url=None)
+    app.mount("/static", StaticFiles(directory=str(_STATIC_DIR)), name="static")
+    templates = Jinja2Templates(directory=str(_TEMPLATES_DIR))
+    # Expose GUI toggles to every template (base.html uses them for nav).
+    templates.env.globals["enable_socratic"] = deps.config.gui.enable_socratic
+    templates.env.globals["enable_formalize"] = deps.config.gui.enable_formalize
+
+    # ADR-039 + §Q4: per-process CSRF token. Generated once per process, embedded in every
+    # POST form as a hidden field, validated by the middleware below. Exposed as a Jinja2
+    # global so templates can render it without each route passing it explicitly.
+    csrf_token = secrets.token_hex(32)
+    templates.env.globals["csrf_token"] = csrf_token
+
+    app.state.deps = deps
+    app.state.templates = templates
+    app.state.csrf_token = csrf_token
+    app.state.csrf_required = deps.config.gui.csrf_required
+
+    if deps.config.gui.csrf_required:
+        app.add_middleware(CsrfMiddleware)
+
+    @app.get("/healthz", include_in_schema=False)
+    def healthz() -> JSONResponse:
+        return JSONResponse({"status": "ok"})
+
+    app.include_router(browse.router)
+    app.include_router(ask.router)
+    app.include_router(socratic.router)
+    app.include_router(formalize.router)
+    return app
+
+
+class CsrfMiddleware:
+    """Pure ASGI CSRF middleware (preserves request body for re-reading).
+
+    GET/HEAD/OPTIONS pass through (ADR-039: GET is pure). POST/PUT/PATCH/DELETE require:
+    1. ``csrf_token`` form field matching ``app.state.csrf_token``.
+    2. ``Origin`` header matching the loopback host (same-origin check), when present.
+    Mismatches return 403. The request body is buffered so the route handler's
+    ``Form(...)`` parameters still work after the middleware reads the form.
+    """
+
+    _SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
+
+    def __init__(self, app: ASGIApp) -> None:
+        self._app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http" or scope.get("method") not in (
+            "POST",
+            "PUT",
+            "PATCH",
+            "DELETE",
+        ):
+            await self._app(scope, receive, send)
+            return
+
+        # Buffer the request body so it can be re-read by the route handler.
+        body_chunks: list[bytes] = []
+        more_body = True
+        while more_body:
+            message = await receive()
+            if message["type"] == "http.request":
+                body_chunks.append(message.get("body", b""))
+                more_body = message.get("more_body", False)
+            else:
+                # Mid-request disconnect (http.disconnect): the client is gone; stop
+                # processing without sending anything (sending a receive-side message
+                # back through send() would be a protocol error).
+                return
+        body = b"".join(body_chunks)
+
+        # Parse the CSRF token from the buffered body (urlencoded form data).
+        token = self._extract_csrf_token(body, scope)
+        # Access the per-process token from the FastAPI app's state.
+        app = scope.get("app")
+        if app is None or not hasattr(app, "state") or not hasattr(app.state, "csrf_token"):
+            await self._send_error(send, 500, "CSRF token not configured")
+            return
+        expected = app.state.csrf_token
+        if not app.state.csrf_required:
+            # CSRF disabled in config; pass through with replayed body.
+            await self._app(scope, self._make_replay_receive(body), send)
+            return
+
+        # Same-origin check
+        request = StarletteRequest(scope)
+        origin = request.headers.get("origin")
+        if origin is not None:
+            host = request.url.hostname or "127.0.0.1"
+            port = request.url.port
+            expected_authority = (
+                f"{host}:{port}"
+                if port is not None and port != (443 if request.url.scheme == "https" else 80)
+                else host
+            )
+            if origin not in (
+                f"http://{expected_authority}",
+                f"https://{expected_authority}",
+            ):
+                await self._send_error(send, 403, "cross-origin request blocked")
+                return
+
+        if token != expected:
+            await self._send_error(send, 403, "invalid or missing CSRF token")
+            return
+
+        # Replace receive with a callable that re-emits the buffered body.
+        await self._app(scope, self._make_replay_receive(body), send)
+
+    def _make_replay_receive(self, body: bytes):  # type: ignore[no-untyped-def]
+        """Return a receive callable that re-emits the buffered body once."""
+        body_sent = False
+
+        async def replay_receive() -> Message:
+            nonlocal body_sent
+            if not body_sent:
+                body_sent = True
+                return {"type": "http.request", "body": body, "more_body": False}
+            return {"type": "http.request", "body": b"", "more_body": False}
+
+        return replay_receive
+
+    def _extract_csrf_token(self, body: bytes, scope: Scope) -> str | None:
+        """Extract csrf_token from urlencoded form body or X-CSRF-Token header."""
+        # Check X-CSRF-Token header first
+        headers = dict(scope.get("headers", []))
+        header_token = headers.get(b"x-csrf-token")
+        if header_token is not None:
+            return header_token.decode("utf-8")
+        # Parse urlencoded form body
+        from urllib.parse import parse_qs
+
+        try:
+            parsed = parse_qs(body.decode("utf-8"))
+            tokens = parsed.get("csrf_token", [])
+            return tokens[0] if tokens else None
+        except (UnicodeDecodeError, ValueError):
+            return None
+
+    async def _send_error(self, send: Send, status: int, message: str) -> None:
+        import json
+
+        body = json.dumps({"error": message}).encode("utf-8")
+        await send(
+            {
+                "type": "http.response.start",
+                "status": status,
+                "headers": [
+                    (b"content-type", b"application/json"),
+                    (b"content-length", str(len(body)).encode("utf-8")),
+                ],
+            }
+        )
+        await send({"type": "http.response.body", "body": body})
+
+
+def _resolve_path(configured: Path, project_dir: Path) -> Path:
+    return configured if configured.is_absolute() else (project_dir / configured)
+
+
+def _make_embedder(model_name: str) -> Embedder:
+    return SentenceTransformerEmbedder(model_name)
+
+
+def _build_deps(
+    config: AppConfig,
+    *,
+    project_dir: Path,
+    client_factory: ClientFactory,
+    env: Mapping[str, str],
+    embedder: Embedder | None = None,
+) -> GuiDeps:
+    """Build ``GuiDeps`` from config + a caller-supplied client factory.
+
+    Mirrors ``cli.py::Runtime`` wiring without importing provider clients (ADR-040). The
+    ``client_factory`` is the only seam through which provider transports enter the GUI.
+    ``env`` supplies the API-key values used for redaction parity with the CLI
+    (``secret_values`` in ``ProviderRegistry``); it is never logged or persisted.
+    """
+    db_path = _resolve_path(config.paths.db, project_dir)
+    chroma_path = _resolve_path(config.paths.chroma, project_dir)
+    # check_same_thread=False: FastAPI serves requests in a worker thread. Safe under
+    # single-user loopback with WAL mode and serialized writes; not built for concurrency.
+    database = Database(db_path, check_same_thread=False)
+    database.migrate()
+    connection = database.connect()
+    ids = ensure_bootstrap(connection, config)
+    project_id = str(ids["project_id"])
+
+    selected_embedder = (
+        embedder if embedder is not None else _make_embedder(config.retrieval.embedder)
+    )
+    store = VectorStore(chroma_path, selected_embedder, fts=ChunkFtsIndex(connection))
+    statements_index = EmbeddingIndex(chroma_path, selected_embedder, STATEMENTS_COLLECTION)
+    cards_index = EmbeddingIndex(chroma_path, selected_embedder, TECHNIQUE_CARDS_COLLECTION)
+
+    engine = PolicyEngine(config)
+
+    def provider_factory(prompt_version: str, selected_config: AppConfig) -> ProviderRegistry:
+        clients = client_factory(selected_config)
+        conn = database.connect()
+        # Redaction parity with cli.py::Runtime.registry — the same secret values flow
+        # into ProviderRegistry so provider errors/text are redacted before persistence.
+        secret_values = [
+            env.get(selected_config.api_key_env_for(name), "") for name in selected_config.providers
+        ]
+        return ProviderRegistry(
+            selected_config,
+            JobsRepo(conn),
+            ProviderCallsRepo(conn),
+            clients,
+            project_id=project_id,
+            prompt_version=prompt_version,
+            secret_values=secret_values,
+        )
+
+    return GuiDeps(
+        config=config,
+        engine=engine,
+        provider_factory=provider_factory,
+        database=database,
+        store=store,
+        statements_index=statements_index,
+        cards_index=cards_index,
+        project_id=project_id,
+    )
+
+
+def run_server(
+    config: AppConfig,
+    *,
+    project_dir: Path,
+    client_factory: ClientFactory,
+    env: Mapping[str, str],
+    host: str | None = None,
+    port: int | None = None,
+    embedder: Embedder | None = None,
+) -> None:
+    """Operator entry point: build deps and launch uvicorn on the validated loopback address."""
+    selected_host = host or config.gui.host
+    selected_port = port or config.gui.port
+    if selected_host not in _LOOPBACK_HOSTS:
+        raise ConfigError(f"refusing non-loopback host '{selected_host}' (ADR-036: loopback only)")
+    deps = _build_deps(
+        config,
+        project_dir=project_dir,
+        client_factory=client_factory,
+        env=env,
+        embedder=embedder,
+    )
+    app = create_app(deps)
+
+    import uvicorn
+
+    logger.info("starting paper-rag GUI on %s:%d (loopback only)", selected_host, selected_port)
+    uvicorn.run(app, host=selected_host, port=selected_port, log_level="info")

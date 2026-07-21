@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}paper-rag{% endblock %}</title>
+  <link rel="stylesheet" href="/static/styles.css">
+  <script src="/static/vendor/htmx.min.js" defer></script>
+</head>
+<body hx-boost="true">
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header class="site-header">
+    <nav class="site-nav" aria-label="Primary">
+      <a class="brand" href="/">paper-rag</a>
+      <ul class="nav-links">
+        <li><a href="/papers">Papers</a></li>
+        <li><a href="/collections">Collections</a></li>
+        <li><a href="/ask">Ask</a></li>
+        {% if enable_socratic %}<li><a href="/socratic">Socratic</a></li>{% endif %}
+        {% if enable_formalize %}<li><a href="/formalize">Formalize</a></li>{% endif %}
+        <li><a href="/telemetry">Telemetry</a></li>
+      </ul>
+    </nav>
+  </header>
+  <main id="main" class="site-main">
+    {% block content %}{% endblock %}
+  </main>
+  <footer class="site-footer">
+    <p>paper-rag GUI · loopback-only · single-user · no auth (ADR-036)</p>
+  </footer>
+</body>
+</html>

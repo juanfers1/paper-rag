@@ -1,0 +1,513 @@
+"""Formalization surface (F5): statement formalization with ADR-034 mandatory confirm.
+
+GET  /formalize                   — list sessions.
+GET  /formalize/start             — form to start a session.
+POST /formalize/start/preview     — cost preview for the interpretation proposal.
+POST /formalize/start             — confirmed: start_formalization() (proposes interpretation).
+GET  /formalize/{session_id}      — session detail with state + interpretation + statement.
+POST /formalize/{id}/confirm      — confirm_interpretation() (ADR-034 mandatory; optional edit).
+POST /formalize/{id}/generate/preview  — cost preview for statement generation.
+POST /formalize/{id}/generate     — confirmed: generate_statement() (sorry-bodied).
+POST /formalize/{id}/elaborate    — elaborate_statement() via lean_compiler(); fails closed
+                                    when lean_project_dir is unset (asserted in tests).
+
+The mandatory ADR-034 interpretation confirmation is preserved byte-identical; the GUI
+only surfaces it. Each model-call step goes through the preview→confirm flow (ADR-039).
+"""
+
+from __future__ import annotations
+
+import json
+from typing import cast
+
+from fastapi import APIRouter, Form, Request
+from fastapi.responses import HTMLResponse
+from pydantic import BaseModel
+
+from paper_rag.db import CompilerRunsRepo, FormalizationSessionsRepo
+from paper_rag.errors import ConfigError, FormalizationError, PaperRagError
+from paper_rag.formalization import (
+    NormalizedInterpretation,
+    confirm_interpretation,
+    elaborate_statement,
+    generate_statement,
+    start_formalization,
+)
+from paper_rag.gui.access import assert_collection_accessible, visible_collections
+from paper_rag.gui.actions import describe_will_run, preview_generation
+from paper_rag.gui.deps import GuiDeps
+from paper_rag.providers import GenerationRequest, Message
+
+router = APIRouter()
+
+
+class FormalizeStartForm(BaseModel):
+    statement: str
+    collection: str | None = None
+    allow_private: bool = False
+
+
+def _deps(request: Request) -> GuiDeps:
+    deps: GuiDeps = request.app.state.deps
+    return deps
+
+
+def _picker_collections(deps: GuiDeps, *, allow_private: bool) -> list[dict[str, str]]:
+    names = visible_collections(deps.config, include_private=allow_private)
+    return [
+        {"name": name, "visibility": deps.config.collections[name].visibility} for name in names
+    ]
+
+
+def _parse_start_form(statement: str, collection: str, allow_private: str) -> FormalizeStartForm:
+    coll = collection.strip() or None
+    return FormalizeStartForm(
+        statement=statement.strip(),
+        collection=coll,
+        allow_private=allow_private in {"on", "true", "1"},
+    )
+
+
+def _validate_collection(deps: GuiDeps, collection: str | None, allow_private: bool) -> None:
+    assert_collection_accessible(
+        collection,
+        config=deps.config,
+        repo=deps.collections_repo(),
+        allow_private=allow_private,
+    )
+
+
+def _preview_request(form: FormalizeStartForm) -> GenerationRequest:
+    return GenerationRequest(
+        task="formalization",
+        system="Normalize the informal mathematical statement.",
+        messages=[Message(role="user", content=form.statement)],
+        metadata={"formalization_step": "interpretation"},
+    )
+
+
+def _session_row(deps: GuiDeps, session_id: str) -> dict[str, object]:
+    connection = deps.database.connect()
+    session = FormalizationSessionsRepo(connection).get(session_id)
+    if session is None:
+        raise FormalizationError(f"formalization session not found: {session_id}")
+    interpretation_json = (
+        str(session["interpretation_json"]) if session["interpretation_json"] else None
+    )
+    interpretation = None
+    if interpretation_json:
+        interpretation = NormalizedInterpretation.model_validate_json(
+            interpretation_json
+        ).model_dump()
+    generated_json = (
+        str(session["generated_statement_json"]) if session["generated_statement_json"] else None
+    )
+    generated_statement = None
+    if generated_json:
+        parsed = json.loads(generated_json)
+        generated_statement = {"lean_source": str(parsed["lean_source"])}
+    runs = CompilerRunsRepo(connection).list_for_session(session_id)
+    return {
+        "session_id": session_id,
+        "status": str(session["status"]),
+        "statement_text": str(session["statement_text"]),
+        "collection": str(session["collection"] or "default"),
+        "interpretation": interpretation,
+        "generated_statement": generated_statement,
+        "toolchain_id": str(session["toolchain_id"]) if session["toolchain_id"] else None,
+        "error_code": str(session["error_code"]) if session["error_code"] else None,
+        "error_message": str(session["error_message"]) if session["error_message"] else None,
+        "compiler_runs": [
+            {
+                "id": str(run["id"]),
+                "job_id": str(run["job_id"]),
+                "exit_code": str(run["exit_code"]),
+                "timed_out": bool(run["timed_out"]),
+                "target_declaration_exists": bool(run["target_declaration_exists"]),
+                "duration_ms": str(run["duration_ms"]),
+            }
+            for run in runs
+        ],
+    }
+
+
+@router.get("/formalize", response_class=HTMLResponse, include_in_schema=False)
+def formalize_list(request: Request) -> HTMLResponse:
+    deps = _deps(request)
+    connection = deps.database.connect()
+    rows = FormalizationSessionsRepo(connection).list_all(project_id=deps.project_id)
+    sessions = [
+        {
+            "id": str(row["id"]),
+            "status": str(row["status"]),
+            "statement": str(row["statement_text"]),
+            "collection": str(row["collection"] or "default"),
+        }
+        for row in rows
+    ]
+    templates = request.app.state.templates
+    return templates.TemplateResponse(
+        request,
+        "formalize_list.html",
+        {"title": "paper-rag · Formalize", "sessions": sessions},
+    )
+
+
+@router.get("/formalize/start", response_class=HTMLResponse, include_in_schema=False)
+def formalize_start_form(request: Request) -> HTMLResponse:
+    deps = _deps(request)
+    templates = request.app.state.templates
+    return templates.TemplateResponse(
+        request,
+        "formalize_start.html",
+        {
+            "title": "paper-rag · Formalize · Start",
+            "collections": _picker_collections(deps, allow_private=False),
+            "allow_private": False,
+        },
+    )
+
+
+@router.post("/formalize/start/preview", response_class=HTMLResponse, include_in_schema=False)
+def formalize_start_preview(
+    request: Request,
+    statement: str = Form(...),
+    collection: str = Form(""),
+    allow_private: str = Form(""),
+) -> HTMLResponse:
+    deps = _deps(request)
+    form = _parse_start_form(statement, collection, allow_private)
+    if not form.statement:
+        return _render_start_error(request, deps, form, "Statement is required.")
+    try:
+        _validate_collection(deps, form.collection, form.allow_private)
+    except ConfigError as exc:
+        return _render_start_error(request, deps, form, str(exc))
+
+    preview = preview_generation(
+        "formalization",
+        _preview_request(form),
+        config=deps.config,
+        engine=deps.engine,
+    )
+    preview = preview.model_copy(
+        update={
+            "will_run": describe_will_run(
+                "formalization start (interpretation proposal)",
+                extra={"collection": form.collection or "default"},
+            )
+        }
+    )
+    templates = request.app.state.templates
+    estimate_note = (
+        "Estimate is a lower bound. The interpretation step is the first of two model "
+        "calls per session; statement generation is previewed separately."
+    )
+    return templates.TemplateResponse(
+        request,
+        "formalize_preview.html",
+        {
+            "title": "paper-rag · Formalize · Preview",
+            "action": "start",
+            "form": form.model_dump(),
+            "preview": preview.model_dump(),
+            "session_id": None,
+            "estimate_note": estimate_note,
+        },
+    )
+
+
+@router.post("/formalize/start", response_class=HTMLResponse, include_in_schema=False)
+def formalize_start_confirm(
+    request: Request,
+    statement: str = Form(...),
+    collection: str = Form(""),
+    allow_private: str = Form(""),
+    confirmed: str = Form(""),
+) -> HTMLResponse:
+    deps = _deps(request)
+    form = _parse_start_form(statement, collection, allow_private)
+    if not form.statement:
+        return _render_start_error(request, deps, form, "Statement is required.")
+    if confirmed not in {"on", "true", "1"}:
+        return _render_start_error(request, deps, form, "Confirmation is required to proceed.")
+    try:
+        _validate_collection(deps, form.collection, form.allow_private)
+        form_deps = deps.formalization_deps(collection=form.collection)
+        step = start_formalization(form.statement, deps=form_deps)
+    except PaperRagError as exc:
+        return _render_start_error(request, deps, form, str(exc))
+
+    session = _session_row(deps, step.session_id)
+    templates = request.app.state.templates
+    return templates.TemplateResponse(
+        request,
+        "formalize_session.html",
+        {
+            "title": f"paper-rag · Formalize · {step.session_id[:8]}",
+            "session": session,
+            "just_started": True,
+        },
+    )
+
+
+@router.get("/formalize/{session_id}", response_class=HTMLResponse, include_in_schema=False)
+def formalize_session(request: Request, session_id: str) -> HTMLResponse:
+    deps = _deps(request)
+    session = _session_row(deps, session_id)
+    templates = request.app.state.templates
+    return templates.TemplateResponse(
+        request,
+        "formalize_session.html",
+        {
+            "title": f"paper-rag · Formalize · {session_id[:8]}",
+            "session": session,
+            "just_started": False,
+        },
+    )
+
+
+@router.post(
+    "/formalize/{session_id}/confirm", response_class=HTMLResponse, include_in_schema=False
+)
+def formalize_confirm(
+    request: Request,
+    session_id: str,
+    edit_json: str = Form(""),
+) -> HTMLResponse:
+    """ADR-034: explicit confirmation is mandatory. Optional edit JSON overrides."""
+    deps = _deps(request)
+    try:
+        connection = deps.database.connect()
+        sessions = FormalizationSessionsRepo(connection)
+        session = sessions.get(session_id)
+        if session is None:
+            raise FormalizationError(f"formalization session not found: {session_id}")
+        collection = str(session["collection"]) if session["collection"] is not None else None
+        form_deps = deps.formalization_deps(collection=collection)
+        edited: NormalizedInterpretation | None = None
+        if edit_json.strip():
+            try:
+                edited = NormalizedInterpretation.model_validate_json(edit_json.strip())
+            except ValueError as exc:
+                raise FormalizationError(f"invalid interpretation edit JSON: {exc}") from exc
+        confirm_interpretation(session_id, deps=form_deps, edited=edited)
+    except PaperRagError as exc:
+        session_data = _session_row(deps, session_id)
+        templates = request.app.state.templates
+        return templates.TemplateResponse(
+            request,
+            "formalize_session.html",
+            {
+                "title": f"paper-rag · Formalize · {session_id[:8]}",
+                "session": session_data,
+                "just_started": False,
+                "error": str(exc),
+            },
+        )
+    session_data = _session_row(deps, session_id)
+    templates = request.app.state.templates
+    return templates.TemplateResponse(
+        request,
+        "formalize_session.html",
+        {
+            "title": f"paper-rag · Formalize · {session_id[:8]}",
+            "session": session_data,
+            "just_started": False,
+        },
+    )
+
+
+@router.post(
+    "/formalize/{session_id}/generate/preview",
+    response_class=HTMLResponse,
+    include_in_schema=False,
+)
+def formalize_generate_preview(
+    request: Request,
+    session_id: str,
+) -> HTMLResponse:
+    deps = _deps(request)
+    session = _session_row(deps, session_id)
+    interpretation = cast(dict[str, object], session["interpretation"])
+    statement_text = str(session["statement_text"])
+    interpretation_json = json.dumps(interpretation, default=str)
+    preview_request = GenerationRequest(
+        task="formalization",
+        system="Generate a sorry-bodied Lean statement from the interpretation.",
+        messages=[
+            Message(
+                role="user",
+                content=f"Statement:\n{statement_text}\n\nInterpretation:\n{interpretation_json}",
+            )
+        ],
+        metadata={"formalization_step": "statement_generation"},
+    )
+    preview = preview_generation(
+        "formalization",
+        preview_request,
+        config=deps.config,
+        engine=deps.engine,
+    )
+    preview = preview.model_copy(
+        update={"will_run": describe_will_run("formalization generate (Lean statement)")}
+    )
+    templates = request.app.state.templates
+    estimate_note = (
+        "Estimate is a lower bound. The sorry-bodied statement is then elaborated by "
+        "the F3 sandbox (no model call; Lean subprocess only)."
+    )
+    return templates.TemplateResponse(
+        request,
+        "formalize_preview.html",
+        {
+            "title": "paper-rag · Formalize · Preview",
+            "action": "generate",
+            "form": {"statement": statement_text},
+            "preview": preview.model_dump(),
+            "session_id": session_id,
+            "estimate_note": estimate_note,
+        },
+    )
+
+
+@router.post(
+    "/formalize/{session_id}/generate", response_class=HTMLResponse, include_in_schema=False
+)
+def formalize_generate_confirm(
+    request: Request,
+    session_id: str,
+    confirmed: str = Form(""),
+) -> HTMLResponse:
+    deps = _deps(request)
+    if confirmed not in {"on", "true", "1"}:
+        session_data = _session_row(deps, session_id)
+        templates = request.app.state.templates
+        return templates.TemplateResponse(
+            request,
+            "formalize_session.html",
+            {
+                "title": f"paper-rag · Formalize · {session_id[:8]}",
+                "session": session_data,
+                "just_started": False,
+                "error": "Confirmation is required to generate a statement.",
+            },
+        )
+    try:
+        connection = deps.database.connect()
+        sessions = FormalizationSessionsRepo(connection)
+        session = sessions.get(session_id)
+        if session is None:
+            raise FormalizationError(f"formalization session not found: {session_id}")
+        collection = str(session["collection"]) if session["collection"] is not None else None
+        form_deps = deps.formalization_deps(collection=collection)
+        generate_statement(session_id, deps=form_deps)
+    except PaperRagError as exc:
+        session_data = _session_row(deps, session_id)
+        templates = request.app.state.templates
+        return templates.TemplateResponse(
+            request,
+            "formalize_session.html",
+            {
+                "title": f"paper-rag · Formalize · {session_id[:8]}",
+                "session": session_data,
+                "just_started": False,
+                "error": str(exc),
+            },
+        )
+    session_data = _session_row(deps, session_id)
+    templates = request.app.state.templates
+    return templates.TemplateResponse(
+        request,
+        "formalize_session.html",
+        {
+            "title": f"paper-rag · Formalize · {session_id[:8]}",
+            "session": session_data,
+            "just_started": False,
+        },
+    )
+
+
+@router.post(
+    "/formalize/{session_id}/elaborate", response_class=HTMLResponse, include_in_schema=False
+)
+def formalize_elaborate(
+    request: Request,
+    session_id: str,
+) -> HTMLResponse:
+    """Run the F3 sandbox. No provider call; no cost preview needed (subprocess only).
+
+    Fails closed (LeanProjectNotConfigured) when lean_project_dir is unset — the
+    fail-closed path lives inside ``elaborate_statement`` and is reached by passing a
+    placeholder compiler (never called when project_dir is None). This preserves the
+    PR-4 behavior byte-identical: the session is marked FAILED with error_code
+    ``LeanProjectNotConfigured``, not raised as an unhandled exception.
+    """
+    deps = _deps(request)
+    try:
+        connection = deps.database.connect()
+        sessions = FormalizationSessionsRepo(connection)
+        session = sessions.get(session_id)
+        if session is None:
+            raise FormalizationError(f"formalization session not found: {session_id}")
+        collection = str(session["collection"]) if session["collection"] is not None else None
+        form_deps = deps.formalization_deps(collection=collection)
+        # When lean_project_dir is unset, pass a placeholder compiler; elaborate_statement
+        # returns the LeanProjectNotConfigured FAILED step before ever calling it.
+        if form_deps.config.formalization.lean_project_dir is not None:
+            compiler = deps.lean_compiler()
+        else:
+            compiler = _PlaceholderCompiler()
+        elaborate_statement(session_id, deps=form_deps, compiler=compiler)
+    except PaperRagError as exc:
+        session_data = _session_row(deps, session_id)
+        templates = request.app.state.templates
+        return templates.TemplateResponse(
+            request,
+            "formalize_session.html",
+            {
+                "title": f"paper-rag · Formalize · {session_id[:8]}",
+                "session": session_data,
+                "just_started": False,
+                "error": str(exc),
+            },
+        )
+    session_data = _session_row(deps, session_id)
+    templates = request.app.state.templates
+    return templates.TemplateResponse(
+        request,
+        "formalize_session.html",
+        {
+            "title": f"paper-rag · Formalize · {session_id[:8]}",
+            "session": session_data,
+            "just_started": False,
+        },
+    )
+
+
+class _PlaceholderCompiler:
+    """Never called; elaborate_statement returns FAILED before reaching compile()."""
+
+    def compile(self, request):  # type: ignore[no-untyped-def]
+        raise AssertionError("placeholder compiler should never be invoked")
+
+
+def _render_start_error(
+    request: Request,
+    deps: GuiDeps,
+    form: FormalizeStartForm,
+    error: str,
+) -> HTMLResponse:
+    templates = request.app.state.templates
+    return templates.TemplateResponse(
+        request,
+        "formalize_start.html",
+        {
+            "title": "paper-rag · Formalize · Start",
+            "collections": _picker_collections(deps, allow_private=form.allow_private),
+            "allow_private": form.allow_private,
+            "error": error,
+            "statement": form.statement,
+            "selected_collection": form.collection,
+        },
+    )

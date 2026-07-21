@@ -1,0 +1,77 @@
+{% extends "base.html" %}
+{% block title %}{{ title }}{% endblock %}
+{% block content %}
+<section class="card">
+  <h1>Socratic session</h1>
+  <p class="lede"><code>{{ session.session_id }}</code></p>
+  {% if error %}<p class="alert alert-error">{{ error }}</p>{% endif %}
+  <dl class="provenance">
+    <dt>Status</dt><dd>{{ session.status }}</dd>
+    <dt>Statement</dt><dd>{{ session.statement }}</dd>
+    {% if session.progress %}<dt>Progress</dt><dd>{{ session.progress }}</dd>{% endif %}
+    <dt>Collection</dt><dd>{{ session.collection }}</dd>
+    <dt>Unlock level</dt><dd>{{ session.unlock_level if session.unlock_level is not none else "—" }}</dd>
+    {% if session.grounded is defined %}<dt>Grounded</dt><dd>{{ "yes" if session.grounded else "no" }} ({{ session.gate_reason }})</dd>{% endif %}
+  </dl>
+</section>
+
+<section class="card">
+  <h2>Hint turns</h2>
+  {% if session.turns %}
+  {% for turn in session.turns %}
+  <div class="turn {% if not turn.guard_passed %}turn-violation{% endif %}">
+    <h3>{{ turn.level }}
+      {% if turn.guard_passed %}<span class="badge badge-public">passed</span>
+      {% else %}<span class="badge badge-private">guard violated</span>{% endif %}
+    </h3>
+    {% if turn.hint_text %}
+    <div class="answer-text">{{ turn.hint_text }}</div>
+    {% else %}
+    <div class="alert alert-warning"><strong>Withheld:</strong> {{ turn.refusal }}</div>
+    {% endif %}
+    {% if turn.violations %}
+    <details>
+      <summary>Guard violations ({{ turn.violations | length }})</summary>
+      <ul>
+        {% for v in turn.violations %}<li><strong>{{ v.check }}</strong>: {{ v.detail }}</li>{% endfor %}
+      </ul>
+    </details>
+    {% endif %}
+    <p class="placeholder">job_id=<code>{{ turn.job_id }}</code> · context={{ turn.context_ids | length }} item{{ "" if turn.context_ids | length == 1 else "s" }}</p>
+  </div>
+  {% endfor %}
+  {% else %}
+  <p class="placeholder">No hint turns yet.</p>
+  {% endif %}
+</section>
+
+{% if session.status not in ["unblocked", "closed"] %}
+<section class="card">
+  <h2>Actions</h2>
+  <form method="post" action="/socratic/{{ session.session_id }}/hint/preview" style="display:inline">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <button type="submit">Request next hint (preview cost) →</button>
+  </form>
+  <details>
+    <summary>Mark unblocked at a level</summary>
+    <form method="post" action="/socratic/{{ session.session_id }}/unblock">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <p>
+        <label for="level">Level</label>
+        <select id="level" name="level">
+          {% for turn in session.turns %}
+          {% if turn.hint_text %}<option value="{{ turn.level }}">{{ turn.level }}</option>{% endif %}
+          {% endfor %}
+        </select>
+      </p>
+      <p>
+        <label for="note">Note (optional)</label>
+        <input id="note" name="note" type="text">
+      </p>
+      <button type="submit">Mark unblocked</button>
+    </form>
+  </details>
+</section>
+{% endif %}
+<p><a href="/socratic">← Back to sessions</a></p>
+{% endblock %}

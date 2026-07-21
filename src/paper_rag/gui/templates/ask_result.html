@@ -1,0 +1,44 @@
+{% extends "base.html" %}
+{% block title %}{{ title }}{% endblock %}
+{% block content %}
+<section class="card">
+  <h1>{% if abstained %}Abstained{% else %}Answer{% endif %}</h1>
+  <p class="lede">Question: {{ question }}</p>
+  <p class="lede">Mode: {{ mode }} · Collection: {{ collection }}</p>
+
+  {% if abstained %}
+  <div class="alert alert-warning">
+    <p><strong>The relevance gate abstained.</strong> No provider call was made.</p>
+    <p>{{ text }}</p>
+    <p>job_id=<code>{{ job_id }}</code></p>
+    <details>
+      <summary>Gate decision</summary>
+      <pre>{{ gate_decision | tojson(indent=2) }}</pre>
+    </details>
+  </div>
+  {% else %}
+  <div class="answer-text">
+    {{ text }}
+  </div>
+  {% if sources %}
+  <h2>Sources</h2>
+  <ul class="source-list">
+    {% for source in sources %}
+    <li>
+      <strong>{{ source.title }}</strong>
+      ({{ source.authors }})
+      [<code>{{ source.paper_id }}</code>]
+      {% if source.chunk_ids %}<details><summary>{{ source.chunk_ids | length }} chunk{{ "" if source.chunk_ids | length == 1 else "s" }}</summary><ul>{% for cid in source.chunk_ids %}<li><code>{{ cid }}</code></li>{% endfor %}</ul></details>{% endif %}
+    </li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+  <dl class="provenance">
+    <dt>record_id</dt><dd>{{ record_id }}</dd>
+    <dt>requested_model</dt><dd><code>{{ requested_model_id }}</code></dd>
+    <dt>effective_model</dt><dd><code>{{ effective_model_id }}</code></dd>
+  </dl>
+  {% endif %}
+</section>
+<p><a href="/ask">Ask another question →</a></p>
+{% endblock %}

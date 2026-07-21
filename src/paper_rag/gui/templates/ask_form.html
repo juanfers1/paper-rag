@@ -1,0 +1,43 @@
+{% extends "base.html" %}
+{% block title %}{{ title }}{% endblock %}
+{% block content %}
+<section class="card">
+  <h1>Ask</h1>
+  {% if error %}<p class="alert alert-error">{{ error }}</p>{% endif %}
+  <form method="post" action="/ask/preview" hx-post="/ask/preview" hx-target="main" hx-swap="innerHTML" hx-indicator="#ask-loader">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <p>
+      <label for="question">Question</label>
+      <textarea id="question" name="question" rows="3" required>{{ question or "" }}</textarea>
+    </p>
+    <p>
+      <label for="mode">Retrieval mode</label>
+      <select id="mode" name="mode">
+        <option value="baseline" {% if default_mode == "baseline" %}selected{% endif %}>baseline</option>
+        <option value="fusion" {% if default_mode == "fusion" %}selected{% endif %}>fusion (RRF + relevance gate)</option>
+      </select>
+    </p>
+    <p>
+      <label for="collection">Collection</label>
+      <select id="collection" name="collection">
+        <option value="">(default)</option>
+        {% for c in collections %}
+        <option value="{{ c.name }}" {% if selected_collection == c.name %}selected{% endif %}>
+          {{ c.name }} ({{ c.visibility }})
+        </option>
+        {% endfor %}
+      </select>
+    </p>
+    <p>
+      <label class="checkbox-label">
+        <input type="checkbox" name="allow_private" {% if allow_private %}checked{% endif %}>
+        Allow private collections (ADR-037 explicit opt-in)
+      </label>
+    </p>
+    <p>
+      <button type="submit">Preview cost →</button>
+      <span id="ask-loader" class="htmx-indicator"><span class="loader"></span> Estimating…</span>
+    </p>
+  </form>
+</section>
+{% endblock %}
