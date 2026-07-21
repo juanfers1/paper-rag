@@ -25,6 +25,7 @@ import logging
 import secrets
 from collections.abc import Callable, Mapping
 from pathlib import Path
+from typing import Any, cast
 
 from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, JSONResponse
@@ -84,30 +85,31 @@ def create_app(deps: GuiDeps) -> FastAPI:
     app = FastAPI(title="paper-rag GUI", docs_url=None, redoc_url=None, openapi_url=None)
     app.mount("/static", StaticFiles(directory=str(_STATIC_DIR)), name="static")
     templates = Jinja2Templates(directory=str(_TEMPLATES_DIR))
+    env_globals: dict[str, Any] = cast(dict[str, Any], templates.env.globals)
     cfg = deps.config
     gui_cfg = getattr(cfg, "gui", None)
     retrieval_cfg = getattr(cfg, "retrieval", None)
     formalize_cfg = getattr(cfg, "formalization", None)
 
     # Expose GUI toggles to every template (base.html uses them for nav).
-    templates.env.globals["enable_socratic"] = getattr(gui_cfg, "enable_socratic", True)
-    templates.env.globals["enable_formalize"] = getattr(gui_cfg, "enable_formalize", True)
+    env_globals["enable_socratic"] = getattr(gui_cfg, "enable_socratic", True)
+    env_globals["enable_formalize"] = getattr(gui_cfg, "enable_formalize", True)
     # Workbench inspector context (right sidebar): static, config-derived defaults. These
     # are display-only — routing/retrieval policy is owned by config.yaml; wiring them to
     # the backend would change route signatures, which the GUI contract forbids.
     models_dict = getattr(cfg, "models", {})
-    templates.env.globals["gui_models"] = [
+    env_globals["gui_models"] = [
         {"id": model_id, "sampling": getattr(model, "sampling_parameters", True)}
         for model_id, model in models_dict.items()
     ]
     tasks_dict = getattr(cfg, "tasks", {})
     ask_task = tasks_dict.get("ask")
     ask_models = getattr(ask_task, "models", []) if ask_task is not None else []
-    templates.env.globals["gui_ask_chain"] = list(ask_models)
-    templates.env.globals["gui_top_k"] = getattr(retrieval_cfg, "top_k", 5)
-    templates.env.globals["gui_retrieval_mode"] = getattr(retrieval_cfg, "mode", "baseline")
-    templates.env.globals["gui_lean_toolchain"] = getattr(formalize_cfg, "lean_toolchain", "")
-    templates.env.globals["gui_lean_ready"] = (
+    env_globals["gui_ask_chain"] = list(ask_models)
+    env_globals["gui_top_k"] = getattr(retrieval_cfg, "top_k", 5)
+    env_globals["gui_retrieval_mode"] = getattr(retrieval_cfg, "mode", "baseline")
+    env_globals["gui_lean_toolchain"] = getattr(formalize_cfg, "lean_toolchain", "")
+    env_globals["gui_lean_ready"] = (
         getattr(formalize_cfg, "lean_project_dir", None) is not None
     )
     templates.env.filters["lean_highlight"] = _lean_highlight
@@ -116,7 +118,7 @@ def create_app(deps: GuiDeps) -> FastAPI:
     # POST form as a hidden field, validated by the middleware below. Exposed as a Jinja2
     # global so templates can render it without each route passing it explicitly.
     csrf_token = secrets.token_hex(32)
-    templates.env.globals["csrf_token"] = csrf_token
+    env_globals["csrf_token"] = csrf_token
 
     app.state.deps = deps
     app.state.templates = templates
