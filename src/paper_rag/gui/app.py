@@ -25,9 +25,10 @@ import logging
 import secrets
 from collections.abc import Callable, Mapping
 from pathlib import Path
+from typing import Any, cast
 
-from fastapi import FastAPI
-from fastapi.responses import JSONResponse
+from fastapi import FastAPI, Request
+from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from markupsafe import Markup, escape
@@ -42,7 +43,7 @@ from paper_rag.db import (
     ProviderCallsRepo,
     ensure_bootstrap,
 )
-from paper_rag.errors import ConfigError
+from paper_rag.errors import ConfigError, PaperRagError
 from paper_rag.gui.deps import GuiDeps
 from paper_rag.gui.views import ask, browse, formalize, socratic
 from paper_rag.policy import PolicyEngine
@@ -73,6 +74,7 @@ def _lean_highlight(source: str) -> Markup:
     escaped = str(escape(source))
     return Markup(escaped.replace("sorry", '<mark class="sorry-tag">sorry</mark>'))
 
+
 # Client factory seam: (config) -> {provider_name: LLMProvider}. Built by the CLI (which
 # is exempt from the provider-ban invariant) and injected here so the GUI package never
 # imports the provider-construction helper or any provider SDK client (ADR-040).
@@ -84,39 +86,124 @@ def create_app(deps: GuiDeps) -> FastAPI:
     app = FastAPI(title="paper-rag GUI", docs_url=None, redoc_url=None, openapi_url=None)
     app.mount("/static", StaticFiles(directory=str(_STATIC_DIR)), name="static")
     templates = Jinja2Templates(directory=str(_TEMPLATES_DIR))
+    env_globals: dict[str, Any] = cast(dict[str, Any], templates.env.globals)
+    cfg = deps.config
+    gui_cfg = getattr(cfg, "gui", None)
+    retrieval_cfg = getattr(cfg, "retrieval", None)
+    formalize_cfg = getattr(cfg, "formalization", None)
+
     # Expose GUI toggles to every template (base.html uses them for nav).
-    templates.env.globals["enable_socratic"] = deps.config.gui.enable_socratic
-    templates.env.globals["enable_formalize"] = deps.config.gui.enable_formalize
+    env_globals["enable_socratic"] = getattr(gui_cfg, "enable_socratic", True)
+    env_globals["enable_formalize"] = getattr(gui_cfg, "enable_formalize", True)
     # Workbench inspector context (right sidebar): static, config-derived defaults. These
     # are display-only — routing/retrieval policy is owned by config.yaml; wiring them to
     # the backend would change route signatures, which the GUI contract forbids.
-    templates.env.globals["gui_models"] = [
-        {"id": model_id, "sampling": model.sampling_parameters}
-        for model_id, model in deps.config.models.items()
+    models_dict = getattr(cfg, "models", {})
+    env_globals["gui_models"] = [
+        {"id": model_id, "sampling": getattr(model, "sampling_parameters", True)}
+        for model_id, model in models_dict.items()
     ]
-    ask_task = deps.config.tasks.get("ask")
-    templates.env.globals["gui_ask_chain"] = list(ask_task.models) if ask_task else []
-    templates.env.globals["gui_top_k"] = deps.config.retrieval.top_k
-    templates.env.globals["gui_retrieval_mode"] = deps.config.retrieval.mode
-    templates.env.globals["gui_lean_toolchain"] = deps.config.formalization.lean_toolchain
-    templates.env.globals["gui_lean_ready"] = (
-        deps.config.formalization.lean_project_dir is not None
-    )
+    tasks_dict = getattr(cfg, "tasks", {})
+    ask_task = tasks_dict.get("ask")
+    ask_models = getattr(ask_task, "models", []) if ask_task is not None else []
+    env_globals["gui_ask_chain"] = list(ask_models)
+    env_globals["gui_top_k"] = getattr(retrieval_cfg, "top_k", 5)
+    env_globals["gui_retrieval_mode"] = getattr(retrieval_cfg, "mode", "baseline")
+    env_globals["gui_lean_toolchain"] = getattr(formalize_cfg, "lean_toolchain", "")
+    env_globals["gui_lean_ready"] = getattr(formalize_cfg, "lean_project_dir", None) is not None
     templates.env.filters["lean_highlight"] = _lean_highlight
 
     # ADR-039 + §Q4: per-process CSRF token. Generated once per process, embedded in every
     # POST form as a hidden field, validated by the middleware below. Exposed as a Jinja2
     # global so templates can render it without each route passing it explicitly.
     csrf_token = secrets.token_hex(32)
-    templates.env.globals["csrf_token"] = csrf_token
+    env_globals["csrf_token"] = csrf_token
 
     app.state.deps = deps
     app.state.templates = templates
     app.state.csrf_token = csrf_token
-    app.state.csrf_required = deps.config.gui.csrf_required
+    app.state.csrf_required = getattr(gui_cfg, "csrf_required", True)
 
-    if deps.config.gui.csrf_required:
+    if getattr(gui_cfg, "csrf_required", True):
         app.add_middleware(CsrfMiddleware)
+
+    def _htmx_error_fragment(ctx: dict[str, str]) -> str:
+        """Inner canvas fragment only — never nest a second ``#main`` landmark."""
+        hint_html = (
+            f'<div style="margin-top:0.75rem; padding:0.75rem; background:var(--color-subtle); '
+            f'border-radius:var(--radius-sm); font-size:0.9rem;">'
+            f"<strong>💡 How to resolve:</strong> {ctx['hint']}</div>"
+            if ctx.get("hint")
+            else ""
+        )
+        return (
+            f'<div class="canvas-content">'
+            f'<div class="alert alert-error" style="border-left: 4px solid '
+            f'var(--color-danger); padding: 1.25rem; margin-top: 1rem;">'
+            f'<div style="font-weight:600; font-size:1.05rem; margin-bottom:0.5rem; '
+            f'display:flex; align-items:center; gap:0.5rem;">'
+            f"<span>{ctx['icon']}</span> {ctx['title']}</div>"
+            f'<p style="margin-bottom:0.5rem;">{escape(ctx["message"])}</p>'
+            f"{hint_html}"
+            f"</div></div>"
+        )
+
+    _htmx_error_headers = {
+        "HX-Retarget": "#main",
+        "HX-Reswap": "innerHTML",
+        # Override request hx-select so error fragments without #main still swap.
+        "HX-Reselect": ".canvas-content",
+    }
+
+    @app.exception_handler(PaperRagError)
+    async def paper_rag_exception_handler(request: Request, exc: PaperRagError) -> HTMLResponse:
+        logger.warning("GUI request failed with PaperRagError: %s", exc)
+        ctx = _format_error_context(exc)
+        is_htmx = request.headers.get("HX-Request") == "true"
+        if is_htmx:
+            return HTMLResponse(
+                content=_htmx_error_fragment(ctx),
+                status_code=422,
+                headers=_htmx_error_headers,
+            )
+        return templates.TemplateResponse(
+            request,
+            "error.html",
+            {
+                "title": ctx["title"],
+                "error_type": ctx["error_type"],
+                "icon": ctx["icon"],
+                "message": ctx["message"],
+                "hint": ctx["hint"],
+                "details": ctx["details"],
+            },
+            status_code=422,
+        )
+
+    @app.exception_handler(Exception)
+    async def unexpected_exception_handler(request: Request, exc: Exception) -> HTMLResponse:
+        logger.exception("GUI request failed with unexpected exception: %s", exc)
+        ctx = _format_error_context(exc)
+        is_htmx = request.headers.get("HX-Request") == "true"
+        if is_htmx:
+            return HTMLResponse(
+                content=_htmx_error_fragment(ctx),
+                status_code=500,
+                headers=_htmx_error_headers,
+            )
+        return templates.TemplateResponse(
+            request,
+            "error.html",
+            {
+                "title": ctx["title"],
+                "error_type": ctx["error_type"],
+                "icon": ctx["icon"],
+                "message": ctx["message"],
+                "hint": ctx["hint"],
+                "details": ctx["details"],
+            },
+            status_code=500,
+        )
 
     @app.get("/healthz", include_in_schema=False)
     def healthz() -> JSONResponse:
@@ -127,6 +214,82 @@ def create_app(deps: GuiDeps) -> FastAPI:
     app.include_router(socratic.router)
     app.include_router(formalize.router)
     return app
+
+
+def _format_error_context(exc: Exception) -> dict[str, str]:
+    msg = str(exc)
+    msg_lower = msg.lower()
+
+    key_terms = [
+        "api_key",
+        "api key",
+        "unauthorized",
+        "authentication",
+        "401",
+        "403",
+        "requires_api_key",
+    ]
+    if any(k in msg_lower for k in key_terms):
+        return {
+            "error_type": "🔑 API Key Missing",
+            "icon": "🔑",
+            "title": "Provider API Key Required",
+            "message": "An API key is required to contact the selected LLM provider.",
+            "hint": (
+                "Export your provider API key in your terminal session before "
+                "running paper-rag:<br>"
+                "<code>export OPENCODE_GO_API_KEY=your_key</code><br>"
+                "<code>export OPENAI_API_KEY=your_key</code><br>"
+                "<code>export ANTHROPIC_API_KEY=your_key</code><br>"
+                "or set credentials in your system environment."
+            ),
+            "details": msg,
+        }
+
+    lean_terms = ["lean_project_dir", "lake project", "lean-toolchain", "toolchain"]
+    if any(k in msg_lower for k in lean_terms):
+        return {
+            "error_type": "📐 Lean 4 Toolchain",
+            "icon": "📐",
+            "title": "Lean Project Not Configured",
+            "message": "Formalization and proof search require a pinned Lean 4 Lake project.",
+            "hint": (
+                'Set <code>formalization.lean_project_dir: "/path/to/lean-project"</code> '
+                "in your <code>config.yaml</code>."
+            ),
+            "details": msg,
+        }
+
+    conn_terms = ["timeout", "connection", "connect", "unreachable", "503", "502"]
+    if any(k in msg_lower for k in conn_terms):
+        return {
+            "error_type": "📡 Provider Connection Error",
+            "icon": "📡",
+            "title": "LLM Provider Connection Failed",
+            "message": "Could not establish a connection to the configured LLM provider service.",
+            "hint": "Check your network connection, proxy settings, or local server base URL.",
+            "details": msg,
+        }
+
+    budget_terms = ["budget", "cost cap", "quota", "limit exceeded"]
+    if any(k in msg_lower for k in budget_terms):
+        return {
+            "error_type": "💰 Cost Budget Exceeded",
+            "icon": "💰",
+            "title": "Session Cost Cap Reached",
+            "message": "The cost budget limit for this session has been reached.",
+            "hint": "Increase cost limit in <code>config.yaml</code> or reset session parameters.",
+            "details": msg,
+        }
+
+    return {
+        "error_type": "⚠️ Application Error",
+        "icon": "⚠️",
+        "title": exc.__class__.__name__,
+        "message": msg or "An unexpected error occurred during request processing.",
+        "hint": "Verify input parameters or check system logs for diagnostic details.",
+        "details": msg,
+    }
 
 
 class CsrfMiddleware:
@@ -197,11 +360,15 @@ class CsrfMiddleware:
                 f"http://{expected_authority}",
                 f"https://{expected_authority}",
             ):
-                await self._send_error(send, 403, "cross-origin request blocked")
+                headers_map = dict(scope.get("headers") or [])
+                is_htmx = headers_map.get(b"hx-request") == b"true"
+                await self._send_error(send, 403, "cross-origin request blocked", is_htmx=is_htmx)
                 return
 
         if token != expected:
-            await self._send_error(send, 403, "invalid or missing CSRF token")
+            headers_map = dict(scope.get("headers") or [])
+            is_htmx = headers_map.get(b"hx-request") == b"true"
+            await self._send_error(send, 403, "invalid or missing CSRF token", is_htmx=is_htmx)
             return
 
         # Replace receive with a callable that re-emits the buffered body.
@@ -250,18 +417,78 @@ class CsrfMiddleware:
         except (UnicodeDecodeError, ValueError):
             return None
 
-    async def _send_error(self, send: Send, status: int, message: str) -> None:
-        import json
-
-        body = json.dumps({"error": message}).encode("utf-8")
+    async def _send_error(
+        self, send: Send, status: int, message: str, *, is_htmx: bool = False
+    ) -> None:
+        if is_htmx:
+            html_str = (
+                '<div class="canvas-content">'
+                '<div class="alert alert-error" style="border-left: 4px solid '
+                'var(--color-danger, #f87171); padding: 1.25rem; margin-top: 1rem;">'
+                '<div style="font-weight:600; font-size:1.05rem; margin-bottom:0.5rem;">'
+                "🔒 Security Request Rejected</div>"
+                f'<p style="margin-bottom:0.5rem;">{escape(message)}</p>'
+                '<div style="margin-top:0.75rem; padding:0.75rem; '
+                'background:var(--color-subtle, #0f172a); border-radius:8px; font-size:0.9rem;">'
+                "<strong>💡 How to resolve:</strong> Refresh the page and resubmit."
+                "</div></div></div>"
+            )
+            response_headers = [
+                (b"content-type", b"text/html; charset=utf-8"),
+                (b"hx-retarget", b"#main"),
+                (b"hx-reswap", b"innerHTML"),
+                (b"hx-reselect", b".canvas-content"),
+            ]
+        else:
+            html_str = (
+                '<!doctype html><html lang="en"><head><meta charset="utf-8">'
+                '<meta name="viewport" content="width=device-width, initial-scale=1">'
+                "<title>paper-rag · Security Error</title>"
+                '<link rel="stylesheet" href="/static/styles.css"></head>'
+                '<body style="background:var(--color-bg, #0b0f19); '
+                "color:var(--color-text, #e2e8f0); font-family:sans-serif; padding:2rem; "
+                'display:flex; align-items:center; justify-content:center; min-height:80vh;">'
+                '<div class="card" style="max-width:520px; width:100%; '
+                "background:var(--color-surface, #141b2d); "
+                "border-left:4px solid var(--color-danger, #f87171); border-radius:12px; "
+                "padding:1.75rem; box-shadow:0 10px 30px rgba(0,0,0,0.5); "
+                'border:1px solid var(--color-border, #1e293b);">'
+                '<div style="display:flex; align-items:center; gap:0.5rem; margin-bottom:0.75rem;">'
+                '<span style="background:rgba(239,68,68,0.15); color:var(--color-danger, #f87171); '
+                "padding:0.2rem 0.6rem; border-radius:12px; font-size:0.75rem; font-weight:600; "
+                'text-transform:uppercase; letter-spacing:0.05em;">Security</span>'
+                "</div>"
+                '<h2 style="margin-top:0; color:var(--color-text, #f87171); display:flex; '
+                'align-items:center; gap:0.5rem; font-size:1.25rem;">'
+                "🔒 Security Request Rejected</h2>"
+                f'<p style="color:var(--color-text-muted, #94a3b8); margin-bottom:1rem; '
+                f'font-size:0.95rem;">{escape(message)}</p>'
+                '<div style="margin-top:1rem; padding:0.85rem; '
+                "background:var(--color-subtle, #0f172a); "
+                "border-radius:8px; font-size:0.88rem; "
+                'border:1px solid var(--color-border, #1e293b);">'
+                '<strong style="color:var(--color-accent, #60a5fa);">💡 How to resolve:</strong>'
+                '<p style="margin-top:0.35rem; margin-bottom:0; color:var(--color-text, #cbd5e1);">'
+                "Please refresh the page and resubmit your action. "
+                "If uploading a file, verify the page was loaded directly from loopback.</p>"
+                "</div>"
+                '<div style="margin-top:1.5rem; display:flex; gap:0.75rem;">'
+                '<a href="javascript:history.back()" class="button" '
+                'style="display:inline-flex; align-items:center; gap:0.35rem;">← Go Back</a>'
+                '<a href="/" class="button button-primary">Return to Workbench</a>'
+                "</div>"
+                "</div></body></html>"
+            )
+            response_headers = [
+                (b"content-type", b"text/html; charset=utf-8"),
+            ]
+        body = html_str.encode("utf-8")
+        response_headers.append((b"content-length", str(len(body)).encode("utf-8")))
         await send(
             {
                 "type": "http.response.start",
                 "status": status,
-                "headers": [
-                    (b"content-type", b"application/json"),
-                    (b"content-length", str(len(body)).encode("utf-8")),
-                ],
+                "headers": response_headers,
             }
         )
         await send({"type": "http.response.body", "body": body})

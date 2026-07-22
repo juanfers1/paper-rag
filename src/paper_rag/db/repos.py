@@ -816,6 +816,22 @@ class FormalizationSessionsRepo:
         if cursor.rowcount == 0:
             raise KeyError(f"formalization session not found: {session_id}")
 
+    def update_generated_statement_source(
+        self,
+        session_id: str,
+        *,
+        generated_statement_json: str,
+    ) -> None:
+        """Update lean source only; preserves current session status (PR-5 proof-search)."""
+        with self._conn:
+            cursor = self._conn.execute(
+                "UPDATE formalization_sessions SET generated_statement_json=?, "
+                "updated_at=datetime('now') WHERE id=?",
+                (generated_statement_json, session_id),
+            )
+        if cursor.rowcount == 0:
+            raise KeyError(f"formalization session not found: {session_id}")
+
     def set_elaborated(self, session_id: str, *, toolchain_id: str) -> None:
         with self._conn:
             cursor = self._conn.execute(

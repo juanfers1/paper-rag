@@ -24,7 +24,7 @@
     </dl>
     <p class="placeholder">{{ estimate_note }}</p>
 
-    <form method="post" action="{% if action == 'start' %}/formalize/start{% else %}/formalize/{{ session_id }}/generate{% endif %}">
+    <form method="post" action="{% if action == 'start' %}/formalize/start{% elif action == 'search' %}/formalize/{{ session_id }}/search{% else %}/formalize/{{ session_id }}/generate{% endif %}">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
       <input type="hidden" name="statement" value="{{ form.statement }}">
       {% if action == 'start' %}

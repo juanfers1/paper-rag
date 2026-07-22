@@ -57,7 +57,7 @@
         <button type="submit" class="button-primary">Elaborate in sandbox →</button>
       </form>
       {% endif %}
-      <form method="post" action="/formalize/{{ session.session_id }}/search" style="display:inline">
+      <form method="post" action="/formalize/{{ session.session_id }}/search/preview" style="display:inline">
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
         <button type="submit" class="button button-primary" style="background: linear-gradient(135deg, var(--color-accent), var(--color-accent-2)); color: #fff;">✨ Auto-Search Proof in Sandbox →</button>
       </form>
@@ -68,8 +68,8 @@
 
   {% if search_result %}
   <section class="card">
-    <h2>Proof Search Log ({% if search_result.success %}<span style="color: var(--color-success);">PROVED 100%</span>{% else %}<span style="color: var(--color-warning);">SEARCH INCOMPLETE</span>{% endif %})</h2>
-    <p class="lede">Total Duration: {{ search_result.total_duration_ms }} ms | Iterations: {{ search_result.steps | length }}</p>
+    <h2>Proof Search Log ({% if goals_closed %}<span style="color: var(--color-success);">Goals closed</span>{% else %}<span style="color: var(--color-warning);">SEARCH INCOMPLETE</span>{% endif %})</h2>
+    <p class="lede">Total Duration: {{ search_result.total_duration_ms }} ms | Iterations: {{ search_result.steps | length }}{% if goals_closed %} | Lean accepted candidate{% endif %}</p>
 
     <div style="display: flex; flex-direction: column; gap: 0.75rem; margin-top: 1rem;">
       {% for s in search_result.steps %}

@@ -33,6 +33,7 @@ from paper_rag.formalization import (
     generate_statement,
     start_formalization,
 )
+from paper_rag.formalization.engine import persist_proof_search_result
 from paper_rag.gui.access import assert_collection_accessible, visible_collections
 from paper_rag.gui.actions import describe_will_run, preview_generation
 from paper_rag.gui.deps import GuiDeps
@@ -486,6 +487,57 @@ def formalize_elaborate(
 
 
 @router.post(
+    "/formalize/{session_id}/search/preview",
+    response_class=HTMLResponse,
+    include_in_schema=False,
+)
+def formalize_search_preview(
+    request: Request,
+    session_id: str,
+) -> HTMLResponse:
+    deps = _deps(request)
+    session = _session_row(deps, session_id)
+    statement_text = str(session["statement_text"])
+    preview_request = GenerationRequest(
+        task="formalization",
+        system="Search for a Lean 4 proof by iterative tactic generation.",
+        messages=[
+            Message(
+                role="user",
+                content=f"Statement:\n{statement_text}\n\nSearch proof for Lean statement.",
+            )
+        ],
+        metadata={"formalization_step": "proof_search"},
+    )
+    preview = preview_generation(
+        "formalization",
+        preview_request,
+        config=deps.config,
+        engine=deps.engine,
+    )
+    preview = preview.model_copy(
+        update={"will_run": describe_will_run("proof search (closed-loop tactic loop)")}
+    )
+    templates = request.app.state.templates
+    estimate_note = (
+        "Estimate is an upper bound per search iteration. Proof search runs closed-loop tactic "
+        "iterations against the F3 Lean 4 sandbox."
+    )
+    return templates.TemplateResponse(
+        request,
+        "formalize_preview.html",
+        {
+            "title": "paper-rag · Formalize · Preview Search",
+            "action": "search",
+            "form": {"statement": statement_text},
+            "preview": preview.model_dump(),
+            "session_id": session_id,
+            "estimate_note": estimate_note,
+        },
+    )
+
+
+@router.post(
     "/formalize/{session_id}/search",
     response_class=HTMLResponse,
     include_in_schema=False,
@@ -493,12 +545,33 @@ def formalize_elaborate(
 def formalize_search(
     request: Request,
     session_id: str,
+    confirmed: str = Form(""),
 ) -> HTMLResponse:
     deps = _deps(request)
+    if confirmed not in {"on", "true", "1"}:
+        return _render_session_view(
+            request, deps, session_id, error="Confirmation is required to run proof search."
+        )
+
     session_data = _session_row(deps, session_id)
+    status = str(session_data["status"])
+    if status not in {"STATEMENT_GENERATED", "STATEMENT_ELABORATED"}:
+        return _render_session_view(
+            request,
+            deps,
+            session_id,
+            error=(
+                f"Proof search requires STATEMENT_GENERATED or STATEMENT_ELABORATED; "
+                f"session is {status}."
+            ),
+        )
+
     gen = session_data.get("generated_statement")
-    if not gen or not gen.get("lean_source"):
-        return _render_session_view(request, deps, session_id, error="No Lean statement generated to search.")
+    if not isinstance(gen, dict) or not gen.get("lean_source"):
+        return _render_session_view(
+            request, deps, session_id, error="No Lean statement generated to search."
+        )
+    lean_source = str(gen["lean_source"])
 
     connection = deps.database.connect()
     sessions = FormalizationSessionsRepo(connection)
@@ -509,45 +582,63 @@ def formalize_search(
     collection = str(session["collection"]) if session["collection"] is not None else None
     form_deps = deps.formalization_deps(collection=collection)
 
-    if form_deps.config.formalization.lean_project_dir is None:
+    project_dir = form_deps.config.formalization.lean_project_dir
+    if project_dir is None:
         return _render_session_view(
-            request, deps, session_id, error="LeanProjectNotConfigured: lean_project_dir must point to a pinned Lake project"
+            request,
+            deps,
+            session_id,
+            error="LeanProjectNotConfigured: lean_project_dir must point to a pinned Lake project",
         )
 
+    from paper_rag.formalization.sandbox import resolve_toolchain_id
+
+    try:
+        toolchain_id = (
+            str(session["toolchain_id"])
+            if session["toolchain_id"]
+            else resolve_toolchain_id(project_dir)
+        )
+    except PaperRagError as exc:
+        return _render_session_view(request, deps, session_id, error=str(exc))
+
     compiler = deps.lean_compiler()
-    task_config = form_deps.config.tasks.get("formalization")
-    model_id = task_config.models[0] if task_config and task_config.models else "opencode-go/grok-4.5"
-    registry = deps.provider_registry(prompt_version="v1", collection=collection)
-    provider = registry.for_model(model_id)
+    decision = form_deps.engine.decide("formalization", form_deps.collection)
+    model_id = decision.chain[0]
+    provider = form_deps.provider_factory()
 
     from paper_rag.formalization.search import ProofSearchEngine
 
+    form_cfg = form_deps.config.formalization
     engine = ProofSearchEngine(
         compiler=compiler,
         provider=provider,
         model_id=model_id,
-        toolchain_id=str(session["toolchain_id"] or form_deps.config.formalization.lean_toolchain),
+        toolchain_id=toolchain_id,
         max_depth=4,
+        timeout_s=form_cfg.elab_timeout_s,
+        memory_cap_gb=form_cfg.memory_cap_gb,
+        form_deps=form_deps,
     )
 
     result = engine.search(
         session_id=session_id,
-        initial_code=str(gen["lean_source"]),
+        initial_code=lean_source,
         statement_text=str(session["statement_text"]),
     )
 
-    search_status = "PROVED" if result.success else "SEARCH_FAILED"
-    error_msg = None if result.success else (result.error_message or "Could not close proof")
+    goals_closed, _job_id, persist_error = persist_proof_search_result(
+        session_id,
+        deps=form_deps,
+        toolchain_id=toolchain_id,
+        result=result,
+    )
 
-    # Update session status and statement with the final code
-    if result.success and result.final_code:
-        import json
-        gen_data = {"lean_source": result.final_code}
-        sessions.update_status(
-            session_id,
-            status="STATEMENT_ELABORATED",
-            generated_statement_json=json.dumps(gen_data),
-        )
+    # Honest PR-5 label: compiler-validated candidate (full verification is a later PR).
+    search_status = "GOALS_CLOSED" if goals_closed else "SEARCH_INCOMPLETE"
+    error_msg = None
+    if not goals_closed:
+        error_msg = persist_error or result.error_message or "Could not close proof"
 
     updated_data = _session_row(deps, session_id)
     templates = request.app.state.templates
@@ -560,7 +651,8 @@ def formalize_search(
             "just_started": False,
             "search_result": result,
             "search_status": search_status,
-            "error": error_msg if not result.success else None,
+            "goals_closed": goals_closed,
+            "error": error_msg,
         },
     )
 

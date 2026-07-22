@@ -55,6 +55,19 @@ def test_parse_statement_response_rejects_missing_declaration() -> None:
         parse_statement_response(raw)
 
 
+@pytest.mark.parametrize(
+    "source",
+    [
+        "theorem t : let p : Prop := sorry; p := by sorry",
+        "theorem t : True := sorry\ntheorem hidden : True := by sorry",
+        "/- theorem decoy : True := by sorry -/\ntheorem t : True := by trivial",
+    ],
+)
+def test_parse_statement_response_rejects_non_body_or_ambiguous_sorry(source: str) -> None:
+    with pytest.raises(FormalizationError, match="exactly one real theorem/lemma"):
+        parse_statement_response(source)
+
+
 def test_parse_statement_response_accepts_unfenced_source() -> None:
     parsed = parse_statement_response("theorem t : True := by sorry")
     assert parsed.declaration_name == "t"

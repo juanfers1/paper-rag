@@ -14,7 +14,7 @@ from paper_rag.db import (
     ProviderCallsRepo,
     ensure_bootstrap,
 )
-from paper_rag.domain.verification import VerificationStatus
+from paper_rag.domain.verification import VerificationEvidence, VerificationStatus
 from paper_rag.errors import ConfigError, FormalizationError, LeanToolchainError
 from paper_rag.formalization import (
     CompileRequest,
@@ -25,8 +25,10 @@ from paper_rag.formalization import (
     confirm_interpretation,
     elaborate_statement,
     generate_statement,
+    persist_proof_search_result,
     start_formalization,
 )
+from paper_rag.formalization.search import ProofSearchResult, ProofSearchStep
 from paper_rag.policy import PolicyEngine
 from paper_rag.providers import GenerationRequest, GenerationResult, ProviderRegistry, RetryPolicy
 
@@ -332,6 +334,84 @@ def generate_ready_session(env: dict[str, object], deps: FormalizationDeps) -> s
     generated = generate_statement(started.session_id, deps=deps)
     assert generated.status is VerificationStatus.STATEMENT_GENERATED
     return started.session_id
+
+
+def _closed_proof_result(
+    source: str, *, success: bool, error_message: str | None = None
+) -> ProofSearchResult:
+    source_hash = stable_hash(source)
+    step = ProofSearchStep(
+        step_index=1,
+        tactic_code="trivial",
+        full_code=source,
+        exit_code=0,
+        unsolved_goals=0,
+        transitive_axioms=[],
+        stdout="",
+        stderr="",
+        duration_ms=1,
+        target_declaration_exists=True,
+        compiled_source_hash=source_hash,
+    )
+    evidence = VerificationEvidence(
+        compiler_exit_code=0,
+        target_declaration_exists=True,
+        unsolved_goals=0,
+        transitive_axioms=[],
+        axiom_allowlist=["propext", "Classical.choice", "Quot.sound"],
+        compiled_source_hash=source_hash,
+        submitted_source_hash=source_hash,
+    )
+    return ProofSearchResult(
+        success=success,
+        final_code=source,
+        steps=[step],
+        verification_evidence=evidence if success else None,
+        error_message=error_message,
+    )
+
+
+def test_proof_search_retry_replaces_attempt_metadata_and_scopes_toolchain(tmp_path: Path) -> None:
+    env = formalization_env(tmp_path, [VALID_INTERPRETATION, VALID_STATEMENT])
+    deps = env["deps_for"]()
+    session_id = generate_ready_session(env, deps)
+    source = "theorem finite_subgroup_cyclic (G : Type*) [Group G] : True := by trivial"
+
+    persisted, first_job_id, error = persist_proof_search_result(
+        session_id,
+        deps=deps,
+        toolchain_id="lean-a#manifest-a",
+        result=_closed_proof_result(source, success=True),
+    )
+    assert persisted is True
+    assert error is None
+    assert first_job_id is not None
+
+    persisted, retry_job_id, error = persist_proof_search_result(
+        session_id,
+        deps=deps,
+        toolchain_id="lean-a#manifest-a",
+        result=_closed_proof_result(source, success=False, error_message="retry failed"),
+    )
+    assert persisted is False
+    assert retry_job_id == first_job_id
+    assert error == "retry failed"
+    jobs = env["jobs"]
+    assert isinstance(jobs, JobsRepo)
+    metadata = json.loads(jobs.get(retry_job_id)["metadata_json"])
+    assert metadata["search_success"] is False
+    assert metadata["search_error"] == "retry failed"
+    assert "goals_closed" not in metadata
+    assert "verification_evidence" not in metadata
+    assert "final_code_hash" not in metadata
+
+    _, other_toolchain_job_id, _ = persist_proof_search_result(
+        session_id,
+        deps=deps,
+        toolchain_id="lean-b#manifest-b",
+        result=_closed_proof_result(source, success=False, error_message="other toolchain"),
+    )
+    assert other_toolchain_job_id != first_job_id
 
 
 class RefusingCompiler:

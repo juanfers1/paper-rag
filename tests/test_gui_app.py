@@ -781,6 +781,66 @@ paths:
     assert "STATEMENT_ELABORATED" in elaborate.text
     assert "Compiler runs" in elaborate.text
 
+    # 5. Proof search (preview -> confirmed search endpoint)
+    search_preview = _post(client, f"/formalize/{session_id}/search/preview", data={})
+    assert search_preview.status_code == 200
+    assert "Cost preview" in search_preview.text
+    assert f'action="/formalize/{session_id}/search"' in search_preview.text
+    assert 'name="confirmed"' in search_preview.text
+    # Must not route search confirm to /generate
+    assert f'action="/formalize/{session_id}/generate"' not in search_preview.text
+
+    # Session page search button must go to preview, not bare /search
+    session_page = client.get(f"/formalize/{session_id}")
+    assert session_page.status_code == 200
+    assert f'action="/formalize/{session_id}/search/preview"' in session_page.text
+
+    unconfirmed = _post(client, f"/formalize/{session_id}/search", data={})
+    assert unconfirmed.status_code == 200
+    assert "Confirmation is required" in unconfirmed.text
+
+    search = _post(client, f"/formalize/{session_id}/search", data={"confirmed": "on"})
+    assert search.status_code == 200
+    assert "Proof Search Log" in search.text
+    assert "PROVED 100%" not in search.text
+    # Status must not be rewound / failed by a second elaboration path
+    assert "FAILED" not in search.text or "LeanProjectNotConfigured" in search.text
+
+
+def test_htmx_error_response_swapping(gui_deps: GuiDeps) -> None:
+    """HTMX error cards: PaperRagError → 422 fragment + retarget headers (no nested #main)."""
+    client = TestClient(create_app(gui_deps))
+    token = _csrf(client)
+    # Send an HTMX POST request targeting a non-existent session to trigger FormalizationError
+    response = client.post(
+        "/formalize/non-existent-session-id/generate",
+        headers={"HX-Request": "true"},
+        data={"csrf_token": token, "confirmed": "on"},
+    )
+    assert response.status_code == 422
+    assert response.headers.get("HX-Retarget") == "#main"
+    assert response.headers.get("HX-Reswap") == "innerHTML"
+    assert response.headers.get("HX-Reselect") == ".canvas-content"
+    assert response.headers.get("HX-Select") is None
+    assert '<main id="main">' not in response.text
+    assert 'class="canvas-content"' in response.text
+    assert "alert-error" in response.text
+
+
+def test_htmx_csrf_rejection_returns_swappable_fragment(gui_deps: GuiDeps) -> None:
+    """CSRF 403 under HX-Request must retarget #main so HTMX can swap the error card."""
+    client = TestClient(create_app(gui_deps))
+    response = client.post(
+        "/formalize/start",
+        headers={"HX-Request": "true"},
+        data={"statement": "x", "confirmed": "on", "csrf_token": "wrong-token"},
+    )
+    assert response.status_code == 403
+    assert response.headers.get("HX-Retarget") == "#main"
+    assert response.headers.get("HX-Reswap") == "innerHTML"
+    assert "Security Request Rejected" in response.text
+    assert 'class="canvas-content"' in response.text
+
 
 def test_formalize_elaborate_fails_closed_without_lean_project_dir(gui_deps: GuiDeps) -> None:
     """F5: elaborate fails closed (LeanProjectNotConfigured) when lean_project_dir is unset."""
@@ -1031,3 +1091,21 @@ def test_formalize_lean_block_renders_sorry_highlight(gui_deps: GuiDeps) -> None
     assert '<mark class="sorry-tag">sorry</mark>' in generate.text
     # The tag must be markup, not escaped text
     assert "&lt;mark" not in generate.text
+
+
+def test_gui_error_page_renders_friendly_api_key_card(gui_deps: GuiDeps) -> None:
+    """Uncaught exceptions and ProviderErrors render a user-friendly HTML error card."""
+    from paper_rag.errors import ProviderError
+
+    app = create_app(gui_deps)
+
+    @app.get("/test-error")
+    def _error_route() -> None:
+        raise ProviderError("opencode-go requires_api_key: missing OPENCODE_GO_API_KEY")
+
+    client = TestClient(app)
+    response = client.get("/test-error")
+    assert response.status_code == 422
+    assert "Provider API Key Required" in response.text
+    assert "Export your provider API key" in response.text
+    assert "OPENCODE_GO_API_KEY" in response.text

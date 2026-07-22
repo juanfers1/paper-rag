@@ -133,9 +133,7 @@ def upload_paper(request: Request, file: Annotated[UploadFile, File(...)]) -> Re
         return templates.TemplateResponse(
             request,
             "papers.html",
-            _papers_context(
-                deps, error=f"only PDF uploads are supported (got '{file.filename}')"
-            ),
+            _papers_context(deps, error=f"only PDF uploads are supported (got '{file.filename}')"),
         )
     raw_dir = deps.config.paths.raw_pdfs
     raw_dir.mkdir(parents=True, exist_ok=True)

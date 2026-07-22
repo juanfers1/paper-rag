@@ -12,6 +12,7 @@ import json
 import sqlite3
 from collections.abc import Callable
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 from pydantic import BaseModel, ConfigDict
 
@@ -21,10 +22,15 @@ from paper_rag.domain.errors import BudgetExceededError
 from paper_rag.domain.verification import (
     StatementElaborationEvidence,
     VerificationError,
+    VerificationEvidence,
     VerificationStatus,
     assert_statement_elaborated,
     assert_transition,
+    assert_verification_evidence,
 )
+
+if TYPE_CHECKING:
+    from paper_rag.formalization.search import ProofSearchResult
 from paper_rag.errors import ConfigError, FormalizationError, LeanToolchainError
 from paper_rag.formalization.interpretation import (
     INTERPRETATION_PROMPT_VERSION,
@@ -47,6 +53,15 @@ FORMALIZATION_TASK = "formalization"
 GENERATION_MAX_TOKENS = 2048
 
 ELABORATION_JOB_VERSION = "lean_elaboration_v1"
+PROOF_SEARCH_JOB_VERSION = "proof_search_v1"
+
+# PR-5: proof search may run from these statuses only.
+_SEARCH_ALLOWED_STATUSES = frozenset(
+    {
+        VerificationStatus.STATEMENT_GENERATED,
+        VerificationStatus.STATEMENT_ELABORATED,
+    }
+)
 
 
 class FormalizationStep(BaseModel):
@@ -428,6 +443,315 @@ def _create_elaboration_job(
         deps.jobs.restart(job_id)
     deps.jobs.merge_metadata(job_id, metadata)
     return job_id
+
+
+def _bind_success_evidence(
+    result: ProofSearchResult,
+) -> tuple[VerificationEvidence, int] | str:
+    """Bind verification evidence to ``result.final_code`` and its compiler step.
+
+    Returns ``(evidence, success_step_index)`` or an error message string.
+    """
+    evidence = result.verification_evidence
+    if evidence is None:
+        return "proof search reported success without verification evidence"
+
+    final_hash = stable_hash(result.final_code)
+    if evidence.submitted_source_hash != final_hash:
+        return (
+            "verification evidence submitted_source_hash does not match "
+            f"stable_hash(final_code) ({evidence.submitted_source_hash} != {final_hash})"
+        )
+    if evidence.compiled_source_hash != final_hash:
+        return (
+            "verification evidence compiled_source_hash does not match "
+            f"stable_hash(final_code) ({evidence.compiled_source_hash} != {final_hash})"
+        )
+
+    if result.frozen_prefix is not None and not result.final_code.startswith(result.frozen_prefix):
+        return "final_code does not preserve the frozen declaration prefix"
+
+    success_idx: int | None = None
+    for idx in range(len(result.steps) - 1, -1, -1):
+        step = result.steps[idx]
+        if step.full_code != result.final_code:
+            continue
+        if stable_hash(step.full_code) != final_hash:
+            continue
+        if step.exit_code != evidence.compiler_exit_code:
+            continue
+        if step.unsolved_goals != evidence.unsolved_goals:
+            continue
+        if list(step.transitive_axioms) != list(evidence.transitive_axioms):
+            continue
+        if step.target_declaration_exists != evidence.target_declaration_exists:
+            continue
+        if step.compiled_source_hash != evidence.compiled_source_hash:
+            continue
+        success_idx = idx
+        break
+
+    if success_idx is None:
+        return "no compiler step matches final_code and verification evidence"
+
+    try:
+        assert_verification_evidence(evidence)
+    except VerificationError as exc:
+        return str(exc)
+
+    return evidence, success_idx
+
+
+def persist_proof_search_result(
+    session_id: str,
+    *,
+    deps: FormalizationDeps,
+    toolchain_id: str,
+    result: ProofSearchResult,
+) -> tuple[bool, str | None, str | None]:
+    """Persist proof-search compiler runs and, on success, freeze the lean source.
+
+    Returns ``(persisted_success, job_id, error_message)``.
+
+    PR-5 boundary: never advances past statement statuses. On success, updates
+    ``generated_statement_json`` only (status preserved) after evidence is bound to
+    ``final_code`` and the matching compiler step. Run rows, source update, and job
+    metadata commit in one SQLite transaction.
+    """
+    _validate_deps(deps)
+    session = _get_session(session_id, deps)
+    status = _status_of(session)
+    if status not in _SEARCH_ALLOWED_STATUSES:
+        return (
+            False,
+            None,
+            f"session {session_id} is {status.value}; proof search requires "
+            f"STATEMENT_GENERATED or STATEMENT_ELABORATED",
+        )
+
+    input_hash = stable_hash(
+        {
+            "formalization_session_id": session_id,
+            "toolchain_id": toolchain_id,
+            "final_code_hash": stable_hash(result.final_code),
+            # A retry with the same final source but different compiler evidence is a distinct
+            # proof-search attempt.  This also prevents a run under another manifest-hashed
+            # Lean toolchain from sharing an idempotency key.
+            "steps": [
+                {
+                    "full_code_hash": stable_hash(step.full_code),
+                    "exit_code": step.exit_code,
+                    "timed_out": step.timed_out,
+                    "target_declaration_exists": step.target_declaration_exists,
+                    "unsolved_goals": step.unsolved_goals,
+                    "transitive_axioms": step.transitive_axioms,
+                    "compiled_source_hash": step.compiled_source_hash,
+                }
+                for step in result.steps
+            ],
+        }
+    )
+    job_key = idempotency_key(
+        task_name=FORMALIZATION_TASK,
+        input_content_hash=input_hash,
+        prompt_version=PROOF_SEARCH_JOB_VERSION,
+        requested_model_id="",
+        generation_parameters={"provider_call_skipped": True, "proof_search": True},
+        relevant_config_hash=deps.config.config_hash,
+    )
+    base_metadata: dict[str, object] = {
+        "formalization_session_id": session_id,
+        "formalization_step": "proof_search",
+        "provider_call_skipped": True,
+        "toolchain_id": toolchain_id,
+        "search_success": result.success,
+        "total_duration_ms": result.total_duration_ms,
+    }
+    job_id, created = deps.jobs.get_or_create(
+        project_id=deps.project_id,
+        task_name=FORMALIZATION_TASK,
+        idempotency_key=job_key,
+        requested_model_id=None,
+        prompt_version=PROOF_SEARCH_JOB_VERSION,
+        config_hash=deps.config.config_hash,
+        input_content_hash=input_hash,
+        metadata=base_metadata,
+    )
+    if not created:
+        deps.jobs.restart(job_id)
+
+    # Shared connection for a single commit covering runs + source + job metadata.
+    conn = deps.jobs._conn
+
+    if result.cost_cap_exceeded:
+        message = result.cost_cap_message or result.error_message or "session cost cap exceeded"
+        with conn:
+            _insert_search_runs(conn, session_id, job_id, toolchain_id, result)
+            _replace_job_metadata_tx(conn, job_id, {**base_metadata, "search_error": message})
+            _finish_job_tx(
+                conn,
+                job_id,
+                status="failed",
+                error_code="SessionCostCapExceeded",
+                error_message=message,
+            )
+            conn.execute(
+                "UPDATE formalization_sessions SET status='FAILED', error_code=?, "
+                "error_message=?, toolchain_id=COALESCE(?, toolchain_id), "
+                "updated_at=datetime('now') WHERE id=?",
+                ("SessionCostCapExceeded", message, toolchain_id, session_id),
+            )
+        return False, job_id, message
+
+    if not result.success:
+        message = result.error_message or "proof search did not close goals"
+        with conn:
+            last_run_id = _insert_search_runs(conn, session_id, job_id, toolchain_id, result)
+            _replace_job_metadata_tx(
+                conn,
+                job_id,
+                {
+                    **base_metadata,
+                    "compiler_run_id": last_run_id,
+                    "search_error": message,
+                },
+            )
+            _finish_job_tx(conn, job_id, status="succeeded")
+        return False, job_id, message
+
+    bound = _bind_success_evidence(result)
+    if isinstance(bound, str):
+        message = bound
+        with conn:
+            _insert_search_runs(conn, session_id, job_id, toolchain_id, result)
+            _replace_job_metadata_tx(
+                conn,
+                job_id,
+                {**base_metadata, "search_error": message, "goals_closed": False},
+            )
+            _finish_job_tx(
+                conn,
+                job_id,
+                status="failed",
+                error_code="VerificationEvidenceBindingFailed",
+                error_message=message,
+            )
+        return False, job_id, message
+
+    evidence, success_idx = bound
+    statement = GeneratedStatement.model_validate_json(session["generated_statement_json"])
+    # Preserve the original declaration_name from the session row (frozen header).
+    updated = GeneratedStatement(
+        lean_source=result.final_code,
+        declaration_name=statement.declaration_name,
+    )
+    updated_json = updated.model_dump_json()
+
+    with conn:
+        last_run_id = _insert_search_runs(conn, session_id, job_id, toolchain_id, result)
+        # Prefer the run id of the bound success step when available.
+        success_run_id = last_run_id
+        if success_idx is not None:
+            # Runs are inserted in step order; lastrowids are sequential per insert.
+            # Re-read the run for this step's source hash to get the exact id.
+            submitted = stable_hash(result.steps[success_idx].full_code)
+            row = conn.execute(
+                "SELECT id FROM compiler_runs WHERE session_id=? AND job_id=? "
+                "AND submitted_source_hash=? ORDER BY id DESC LIMIT 1",
+                (session_id, job_id, submitted),
+            ).fetchone()
+            if row is not None:
+                success_run_id = int(row["id"])
+
+        cursor = conn.execute(
+            "UPDATE formalization_sessions SET generated_statement_json=?, "
+            "updated_at=datetime('now') WHERE id=?",
+            (updated_json, session_id),
+        )
+        if cursor.rowcount == 0:
+            raise KeyError(f"formalization session not found: {session_id}")
+
+        _replace_job_metadata_tx(
+            conn,
+            job_id,
+            {
+                **base_metadata,
+                "compiler_run_id": success_run_id,
+                "verification_evidence": evidence.model_dump(),
+                "goals_closed": True,
+                "final_code_hash": stable_hash(result.final_code),
+                "success_step_index": success_idx,
+            },
+        )
+        _finish_job_tx(conn, job_id, status="succeeded")
+
+    return True, job_id, None
+
+
+def _insert_search_runs(
+    conn: sqlite3.Connection,
+    session_id: str,
+    job_id: str,
+    toolchain_id: str,
+    result: ProofSearchResult,
+) -> int | None:
+    """Insert compiler runs with verbatim compiler fields. Returns last run id."""
+    last_run_id: int | None = None
+    for step in result.steps:
+        submitted = stable_hash(step.full_code)
+        # Preserve missing compiled hash as NULL — never synthesize from submitted.
+        compiled = step.compiled_source_hash
+        cur = conn.execute(
+            "INSERT INTO compiler_runs (session_id, job_id, toolchain_id, "
+            "submitted_source_hash, compiled_source_hash, exit_code, timed_out, "
+            "target_declaration_exists, unsolved_goals, transitive_axioms_json, "
+            "stdout, stderr, duration_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                session_id,
+                job_id,
+                toolchain_id,
+                submitted,
+                compiled,
+                step.exit_code,
+                int(step.timed_out),
+                int(step.target_declaration_exists),
+                step.unsolved_goals,
+                json.dumps(list(step.transitive_axioms), sort_keys=True),
+                step.stdout,
+                step.stderr,
+                step.duration_ms,
+            ),
+        )
+        if cur.lastrowid is not None:
+            last_run_id = int(cur.lastrowid)
+    return last_run_id
+
+
+def _replace_job_metadata_tx(
+    conn: sqlite3.Connection, job_id: str, values: dict[str, object]
+) -> None:
+    """Replace attempt metadata rather than leaking a prior retry's success fields."""
+    if conn.execute("SELECT 1 FROM jobs WHERE id=?", (job_id,)).fetchone() is None:
+        raise KeyError(f"job not found: {job_id}")
+    conn.execute(
+        "UPDATE jobs SET metadata_json=? WHERE id=?",
+        (json.dumps(values, sort_keys=True), job_id),
+    )
+
+
+def _finish_job_tx(
+    conn: sqlite3.Connection,
+    job_id: str,
+    *,
+    status: str,
+    error_code: str | None = None,
+    error_message: str | None = None,
+) -> None:
+    conn.execute(
+        "UPDATE jobs SET status=?, finished_at=datetime('now'), "
+        "error_code=?, error_message=? WHERE id=?",
+        (status, error_code, error_message, job_id),
+    )
 
 
 def elaborate_statement(
