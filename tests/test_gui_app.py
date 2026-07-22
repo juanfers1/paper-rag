@@ -781,10 +781,30 @@ paths:
     assert "STATEMENT_ELABORATED" in elaborate.text
     assert "Compiler runs" in elaborate.text
 
-    # 5. Proof search (closed-loop search endpoint)
-    search = _post(client, f"/formalize/{session_id}/search", data={})
+    # 5. Proof search (preview -> confirmed search endpoint)
+    search_preview = _post(client, f"/formalize/{session_id}/search/preview", data={})
+    assert search_preview.status_code == 200
+    assert "Cost preview" in search_preview.text
+
+    search = _post(client, f"/formalize/{session_id}/search", data={"confirmed": "on"})
     assert search.status_code == 200
     assert "Proof Search Log" in search.text
+
+
+def test_htmx_error_response_swapping(gui_deps: GuiDeps) -> None:
+    """Sol P1 regression test: HTMX requests returning error cards must use 422 + HX headers."""
+    client = TestClient(create_app(gui_deps))
+    token = _csrf(client)
+    # Send an HTMX POST request targeting a non-existent session to trigger FormalizationError
+    response = client.post(
+        "/formalize/non-existent-session-id/generate",
+        headers={"HX-Request": "true"},
+        data={"csrf_token": token, "confirmed": "on"},
+    )
+    assert response.status_code == 422
+    assert response.headers.get("HX-Retarget") == "#main"
+    assert response.headers.get("HX-Reswap") == "innerHTML"
+    assert "alert-error" in response.text
 
 
 def test_formalize_elaborate_fails_closed_without_lean_project_dir(gui_deps: GuiDeps) -> None:

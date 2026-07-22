@@ -74,6 +74,7 @@ def _lean_highlight(source: str) -> Markup:
     escaped = str(escape(source))
     return Markup(escaped.replace("sorry", '<mark class="sorry-tag">sorry</mark>'))
 
+
 # Client factory seam: (config) -> {provider_name: LLMProvider}. Built by the CLI (which
 # is exempt from the provider-ban invariant) and injected here so the GUI package never
 # imports the provider-construction helper or any provider SDK client (ADR-040).
@@ -109,9 +110,7 @@ def create_app(deps: GuiDeps) -> FastAPI:
     env_globals["gui_top_k"] = getattr(retrieval_cfg, "top_k", 5)
     env_globals["gui_retrieval_mode"] = getattr(retrieval_cfg, "mode", "baseline")
     env_globals["gui_lean_toolchain"] = getattr(formalize_cfg, "lean_toolchain", "")
-    env_globals["gui_lean_ready"] = (
-        getattr(formalize_cfg, "lean_project_dir", None) is not None
-    )
+    env_globals["gui_lean_ready"] = getattr(formalize_cfg, "lean_project_dir", None) is not None
     templates.env.filters["lean_highlight"] = _lean_highlight
 
     # ADR-039 + §Q4: per-process CSRF token. Generated once per process, embedded in every
@@ -139,7 +138,7 @@ def create_app(deps: GuiDeps) -> FastAPI:
             hint_html = (
                 f'<div style="margin-top:0.75rem; padding:0.75rem; background:var(--color-subtle); '
                 f'border-radius:var(--radius-sm); font-size:0.9rem;">'
-                f'<strong>💡 How to resolve:</strong> {ctx["hint"]}</div>'
+                f"<strong>💡 How to resolve:</strong> {ctx['hint']}</div>"
                 if ctx.get("hint")
                 else ""
             )
@@ -148,12 +147,16 @@ def create_app(deps: GuiDeps) -> FastAPI:
                 f'var(--color-danger); padding: 1.25rem; margin-top: 1rem;">'
                 f'<div style="font-weight:600; font-size:1.05rem; margin-bottom:0.5rem; '
                 f'display:flex; align-items:center; gap:0.5rem;">'
-                f'<span>{ctx["icon"]}</span> {ctx["title"]}</div>'
+                f"<span>{ctx['icon']}</span> {ctx['title']}</div>"
                 f'<p style="margin-bottom:0.5rem;">{escape(ctx["message"])}</p>'
-                f'{hint_html}'
-                f'</div>'
+                f"{hint_html}"
+                f"</div>"
             )
-            return HTMLResponse(content=html_snippet, status_code=400)
+            return HTMLResponse(
+                content=html_snippet,
+                status_code=422,
+                headers={"HX-Retarget": "#main", "HX-Reswap": "innerHTML"},
+            )
 
         return templates.TemplateResponse(
             request,
@@ -381,39 +384,39 @@ class CsrfMiddleware:
         html_str = (
             '<!doctype html><html lang="en"><head><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width, initial-scale=1">'
-            '<title>paper-rag · Security Error</title>'
+            "<title>paper-rag · Security Error</title>"
             '<link rel="stylesheet" href="/static/styles.css"></head>'
             '<body style="background:var(--color-bg, #0b0f19); color:var(--color-text, #e2e8f0); '
-            'font-family:sans-serif; padding:2rem; display:flex; align-items:center; '
+            "font-family:sans-serif; padding:2rem; display:flex; align-items:center; "
             'justify-content:center; min-height:80vh;">'
             '<div class="card" style="max-width:520px; width:100%; '
-            'background:var(--color-surface, #141b2d); '
-            'border-left:4px solid var(--color-danger, #f87171); border-radius:12px; '
-            'padding:1.75rem; box-shadow:0 10px 30px rgba(0,0,0,0.5); '
+            "background:var(--color-surface, #141b2d); "
+            "border-left:4px solid var(--color-danger, #f87171); border-radius:12px; "
+            "padding:1.75rem; box-shadow:0 10px 30px rgba(0,0,0,0.5); "
             'border:1px solid var(--color-border, #1e293b);">'
             '<div style="display:flex; align-items:center; gap:0.5rem; margin-bottom:0.75rem;">'
             '<span style="background:rgba(239,68,68,0.15); color:var(--color-danger, #f87171); '
-            'padding:0.2rem 0.6rem; border-radius:12px; font-size:0.75rem; font-weight:600; '
+            "padding:0.2rem 0.6rem; border-radius:12px; font-size:0.75rem; font-weight:600; "
             'text-transform:uppercase; letter-spacing:0.05em;">Security</span>'
-            '</div>'
+            "</div>"
             '<h2 style="margin-top:0; color:var(--color-text, #f87171); display:flex; '
             'align-items:center; gap:0.5rem; font-size:1.25rem;">🔒 Security Request Rejected</h2>'
             f'<p style="color:var(--color-text-muted, #94a3b8); margin-bottom:1rem; '
             f'font-size:0.95rem;">{escape(message)}</p>'
             '<div style="margin-top:1rem; padding:0.85rem; '
-            'background:var(--color-subtle, #0f172a); '
+            "background:var(--color-subtle, #0f172a); "
             'border-radius:8px; font-size:0.88rem; border:1px solid var(--color-border, #1e293b);">'
             '<strong style="color:var(--color-accent, #60a5fa);">💡 How to resolve:</strong>'
             '<p style="margin-top:0.35rem; margin-bottom:0; color:var(--color-text, #cbd5e1);">'
-            'Please refresh the page and resubmit your action. '
-            'If uploading a file, verify the page was loaded directly from loopback.</p>'
-            '</div>'
+            "Please refresh the page and resubmit your action. "
+            "If uploading a file, verify the page was loaded directly from loopback.</p>"
+            "</div>"
             '<div style="margin-top:1.5rem; display:flex; gap:0.75rem;">'
             '<a href="javascript:history.back()" class="button" '
             'style="display:inline-flex; align-items:center; gap:0.35rem;">← Go Back</a>'
             '<a href="/" class="button button-primary">Return to Workbench</a>'
-            '</div>'
-            '</div></body></html>'
+            "</div>"
+            "</div></body></html>"
         )
         body = html_str.encode("utf-8")
         await send(

@@ -11,8 +11,12 @@ import re
 import time
 from collections.abc import Sequence
 from dataclasses import dataclass, field
+from typing import Any
 
+from paper_rag.errors import FormalizationError
 from paper_rag.formalization.lean import CompileRequest, LeanCompiler
+from paper_rag.formalization.statements import first_declaration_name
+from paper_rag.policy import generate_with_policy
 from paper_rag.providers import GenerationRequest, LLMProvider, Message
 
 logger = logging.getLogger(__name__)
@@ -61,6 +65,7 @@ class ProofSearchEngine:
         max_depth: int = 5,
         timeout_s: int = 30,
         memory_cap_gb: int = 4,
+        form_deps: Any | None = None,
     ) -> None:
         self.compiler = compiler
         self.provider = provider
@@ -69,6 +74,7 @@ class ProofSearchEngine:
         self.max_depth = max_depth
         self.timeout_s = timeout_s
         self.memory_cap_gb = memory_cap_gb
+        self.form_deps = form_deps
 
     def search(
         self,
@@ -81,6 +87,12 @@ class ProofSearchEngine:
         start_time = time.perf_counter()
         steps: list[ProofSearchStep] = []
         current_code = initial_code
+
+        target_decl_name = first_declaration_name(initial_code)
+        if not target_decl_name:
+            raise FormalizationError(
+                "Initial code does not contain a valid theorem or lemma declaration"
+            )
 
         # Initial compile check
         req = CompileRequest(
@@ -106,8 +118,10 @@ class ProofSearchEngine:
 
         if (
             res.exit_code == 0
+            and res.target_declaration_exists is True
             and res.unsolved_goals == 0
             and "sorryAx" not in res.transitive_axioms
+            and first_declaration_name(current_code) == target_decl_name
         ):
             total_duration = int((time.perf_counter() - start_time) * 1000)
             return ProofSearchResult(
@@ -137,10 +151,23 @@ class ProofSearchEngine:
                 messages=[Message(role="user", content=prompt)],
                 params={"temperature": 0.2},
                 max_tokens=1024,
+                metadata={
+                    "formalization_session_id": session_id,
+                    "formalization_step": "proof_search",
+                },
             )
 
             try:
-                gen_res = self.provider.generate(self.model_id, gen_req)
+                if self.form_deps is not None:
+                    gen_res = generate_with_policy(
+                        self.form_deps.engine,
+                        self.form_deps.provider_factory(),
+                        "formalization",
+                        gen_req,
+                        collection=self.form_deps.collection,
+                    )
+                else:
+                    gen_res = self.provider.generate(self.model_id, gen_req)
                 tactic_code = extract_lean_code(gen_res.text)
             except Exception as exc:
                 logger.warning("Proof search LLM generation failed at depth %d: %s", depth, exc)
@@ -153,9 +180,13 @@ class ProofSearchEngine:
                     error_message=f"LLM generation failed: {exc}",
                 )
 
-            # Update code: if tactic_code is full Lean code, use it; otherwise replace `sorry`
-            if "theorem " in tactic_code or "import " in tactic_code:
-                candidate_code = tactic_code
+            # Update code safely: preserve target declaration signature/name
+            cand_decl = first_declaration_name(tactic_code)
+            if cand_decl is not None:
+                if cand_decl == target_decl_name:
+                    candidate_code = tactic_code
+                else:
+                    candidate_code = current_code
             else:
                 candidate_code = re.sub(
                     r"\bby\s+sorry\b", f"by {tactic_code}", current_code, count=1
@@ -186,7 +217,12 @@ class ProofSearchEngine:
 
             if res.exit_code == 0:
                 current_code = candidate_code
-                if res.unsolved_goals == 0 and "sorryAx" not in res.transitive_axioms:
+                if (
+                    res.target_declaration_exists is True
+                    and res.unsolved_goals == 0
+                    and "sorryAx" not in res.transitive_axioms
+                    and first_declaration_name(candidate_code) == target_decl_name
+                ):
                     total_duration = int((time.perf_counter() - start_time) * 1000)
                     return ProofSearchResult(
                         success=True,

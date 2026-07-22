@@ -112,3 +112,37 @@ def test_proof_search_max_depth_exceeded() -> None:
     result = engine.search("session-3", "theorem foo : 1 = 1 := by sorry")
     assert result.success is False
     assert "Reached maximum search depth" in (result.error_message or "")
+
+
+def test_proof_search_rejects_unrelated_theorem_replacement() -> None:
+    """Sol P1 regression test: LLM returning an unrelated theorem must be rejected."""
+    compiler = FakeLeanCompiler(exit_code=0, unsolved_goals=1, transitive_axioms=["sorryAx"])
+    # LLM proposes replacing `theorem target_foo` with `theorem unrelated`
+    provider = MockTacticProvider(["theorem unrelated : True := by trivial"])
+    engine = ProofSearchEngine(
+        compiler=compiler,
+        provider=provider,  # type: ignore[arg-type]
+        model_id="fake/model",
+        toolchain_id="fake-toolchain#123",
+        max_depth=1,
+    )
+    result = engine.search("session-unrelated", "theorem target_foo : 1 = 1 := by sorry")
+    assert result.success is False
+    assert result.final_code == "theorem target_foo : 1 = 1 := by sorry"
+
+
+def test_proof_search_rejects_missing_target_declaration() -> None:
+    """Sol P1 regression test: compiler target_declaration_exists=False must prevent success."""
+    compiler = FakeLeanCompiler(
+        exit_code=0, unsolved_goals=0, transitive_axioms=[], target_declaration_exists=False
+    )
+    provider = MockTacticProvider(["rfl"])
+    engine = ProofSearchEngine(
+        compiler=compiler,
+        provider=provider,  # type: ignore[arg-type]
+        model_id="fake/model",
+        toolchain_id="fake-toolchain#123",
+        max_depth=1,
+    )
+    result = engine.search("session-no-target", "theorem target_bar : 1 = 1 := by sorry")
+    assert result.success is False
