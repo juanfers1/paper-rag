@@ -13,13 +13,27 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from paper_rag.errors import FormalizationError
+from paper_rag.config import stable_hash
+from paper_rag.domain.verification import (
+    VerificationEvidence,
+    assert_verification_evidence,
+)
+from paper_rag.errors import FormalizationError, PaperRagError
 from paper_rag.formalization.lean import CompileRequest, LeanCompiler
 from paper_rag.formalization.statements import first_declaration_name
-from paper_rag.policy import generate_with_policy
 from paper_rag.providers import GenerationRequest, LLMProvider, Message
 
 logger = logging.getLogger(__name__)
+
+DEFAULT_AXIOM_ALLOWLIST = ["propext", "Classical.choice", "Quot.sound"]
+
+
+def extract_signature(lean_code: str) -> str:
+    """Extract declaration header up to `:=`."""
+    idx = lean_code.find(":=")
+    if idx != -1:
+        return " ".join(lean_code[:idx].split())
+    return " ".join(lean_code.split())
 
 
 @dataclass(frozen=True)
@@ -42,6 +56,7 @@ class ProofSearchResult:
     steps: list[ProofSearchStep] = field(default_factory=list)
     total_duration_ms: int = 0
     error_message: str | None = None
+    verification_evidence: VerificationEvidence | None = None
 
 
 def extract_lean_code(text: str) -> str:
@@ -66,6 +81,7 @@ class ProofSearchEngine:
         timeout_s: int = 30,
         memory_cap_gb: int = 4,
         form_deps: Any | None = None,
+        axiom_allowlist: list[str] | None = None,
     ) -> None:
         self.compiler = compiler
         self.provider = provider
@@ -75,6 +91,9 @@ class ProofSearchEngine:
         self.timeout_s = timeout_s
         self.memory_cap_gb = memory_cap_gb
         self.form_deps = form_deps
+        self.axiom_allowlist = (
+            axiom_allowlist if axiom_allowlist is not None else DEFAULT_AXIOM_ALLOWLIST
+        )
 
     def search(
         self,
@@ -93,6 +112,8 @@ class ProofSearchEngine:
             raise FormalizationError(
                 "Initial code does not contain a valid theorem or lemma declaration"
             )
+
+        initial_sig = extract_signature(initial_code)
 
         # Initial compile check
         req = CompileRequest(
@@ -116,20 +137,28 @@ class ProofSearchEngine:
         )
         steps.append(step_0)
 
-        if (
-            res.exit_code == 0
-            and res.target_declaration_exists is True
-            and res.unsolved_goals == 0
-            and "sorryAx" not in res.transitive_axioms
-            and first_declaration_name(current_code) == target_decl_name
-        ):
-            total_duration = int((time.perf_counter() - start_time) * 1000)
-            return ProofSearchResult(
-                success=True,
-                final_code=current_code,
-                steps=steps,
-                total_duration_ms=total_duration,
-            )
+        ev_0 = VerificationEvidence(
+            compiler_exit_code=res.exit_code,
+            target_declaration_exists=res.target_declaration_exists,
+            unsolved_goals=res.unsolved_goals,
+            transitive_axioms=res.transitive_axioms,
+            axiom_allowlist=self.axiom_allowlist,
+            compiled_source_hash=res.compiled_source_hash,
+            submitted_source_hash=stable_hash(current_code),
+        )
+        try:
+            if extract_signature(current_code) == initial_sig:
+                assert_verification_evidence(ev_0)
+                total_duration = int((time.perf_counter() - start_time) * 1000)
+                return ProofSearchResult(
+                    success=True,
+                    final_code=current_code,
+                    steps=steps,
+                    total_duration_ms=total_duration,
+                    verification_evidence=ev_0,
+                )
+        except PaperRagError:
+            pass
 
         # Iterative search loop
         for depth in range(1, self.max_depth + 1):
@@ -159,16 +188,20 @@ class ProofSearchEngine:
 
             try:
                 if self.form_deps is not None:
-                    gen_res = generate_with_policy(
-                        self.form_deps.engine,
-                        self.form_deps.provider_factory(),
-                        "formalization",
-                        gen_req,
-                        collection=self.form_deps.collection,
+                    from paper_rag.formalization.engine import _prepare_generation
+
+                    _, generated_text = _prepare_generation(
+                        session_id,
+                        deps=self.form_deps,
+                        system=gen_req.system,
+                        user=prompt,
+                        prompt_version="proof_search_v1",
+                        extra_metadata={"proof_search_depth": depth},
                     )
+                    tactic_code = extract_lean_code(generated_text)
                 else:
                     gen_res = self.provider.generate(self.model_id, gen_req)
-                tactic_code = extract_lean_code(gen_res.text)
+                    tactic_code = extract_lean_code(gen_res.text)
             except Exception as exc:
                 logger.warning("Proof search LLM generation failed at depth %d: %s", depth, exc)
                 total_duration = int((time.perf_counter() - start_time) * 1000)
@@ -180,10 +213,10 @@ class ProofSearchEngine:
                     error_message=f"LLM generation failed: {exc}",
                 )
 
-            # Update code safely: preserve target declaration signature/name
+            # Update code safely: preserve exact statement signature
             cand_decl = first_declaration_name(tactic_code)
             if cand_decl is not None:
-                if cand_decl == target_decl_name:
+                if extract_signature(tactic_code) == initial_sig:
                     candidate_code = tactic_code
                 else:
                     candidate_code = current_code
@@ -215,21 +248,29 @@ class ProofSearchEngine:
             )
             steps.append(step)
 
-            if res.exit_code == 0:
-                current_code = candidate_code
-                if (
-                    res.target_declaration_exists is True
-                    and res.unsolved_goals == 0
-                    and "sorryAx" not in res.transitive_axioms
-                    and first_declaration_name(candidate_code) == target_decl_name
-                ):
+            evidence = VerificationEvidence(
+                compiler_exit_code=res.exit_code,
+                target_declaration_exists=res.target_declaration_exists,
+                unsolved_goals=res.unsolved_goals,
+                transitive_axioms=res.transitive_axioms,
+                axiom_allowlist=self.axiom_allowlist,
+                compiled_source_hash=res.compiled_source_hash,
+                submitted_source_hash=stable_hash(candidate_code),
+            )
+
+            try:
+                if extract_signature(candidate_code) == initial_sig:
+                    assert_verification_evidence(evidence)
                     total_duration = int((time.perf_counter() - start_time) * 1000)
                     return ProofSearchResult(
                         success=True,
                         final_code=candidate_code,
                         steps=steps,
                         total_duration_ms=total_duration,
+                        verification_evidence=evidence,
                     )
+            except PaperRagError:
+                pass
 
         total_duration = int((time.perf_counter() - start_time) * 1000)
         return ProofSearchResult(

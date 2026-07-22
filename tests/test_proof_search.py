@@ -57,9 +57,11 @@ def test_proof_search_iterative_success() -> None:
             self.calls = 0
 
         def compile(self, request):  # type: ignore[no-untyped-def]
+            from paper_rag.config import stable_hash
             from paper_rag.formalization.lean import CompileResult
 
             self.calls += 1
+            source_hash = stable_hash(request.lean_source)
             if "omega" in request.lean_source or "rfl" in request.lean_source:
                 return CompileResult(
                     exit_code=0,
@@ -67,7 +69,7 @@ def test_proof_search_iterative_success() -> None:
                     target_declaration_exists=True,
                     unsolved_goals=0,
                     transitive_axioms=[],
-                    compiled_source_hash="hash123",
+                    compiled_source_hash=source_hash,
                     stdout="",
                     stderr="",
                     duration_ms=5,
@@ -78,7 +80,7 @@ def test_proof_search_iterative_success() -> None:
                 target_declaration_exists=True,
                 unsolved_goals=1,
                 transitive_axioms=["sorryAx"],
-                compiled_source_hash="hash456",
+                compiled_source_hash=source_hash,
                 stdout="unsolved goals: ⊢ 1 = 1",
                 stderr="",
                 duration_ms=5,
@@ -146,3 +148,39 @@ def test_proof_search_rejects_missing_target_declaration() -> None:
     )
     result = engine.search("session-no-target", "theorem target_bar : 1 = 1 := by sorry")
     assert result.success is False
+
+
+def test_proof_search_rejects_proposition_mutation() -> None:
+    """Sol P1 re-review test: changing proposition from : False to : True must be rejected."""
+    compiler = FakeLeanCompiler(exit_code=0, unsolved_goals=1, transitive_axioms=["sorryAx"])
+    # Initial statement asks for `theorem wanted : False`
+    # Model responds with `theorem wanted : True := by trivial`
+    provider = MockTacticProvider(["theorem wanted : True := by trivial"])
+    engine = ProofSearchEngine(
+        compiler=compiler,
+        provider=provider,  # type: ignore[arg-type]
+        model_id="fake/model",
+        toolchain_id="fake-toolchain#123",
+        max_depth=1,
+    )
+    result = engine.search("session-prop-mutation", "theorem wanted : False := by sorry")
+    assert result.success is False
+    assert result.final_code == "theorem wanted : False := by sorry"
+
+
+def test_decoy_print_axioms_cannot_bypass_sorry_check() -> None:
+    """Sol P1 re-review test: decoy #print axioms in stdout cannot bypass sorryAx check."""
+    from paper_rag.formalization.sandbox import parse_lean_output
+
+    # Decoy #print axioms output from user code followed by real compiler check output
+    combined_output = (
+        "theorem user_decoy\n"
+        "'user_decoy' depends on axioms: []\n\n"
+        "theorem target_theorem\n"
+        "'target_theorem' depends on axioms: [sorryAx]\n"
+    )
+    target_exists, unsolved, axioms = parse_lean_output(
+        combined_output, "", declaration_name="target_theorem", exit_code=0
+    )
+    assert target_exists is True
+    assert axioms == ["sorryAx"]

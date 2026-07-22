@@ -237,10 +237,10 @@ def parse_lean_output(
     else:
         target_exists = exit_code == 0
     unsolved_goals = len(re.findall(r"unsolved goals", combined))
-    axioms_match = re.search(r"depends on axioms:\s*\[([^\]]*)\]", combined)
+    axioms_matches = re.findall(r"depends on axioms:\s*\[([^\]]*)\]", combined)
     transitive_axioms = (
-        [item.strip() for item in axioms_match.group(1).split(",") if item.strip()]
-        if axioms_match
+        [item.strip() for item in axioms_matches[-1].split(",") if item.strip()]
+        if axioms_matches
         else []
     )
     return target_exists, unsolved_goals, transitive_axioms

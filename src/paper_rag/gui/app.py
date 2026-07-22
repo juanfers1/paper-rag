@@ -143,6 +143,7 @@ def create_app(deps: GuiDeps) -> FastAPI:
                 else ""
             )
             html_snippet = (
+                f'<main id="main"><div class="canvas-content">'
                 f'<div class="alert alert-error" style="border-left: 4px solid '
                 f'var(--color-danger); padding: 1.25rem; margin-top: 1rem;">'
                 f'<div style="font-weight:600; font-size:1.05rem; margin-bottom:0.5rem; '
@@ -150,12 +151,16 @@ def create_app(deps: GuiDeps) -> FastAPI:
                 f"<span>{ctx['icon']}</span> {ctx['title']}</div>"
                 f'<p style="margin-bottom:0.5rem;">{escape(ctx["message"])}</p>'
                 f"{hint_html}"
-                f"</div>"
+                f"</div></div></main>"
             )
             return HTMLResponse(
                 content=html_snippet,
-                status_code=422,
-                headers={"HX-Retarget": "#main", "HX-Reswap": "innerHTML"},
+                status_code=200,
+                headers={
+                    "HX-Retarget": "#main",
+                    "HX-Reswap": "innerHTML",
+                    "HX-Select": "#main",
+                },
             )
 
         return templates.TemplateResponse(
@@ -426,6 +431,8 @@ class CsrfMiddleware:
                 "headers": [
                     (b"content-type", b"text/html; charset=utf-8"),
                     (b"content-length", str(len(body)).encode("utf-8")),
+                    (b"hx-retarget", b"#main"),
+                    (b"hx-reswap", b"innerHTML"),
                 ],
             }
         )

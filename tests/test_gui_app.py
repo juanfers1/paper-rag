@@ -792,7 +792,7 @@ paths:
 
 
 def test_htmx_error_response_swapping(gui_deps: GuiDeps) -> None:
-    """Sol P1 regression test: HTMX requests returning error cards must use 422 + HX headers."""
+    """Sol P1 re-review test: HTMX error cards use status 200 + HX headers + main wrapper."""
     client = TestClient(create_app(gui_deps))
     token = _csrf(client)
     # Send an HTMX POST request targeting a non-existent session to trigger FormalizationError
@@ -801,9 +801,11 @@ def test_htmx_error_response_swapping(gui_deps: GuiDeps) -> None:
         headers={"HX-Request": "true"},
         data={"csrf_token": token, "confirmed": "on"},
     )
-    assert response.status_code == 422
+    assert response.status_code == 200
     assert response.headers.get("HX-Retarget") == "#main"
     assert response.headers.get("HX-Reswap") == "innerHTML"
+    assert response.headers.get("HX-Select") == "#main"
+    assert '<main id="main">' in response.text
     assert "alert-error" in response.text
 
 
