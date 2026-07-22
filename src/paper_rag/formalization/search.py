@@ -20,7 +20,10 @@ from paper_rag.domain.verification import (
 )
 from paper_rag.errors import FormalizationError, PaperRagError
 from paper_rag.formalization.lean import CompileRequest, LeanCompiler
-from paper_rag.formalization.statements import first_declaration_name
+from paper_rag.formalization.statements import (
+    extract_declaration_header,
+    first_declaration_name,
+)
 from paper_rag.providers import GenerationRequest, LLMProvider, Message
 
 logger = logging.getLogger(__name__)
@@ -28,12 +31,50 @@ logger = logging.getLogger(__name__)
 DEFAULT_AXIOM_ALLOWLIST = ["propext", "Classical.choice", "Quot.sound"]
 
 
-def extract_signature(lean_code: str) -> str:
-    """Extract declaration header up to `:=`."""
-    idx = lean_code.find(":=")
-    if idx != -1:
-        return " ".join(lean_code[:idx].split())
+def extract_signature(lean_code: str, decl_name: str | None = None) -> str:
+    """Extract the target declaration header up to ``:=``.
+
+    Prefer the named structural header when ``decl_name`` is known; fall back to the first
+    declaration in the source. Never uses a file-wide first-``:=`` prefix (that is spoofable).
+    """
+    name = decl_name or first_declaration_name(lean_code)
+    if name is not None:
+        header = extract_declaration_header(lean_code, name)
+        if header is not None:
+            return header
     return " ".join(lean_code.split())
+
+
+def build_candidate_code(
+    *,
+    initial_code: str,
+    current_code: str,
+    initial_header: str,
+    target_decl_name: str,
+    model_text: str,
+) -> str:
+    """Build a candidate while freezing the original declaration header/signature.
+
+    - Full declaration responses are accepted only when the target header matches exactly.
+    - Otherwise treat the model output as tactics and substitute into ``current_code``.
+    - Never accept a renamed theorem or mutated proposition; keep ``current_code`` then.
+    """
+    cand_decl = first_declaration_name(model_text)
+    if cand_decl is not None:
+        if cand_decl != target_decl_name:
+            return current_code
+        cand_header = extract_declaration_header(model_text, target_decl_name)
+        if cand_header is not None and cand_header == initial_header:
+            return model_text
+        return current_code
+
+    candidate = re.sub(r"\bby\s+sorry\b", f"by {model_text}", current_code, count=1)
+    if candidate == current_code:
+        candidate = current_code.replace("sorry", model_text, 1)
+    # Guard: tactic substitution must not alter the frozen header.
+    if extract_declaration_header(candidate, target_decl_name) != initial_header:
+        return current_code
+    return candidate
 
 
 @dataclass(frozen=True)
@@ -47,6 +88,8 @@ class ProofSearchStep:
     stdout: str
     stderr: str
     duration_ms: int
+    compiled_source_hash: str = ""
+    timed_out: bool = False
 
 
 @dataclass(frozen=True)
@@ -57,6 +100,9 @@ class ProofSearchResult:
     total_duration_ms: int = 0
     error_message: str | None = None
     verification_evidence: VerificationEvidence | None = None
+    cost_cap_exceeded: bool = False
+    cost_cap_job_id: str | None = None
+    cost_cap_message: str | None = None
 
 
 def extract_lean_code(text: str) -> str:
@@ -113,7 +159,9 @@ class ProofSearchEngine:
                 "Initial code does not contain a valid theorem or lemma declaration"
             )
 
-        initial_sig = extract_signature(initial_code)
+        initial_header = extract_declaration_header(initial_code, target_decl_name)
+        if initial_header is None:
+            raise FormalizationError(f"could not parse declaration header for {target_decl_name!r}")
 
         # Initial compile check
         req = CompileRequest(
@@ -134,6 +182,8 @@ class ProofSearchEngine:
             stdout=res.stdout,
             stderr=res.stderr,
             duration_ms=res.duration_ms,
+            compiled_source_hash=res.compiled_source_hash,
+            timed_out=res.timed_out,
         )
         steps.append(step_0)
 
@@ -147,7 +197,7 @@ class ProofSearchEngine:
             submitted_source_hash=stable_hash(current_code),
         )
         try:
-            if extract_signature(current_code) == initial_sig:
+            if extract_declaration_header(current_code, target_decl_name) == initial_header:
                 assert_verification_evidence(ev_0)
                 total_duration = int((time.perf_counter() - start_time) * 1000)
                 return ProofSearchResult(
@@ -188,16 +238,35 @@ class ProofSearchEngine:
 
             try:
                 if self.form_deps is not None:
-                    from paper_rag.formalization.engine import _prepare_generation
-
-                    _, generated_text = _prepare_generation(
-                        session_id,
-                        deps=self.form_deps,
-                        system=gen_req.system,
-                        user=prompt,
-                        prompt_version="proof_search_v1",
-                        extra_metadata={"proof_search_depth": depth},
+                    from paper_rag.formalization.engine import (
+                        _CostCapExceeded,
+                        _prepare_generation,
                     )
+
+                    try:
+                        _, generated_text = _prepare_generation(
+                            session_id,
+                            deps=self.form_deps,
+                            system=gen_req.system,
+                            user=prompt,
+                            prompt_version="proof_search_v1",
+                            extra_metadata={
+                                "formalization_step": "proof_search",
+                                "proof_search_depth": depth,
+                            },
+                        )
+                    except _CostCapExceeded as exc:
+                        total_duration = int((time.perf_counter() - start_time) * 1000)
+                        return ProofSearchResult(
+                            success=False,
+                            final_code=current_code,
+                            steps=steps,
+                            total_duration_ms=total_duration,
+                            error_message=exc.message,
+                            cost_cap_exceeded=True,
+                            cost_cap_job_id=exc.job_id,
+                            cost_cap_message=exc.message,
+                        )
                     tactic_code = extract_lean_code(generated_text)
                 else:
                     gen_res = self.provider.generate(self.model_id, gen_req)
@@ -213,19 +282,32 @@ class ProofSearchEngine:
                     error_message=f"LLM generation failed: {exc}",
                 )
 
-            # Update code safely: preserve exact statement signature
-            cand_decl = first_declaration_name(tactic_code)
-            if cand_decl is not None:
-                if extract_signature(tactic_code) == initial_sig:
-                    candidate_code = tactic_code
-                else:
-                    candidate_code = current_code
-            else:
-                candidate_code = re.sub(
-                    r"\bby\s+sorry\b", f"by {tactic_code}", current_code, count=1
+            candidate_code = build_candidate_code(
+                initial_code=initial_code,
+                current_code=current_code,
+                initial_header=initial_header,
+                target_decl_name=target_decl_name,
+                model_text=tactic_code,
+            )
+            # Skip compile when candidate is unchanged and we already know it fails evidence.
+            if candidate_code == current_code and depth > 1:
+                # Still record a no-op attempt for the step log with last compiler result.
+                steps.append(
+                    ProofSearchStep(
+                        step_index=depth,
+                        tactic_code=tactic_code,
+                        full_code=candidate_code,
+                        exit_code=res.exit_code,
+                        unsolved_goals=res.unsolved_goals,
+                        transitive_axioms=res.transitive_axioms,
+                        stdout=res.stdout,
+                        stderr=res.stderr,
+                        duration_ms=0,
+                        compiled_source_hash=res.compiled_source_hash,
+                        timed_out=res.timed_out,
+                    )
                 )
-                if candidate_code == current_code:
-                    candidate_code = current_code.replace("sorry", tactic_code, 1)
+                continue
 
             req = CompileRequest(
                 session_id=session_id,
@@ -245,8 +327,11 @@ class ProofSearchEngine:
                 stdout=res.stdout,
                 stderr=res.stderr,
                 duration_ms=res.duration_ms,
+                compiled_source_hash=res.compiled_source_hash,
+                timed_out=res.timed_out,
             )
             steps.append(step)
+            current_code = candidate_code
 
             evidence = VerificationEvidence(
                 compiler_exit_code=res.exit_code,
@@ -259,7 +344,7 @@ class ProofSearchEngine:
             )
 
             try:
-                if extract_signature(candidate_code) == initial_sig:
+                if extract_declaration_header(candidate_code, target_decl_name) == initial_header:
                     assert_verification_evidence(evidence)
                     total_duration = int((time.perf_counter() - start_time) * 1000)
                     return ProofSearchResult(

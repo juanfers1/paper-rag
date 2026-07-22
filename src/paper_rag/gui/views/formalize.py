@@ -33,6 +33,7 @@ from paper_rag.formalization import (
     generate_statement,
     start_formalization,
 )
+from paper_rag.formalization.engine import persist_proof_search_result
 from paper_rag.gui.access import assert_collection_accessible, visible_collections
 from paper_rag.gui.actions import describe_will_run, preview_generation
 from paper_rag.gui.deps import GuiDeps
@@ -553,6 +554,18 @@ def formalize_search(
         )
 
     session_data = _session_row(deps, session_id)
+    status = str(session_data["status"])
+    if status not in {"STATEMENT_GENERATED", "STATEMENT_ELABORATED"}:
+        return _render_session_view(
+            request,
+            deps,
+            session_id,
+            error=(
+                f"Proof search requires STATEMENT_GENERATED or STATEMENT_ELABORATED; "
+                f"session is {status}."
+            ),
+        )
+
     gen = session_data.get("generated_statement")
     if not isinstance(gen, dict) or not gen.get("lean_source"):
         return _render_session_view(
@@ -579,7 +592,6 @@ def formalize_search(
         )
 
     from paper_rag.formalization.sandbox import resolve_toolchain_id
-    from paper_rag.formalization.statements import first_declaration_name
 
     try:
         toolchain_id = (
@@ -597,12 +609,15 @@ def formalize_search(
 
     from paper_rag.formalization.search import ProofSearchEngine
 
+    form_cfg = form_deps.config.formalization
     engine = ProofSearchEngine(
         compiler=compiler,
         provider=provider,
         model_id=model_id,
         toolchain_id=toolchain_id,
         max_depth=4,
+        timeout_s=form_cfg.elab_timeout_s,
+        memory_cap_gb=form_cfg.memory_cap_gb,
         form_deps=form_deps,
     )
 
@@ -612,19 +627,18 @@ def formalize_search(
         statement_text=str(session["statement_text"]),
     )
 
-    search_status = "PROVED" if result.success else "SEARCH_FAILED"
-    error_msg = None if result.success else (result.error_message or "Could not close proof")
+    goals_closed, _job_id, persist_error = persist_proof_search_result(
+        session_id,
+        deps=form_deps,
+        toolchain_id=toolchain_id,
+        result=result,
+    )
 
-    # Update session statement and run full elaboration pipeline to persist evidence
-    if result.success and result.final_code:
-        target_name = first_declaration_name(result.final_code) or "theorem"
-        gen_data = {"lean_source": result.final_code, "declaration_name": target_name}
-        sessions.set_generated_statement(
-            session_id,
-            status="STATEMENT_GENERATED",
-            generated_statement_json=json.dumps(gen_data),
-        )
-        elaborate_statement(session_id, deps=form_deps, compiler=compiler)
+    # Honest PR-5 label: compiler-validated candidate (full verification is a later PR).
+    search_status = "GOALS_CLOSED" if goals_closed else "SEARCH_INCOMPLETE"
+    error_msg = None
+    if not goals_closed:
+        error_msg = persist_error or result.error_message or "Could not close proof"
 
     updated_data = _session_row(deps, session_id)
     templates = request.app.state.templates
@@ -637,7 +651,8 @@ def formalize_search(
             "just_started": False,
             "search_result": result,
             "search_status": search_status,
-            "error": error_msg if not result.success else None,
+            "goals_closed": goals_closed,
+            "error": error_msg,
         },
     )
 

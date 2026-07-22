@@ -3,7 +3,13 @@
 from __future__ import annotations
 
 from paper_rag.formalization.sandbox import FakeLeanCompiler
-from paper_rag.formalization.search import ProofSearchEngine, extract_lean_code
+from paper_rag.formalization.search import (
+    ProofSearchEngine,
+    build_candidate_code,
+    extract_lean_code,
+    extract_signature,
+)
+from paper_rag.formalization.statements import extract_declaration_header
 from paper_rag.providers import GenerationRequest, GenerationResult
 
 
@@ -34,6 +40,31 @@ def test_extract_lean_code_markdown() -> None:
     assert extract_lean_code(text) == "theorem foo : 1 = 1 := rfl"
 
 
+def test_extract_declaration_header_ignores_earlier_assign() -> None:
+    source = "-- marker :=\ndef helper := 1\ntheorem wanted : False := by sorry"
+    header = extract_declaration_header(source, "wanted")
+    assert header is not None
+    assert "wanted" in header
+    assert ": False" in header
+    assert "marker" not in header
+    assert extract_signature(source, "wanted") == header
+
+
+def test_build_candidate_rejects_poisoned_prefix_false_proof() -> None:
+    initial = "-- marker :=\ntheorem wanted : False := by sorry"
+    header = extract_declaration_header(initial, "wanted")
+    assert header is not None
+    mutated = "-- marker :=\ntheorem wanted : True := by trivial"
+    candidate = build_candidate_code(
+        initial_code=initial,
+        current_code=initial,
+        initial_header=header,
+        target_decl_name="wanted",
+        model_text=mutated,
+    )
+    assert candidate == initial
+
+
 def test_proof_search_already_verified() -> None:
     compiler = FakeLeanCompiler(exit_code=0, unsolved_goals=0, transitive_axioms=[])
     provider = MockTacticProvider([])
@@ -47,6 +78,7 @@ def test_proof_search_already_verified() -> None:
     assert result.success is True
     assert len(result.steps) == 1
     assert result.final_code == "theorem foo : 1 = 1 := rfl"
+    assert result.verification_evidence is not None
 
 
 def test_proof_search_iterative_success() -> None:
@@ -99,6 +131,7 @@ def test_proof_search_iterative_success() -> None:
     assert result.success is True
     assert "omega" in result.final_code
     assert len(result.steps) == 2
+    assert result.verification_evidence is not None
 
 
 def test_proof_search_max_depth_exceeded() -> None:
@@ -166,6 +199,60 @@ def test_proof_search_rejects_proposition_mutation() -> None:
     result = engine.search("session-prop-mutation", "theorem wanted : False := by sorry")
     assert result.success is False
     assert result.final_code == "theorem wanted : False := by sorry"
+
+
+def test_proof_search_rejects_comment_assign_poisoned_false_proof() -> None:
+    """Review P1: earlier `:=` must not make False→True look like the same signature."""
+
+    class TrackingCompiler:
+        def __init__(self) -> None:
+            self.sources: list[str] = []
+
+        def compile(self, request):  # type: ignore[no-untyped-def]
+            from paper_rag.config import stable_hash
+            from paper_rag.formalization.lean import CompileResult
+
+            self.sources.append(request.lean_source)
+            source_hash = stable_hash(request.lean_source)
+            # Would accept a True trivial proof — the engine must never submit it.
+            if ": True" in request.lean_source and "trivial" in request.lean_source:
+                return CompileResult(
+                    exit_code=0,
+                    timed_out=False,
+                    target_declaration_exists=True,
+                    unsolved_goals=0,
+                    transitive_axioms=[],
+                    compiled_source_hash=source_hash,
+                    stdout="",
+                    stderr="",
+                    duration_ms=1,
+                )
+            return CompileResult(
+                exit_code=0,
+                timed_out=False,
+                target_declaration_exists=True,
+                unsolved_goals=1,
+                transitive_axioms=["sorryAx"],
+                compiled_source_hash=source_hash,
+                stdout="unsolved goals",
+                stderr="",
+                duration_ms=1,
+            )
+
+    compiler = TrackingCompiler()
+    provider = MockTacticProvider(["-- marker :=\ntheorem wanted : True := by trivial"])
+    engine = ProofSearchEngine(
+        compiler=compiler,  # type: ignore[arg-type]
+        provider=provider,  # type: ignore[arg-type]
+        model_id="fake/model",
+        toolchain_id="fake-toolchain#123",
+        max_depth=1,
+    )
+    initial = "-- marker :=\ntheorem wanted : False := by sorry"
+    result = engine.search("session-poison", initial)
+    assert result.success is False
+    assert all(": True" not in src for src in compiler.sources)
+    assert ": False" in result.final_code
 
 
 def test_decoy_print_axioms_cannot_bypass_sorry_check() -> None:

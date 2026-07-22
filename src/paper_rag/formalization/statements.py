@@ -25,6 +25,73 @@ def first_declaration_name(lean_source: str) -> str | None:
     return match.group(1) if match else None
 
 
+def extract_declaration_header(lean_source: str, decl_name: str) -> str | None:
+    """Return the normalized header of ``theorem|lemma <decl_name>`` up to (not including) ``:=``.
+
+    Locates the named declaration structurally and finds the matching ``:=`` at paren/bracket
+    depth 0. Ignores earlier ``:=`` tokens in comments, preceding defs, or other decls so proof
+    search cannot accept a mutated proposition via a poisoned prefix match.
+    """
+
+    pattern = re.compile(
+        rf"(?m)^\s*((?:theorem|lemma)\s+{re.escape(decl_name)}\b)",
+    )
+    match = pattern.search(lean_source)
+    if match is None:
+        return None
+    start = match.start(1)
+    depth_paren = 0
+    depth_bracket = 0
+    depth_brace = 0
+    i = match.end(1)
+    n = len(lean_source)
+    while i < n:
+        ch = lean_source[i]
+        nxt = lean_source[i + 1] if i + 1 < n else ""
+        if ch == "-" and nxt == "-":
+            nl = lean_source.find("\n", i)
+            i = n if nl == -1 else nl + 1
+            continue
+        if ch == "/" and nxt == "-":
+            end = lean_source.find("-/", i + 2)
+            i = n if end == -1 else end + 2
+            continue
+        if ch in "\"'«»:":
+            # Skip string/char-like spans coarsely; Lean headers rarely need nested strings.
+            if ch == '"':
+                i += 1
+                while i < n and lean_source[i] != '"':
+                    if lean_source[i] == "\\":
+                        i += 2
+                        continue
+                    i += 1
+                i += 1
+                continue
+        if ch == "(":
+            depth_paren += 1
+        elif ch == ")":
+            depth_paren = max(0, depth_paren - 1)
+        elif ch == "[":
+            depth_bracket += 1
+        elif ch == "]":
+            depth_bracket = max(0, depth_bracket - 1)
+        elif ch == "{":
+            depth_brace += 1
+        elif ch == "}":
+            depth_brace = max(0, depth_brace - 1)
+        elif (
+            ch == ":"
+            and nxt == "="
+            and depth_paren == 0
+            and depth_bracket == 0
+            and depth_brace == 0
+        ):
+            header = lean_source[start:i]
+            return " ".join(header.split())
+        i += 1
+    return None
+
+
 class GeneratedStatement(BaseModel):
     model_config = ConfigDict(extra="forbid")
 

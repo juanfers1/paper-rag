@@ -127,42 +127,45 @@ def create_app(deps: GuiDeps) -> FastAPI:
     if getattr(gui_cfg, "csrf_required", True):
         app.add_middleware(CsrfMiddleware)
 
-    @app.exception_handler(PaperRagError)
-    @app.exception_handler(Exception)
-    async def paper_rag_exception_handler(request: Request, exc: Exception) -> HTMLResponse:
-        logger.exception("GUI request failed with exception: %s", exc)
-        ctx = _format_error_context(exc)
+    def _htmx_error_fragment(ctx: dict[str, str]) -> str:
+        """Inner canvas fragment only — never nest a second ``#main`` landmark."""
+        hint_html = (
+            f'<div style="margin-top:0.75rem; padding:0.75rem; background:var(--color-subtle); '
+            f'border-radius:var(--radius-sm); font-size:0.9rem;">'
+            f"<strong>💡 How to resolve:</strong> {ctx['hint']}</div>"
+            if ctx.get("hint")
+            else ""
+        )
+        return (
+            f'<div class="canvas-content">'
+            f'<div class="alert alert-error" style="border-left: 4px solid '
+            f'var(--color-danger); padding: 1.25rem; margin-top: 1rem;">'
+            f'<div style="font-weight:600; font-size:1.05rem; margin-bottom:0.5rem; '
+            f'display:flex; align-items:center; gap:0.5rem;">'
+            f"<span>{ctx['icon']}</span> {ctx['title']}</div>"
+            f'<p style="margin-bottom:0.5rem;">{escape(ctx["message"])}</p>'
+            f"{hint_html}"
+            f"</div></div>"
+        )
 
+    _htmx_error_headers = {
+        "HX-Retarget": "#main",
+        "HX-Reswap": "innerHTML",
+        # Override request hx-select so error fragments without #main still swap.
+        "HX-Reselect": ".canvas-content",
+    }
+
+    @app.exception_handler(PaperRagError)
+    async def paper_rag_exception_handler(request: Request, exc: PaperRagError) -> HTMLResponse:
+        logger.warning("GUI request failed with PaperRagError: %s", exc)
+        ctx = _format_error_context(exc)
         is_htmx = request.headers.get("HX-Request") == "true"
         if is_htmx:
-            hint_html = (
-                f'<div style="margin-top:0.75rem; padding:0.75rem; background:var(--color-subtle); '
-                f'border-radius:var(--radius-sm); font-size:0.9rem;">'
-                f"<strong>💡 How to resolve:</strong> {ctx['hint']}</div>"
-                if ctx.get("hint")
-                else ""
-            )
-            html_snippet = (
-                f'<main id="main"><div class="canvas-content">'
-                f'<div class="alert alert-error" style="border-left: 4px solid '
-                f'var(--color-danger); padding: 1.25rem; margin-top: 1rem;">'
-                f'<div style="font-weight:600; font-size:1.05rem; margin-bottom:0.5rem; '
-                f'display:flex; align-items:center; gap:0.5rem;">'
-                f"<span>{ctx['icon']}</span> {ctx['title']}</div>"
-                f'<p style="margin-bottom:0.5rem;">{escape(ctx["message"])}</p>'
-                f"{hint_html}"
-                f"</div></div></main>"
-            )
             return HTMLResponse(
-                content=html_snippet,
-                status_code=200,
-                headers={
-                    "HX-Retarget": "#main",
-                    "HX-Reswap": "innerHTML",
-                    "HX-Select": "#main",
-                },
+                content=_htmx_error_fragment(ctx),
+                status_code=422,
+                headers=_htmx_error_headers,
             )
-
         return templates.TemplateResponse(
             request,
             "error.html",
@@ -174,7 +177,32 @@ def create_app(deps: GuiDeps) -> FastAPI:
                 "hint": ctx["hint"],
                 "details": ctx["details"],
             },
-            status_code=400,
+            status_code=422,
+        )
+
+    @app.exception_handler(Exception)
+    async def unexpected_exception_handler(request: Request, exc: Exception) -> HTMLResponse:
+        logger.exception("GUI request failed with unexpected exception: %s", exc)
+        ctx = _format_error_context(exc)
+        is_htmx = request.headers.get("HX-Request") == "true"
+        if is_htmx:
+            return HTMLResponse(
+                content=_htmx_error_fragment(ctx),
+                status_code=500,
+                headers=_htmx_error_headers,
+            )
+        return templates.TemplateResponse(
+            request,
+            "error.html",
+            {
+                "title": ctx["title"],
+                "error_type": ctx["error_type"],
+                "icon": ctx["icon"],
+                "message": ctx["message"],
+                "hint": ctx["hint"],
+                "details": ctx["details"],
+            },
+            status_code=500,
         )
 
     @app.get("/healthz", include_in_schema=False)
@@ -332,11 +360,15 @@ class CsrfMiddleware:
                 f"http://{expected_authority}",
                 f"https://{expected_authority}",
             ):
-                await self._send_error(send, 403, "cross-origin request blocked")
+                headers_map = dict(scope.get("headers") or [])
+                is_htmx = headers_map.get(b"hx-request") == b"true"
+                await self._send_error(send, 403, "cross-origin request blocked", is_htmx=is_htmx)
                 return
 
         if token != expected:
-            await self._send_error(send, 403, "invalid or missing CSRF token")
+            headers_map = dict(scope.get("headers") or [])
+            is_htmx = headers_map.get(b"hx-request") == b"true"
+            await self._send_error(send, 403, "invalid or missing CSRF token", is_htmx=is_htmx)
             return
 
         # Replace receive with a callable that re-emits the buffered body.
@@ -385,55 +417,78 @@ class CsrfMiddleware:
         except (UnicodeDecodeError, ValueError):
             return None
 
-    async def _send_error(self, send: Send, status: int, message: str) -> None:
-        html_str = (
-            '<!doctype html><html lang="en"><head><meta charset="utf-8">'
-            '<meta name="viewport" content="width=device-width, initial-scale=1">'
-            "<title>paper-rag · Security Error</title>"
-            '<link rel="stylesheet" href="/static/styles.css"></head>'
-            '<body style="background:var(--color-bg, #0b0f19); color:var(--color-text, #e2e8f0); '
-            "font-family:sans-serif; padding:2rem; display:flex; align-items:center; "
-            'justify-content:center; min-height:80vh;">'
-            '<div class="card" style="max-width:520px; width:100%; '
-            "background:var(--color-surface, #141b2d); "
-            "border-left:4px solid var(--color-danger, #f87171); border-radius:12px; "
-            "padding:1.75rem; box-shadow:0 10px 30px rgba(0,0,0,0.5); "
-            'border:1px solid var(--color-border, #1e293b);">'
-            '<div style="display:flex; align-items:center; gap:0.5rem; margin-bottom:0.75rem;">'
-            '<span style="background:rgba(239,68,68,0.15); color:var(--color-danger, #f87171); '
-            "padding:0.2rem 0.6rem; border-radius:12px; font-size:0.75rem; font-weight:600; "
-            'text-transform:uppercase; letter-spacing:0.05em;">Security</span>'
-            "</div>"
-            '<h2 style="margin-top:0; color:var(--color-text, #f87171); display:flex; '
-            'align-items:center; gap:0.5rem; font-size:1.25rem;">🔒 Security Request Rejected</h2>'
-            f'<p style="color:var(--color-text-muted, #94a3b8); margin-bottom:1rem; '
-            f'font-size:0.95rem;">{escape(message)}</p>'
-            '<div style="margin-top:1rem; padding:0.85rem; '
-            "background:var(--color-subtle, #0f172a); "
-            'border-radius:8px; font-size:0.88rem; border:1px solid var(--color-border, #1e293b);">'
-            '<strong style="color:var(--color-accent, #60a5fa);">💡 How to resolve:</strong>'
-            '<p style="margin-top:0.35rem; margin-bottom:0; color:var(--color-text, #cbd5e1);">'
-            "Please refresh the page and resubmit your action. "
-            "If uploading a file, verify the page was loaded directly from loopback.</p>"
-            "</div>"
-            '<div style="margin-top:1.5rem; display:flex; gap:0.75rem;">'
-            '<a href="javascript:history.back()" class="button" '
-            'style="display:inline-flex; align-items:center; gap:0.35rem;">← Go Back</a>'
-            '<a href="/" class="button button-primary">Return to Workbench</a>'
-            "</div>"
-            "</div></body></html>"
-        )
+    async def _send_error(
+        self, send: Send, status: int, message: str, *, is_htmx: bool = False
+    ) -> None:
+        if is_htmx:
+            html_str = (
+                '<div class="canvas-content">'
+                '<div class="alert alert-error" style="border-left: 4px solid '
+                'var(--color-danger, #f87171); padding: 1.25rem; margin-top: 1rem;">'
+                '<div style="font-weight:600; font-size:1.05rem; margin-bottom:0.5rem;">'
+                "🔒 Security Request Rejected</div>"
+                f'<p style="margin-bottom:0.5rem;">{escape(message)}</p>'
+                '<div style="margin-top:0.75rem; padding:0.75rem; '
+                'background:var(--color-subtle, #0f172a); border-radius:8px; font-size:0.9rem;">'
+                "<strong>💡 How to resolve:</strong> Refresh the page and resubmit."
+                "</div></div></div>"
+            )
+            response_headers = [
+                (b"content-type", b"text/html; charset=utf-8"),
+                (b"hx-retarget", b"#main"),
+                (b"hx-reswap", b"innerHTML"),
+                (b"hx-reselect", b".canvas-content"),
+            ]
+        else:
+            html_str = (
+                '<!doctype html><html lang="en"><head><meta charset="utf-8">'
+                '<meta name="viewport" content="width=device-width, initial-scale=1">'
+                "<title>paper-rag · Security Error</title>"
+                '<link rel="stylesheet" href="/static/styles.css"></head>'
+                '<body style="background:var(--color-bg, #0b0f19); '
+                "color:var(--color-text, #e2e8f0); font-family:sans-serif; padding:2rem; "
+                'display:flex; align-items:center; justify-content:center; min-height:80vh;">'
+                '<div class="card" style="max-width:520px; width:100%; '
+                "background:var(--color-surface, #141b2d); "
+                "border-left:4px solid var(--color-danger, #f87171); border-radius:12px; "
+                "padding:1.75rem; box-shadow:0 10px 30px rgba(0,0,0,0.5); "
+                'border:1px solid var(--color-border, #1e293b);">'
+                '<div style="display:flex; align-items:center; gap:0.5rem; margin-bottom:0.75rem;">'
+                '<span style="background:rgba(239,68,68,0.15); color:var(--color-danger, #f87171); '
+                "padding:0.2rem 0.6rem; border-radius:12px; font-size:0.75rem; font-weight:600; "
+                'text-transform:uppercase; letter-spacing:0.05em;">Security</span>'
+                "</div>"
+                '<h2 style="margin-top:0; color:var(--color-text, #f87171); display:flex; '
+                'align-items:center; gap:0.5rem; font-size:1.25rem;">'
+                "🔒 Security Request Rejected</h2>"
+                f'<p style="color:var(--color-text-muted, #94a3b8); margin-bottom:1rem; '
+                f'font-size:0.95rem;">{escape(message)}</p>'
+                '<div style="margin-top:1rem; padding:0.85rem; '
+                "background:var(--color-subtle, #0f172a); "
+                "border-radius:8px; font-size:0.88rem; "
+                'border:1px solid var(--color-border, #1e293b);">'
+                '<strong style="color:var(--color-accent, #60a5fa);">💡 How to resolve:</strong>'
+                '<p style="margin-top:0.35rem; margin-bottom:0; color:var(--color-text, #cbd5e1);">'
+                "Please refresh the page and resubmit your action. "
+                "If uploading a file, verify the page was loaded directly from loopback.</p>"
+                "</div>"
+                '<div style="margin-top:1.5rem; display:flex; gap:0.75rem;">'
+                '<a href="javascript:history.back()" class="button" '
+                'style="display:inline-flex; align-items:center; gap:0.35rem;">← Go Back</a>'
+                '<a href="/" class="button button-primary">Return to Workbench</a>'
+                "</div>"
+                "</div></body></html>"
+            )
+            response_headers = [
+                (b"content-type", b"text/html; charset=utf-8"),
+            ]
         body = html_str.encode("utf-8")
+        response_headers.append((b"content-length", str(len(body)).encode("utf-8")))
         await send(
             {
                 "type": "http.response.start",
                 "status": status,
-                "headers": [
-                    (b"content-type", b"text/html; charset=utf-8"),
-                    (b"content-length", str(len(body)).encode("utf-8")),
-                    (b"hx-retarget", b"#main"),
-                    (b"hx-reswap", b"innerHTML"),
-                ],
+                "headers": response_headers,
             }
         )
         await send({"type": "http.response.body", "body": body})

@@ -12,6 +12,7 @@ import json
 import sqlite3
 from collections.abc import Callable
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 from pydantic import BaseModel, ConfigDict
 
@@ -24,7 +25,11 @@ from paper_rag.domain.verification import (
     VerificationStatus,
     assert_statement_elaborated,
     assert_transition,
+    assert_verification_evidence,
 )
+
+if TYPE_CHECKING:
+    from paper_rag.formalization.search import ProofSearchResult
 from paper_rag.errors import ConfigError, FormalizationError, LeanToolchainError
 from paper_rag.formalization.interpretation import (
     INTERPRETATION_PROMPT_VERSION,
@@ -47,6 +52,15 @@ FORMALIZATION_TASK = "formalization"
 GENERATION_MAX_TOKENS = 2048
 
 ELABORATION_JOB_VERSION = "lean_elaboration_v1"
+PROOF_SEARCH_JOB_VERSION = "proof_search_v1"
+
+# PR-5: proof search may run from these statuses only.
+_SEARCH_ALLOWED_STATUSES = frozenset(
+    {
+        VerificationStatus.STATEMENT_GENERATED,
+        VerificationStatus.STATEMENT_ELABORATED,
+    }
+)
 
 
 class FormalizationStep(BaseModel):
@@ -428,6 +442,159 @@ def _create_elaboration_job(
         deps.jobs.restart(job_id)
     deps.jobs.merge_metadata(job_id, metadata)
     return job_id
+
+
+def persist_proof_search_result(
+    session_id: str,
+    *,
+    deps: FormalizationDeps,
+    toolchain_id: str,
+    result: ProofSearchResult,
+) -> tuple[bool, str | None, str | None]:
+    """Persist proof-search compiler runs and, on success, freeze the lean source.
+
+    Returns ``(persisted_success, job_id, error_message)``.
+
+    PR-5 boundary: never advances past statement statuses. On success, updates
+    ``generated_statement_json`` only (status preserved) after ``assert_verification_evidence``.
+    """
+    _validate_deps(deps)
+    session = _get_session(session_id, deps)
+    status = _status_of(session)
+    if status not in _SEARCH_ALLOWED_STATUSES:
+        return (
+            False,
+            None,
+            f"session {session_id} is {status.value}; proof search requires "
+            f"STATEMENT_GENERATED or STATEMENT_ELABORATED",
+        )
+
+    input_hash = stable_hash(
+        {
+            "formalization_session_id": session_id,
+            "final_code_hash": stable_hash(result.final_code),
+            "step_count": len(result.steps),
+        }
+    )
+    job_key = idempotency_key(
+        task_name=FORMALIZATION_TASK,
+        input_content_hash=input_hash,
+        prompt_version=PROOF_SEARCH_JOB_VERSION,
+        requested_model_id="",
+        generation_parameters={"provider_call_skipped": True, "proof_search": True},
+        relevant_config_hash=deps.config.config_hash,
+    )
+    metadata: dict[str, object] = {
+        "formalization_session_id": session_id,
+        "formalization_step": "proof_search",
+        "provider_call_skipped": True,
+        "toolchain_id": toolchain_id,
+        "search_success": result.success,
+        "total_duration_ms": result.total_duration_ms,
+    }
+    job_id, created = deps.jobs.get_or_create(
+        project_id=deps.project_id,
+        task_name=FORMALIZATION_TASK,
+        idempotency_key=job_key,
+        requested_model_id=None,
+        prompt_version=PROOF_SEARCH_JOB_VERSION,
+        config_hash=deps.config.config_hash,
+        input_content_hash=input_hash,
+        metadata=metadata,
+    )
+    if not created:
+        deps.jobs.restart(job_id)
+    deps.jobs.merge_metadata(job_id, metadata)
+
+    last_run_id: int | None = None
+    for step in result.steps:
+        submitted = stable_hash(step.full_code)
+        last_run_id = deps.compiler_runs.insert(
+            session_id=session_id,
+            job_id=job_id,
+            toolchain_id=toolchain_id,
+            submitted_source_hash=submitted,
+            compiled_source_hash=step.compiled_source_hash or submitted,
+            exit_code=step.exit_code,
+            timed_out=step.timed_out,
+            target_declaration_exists=True,
+            unsolved_goals=step.unsolved_goals,
+            transitive_axioms=list(step.transitive_axioms),
+            stdout=step.stdout,
+            stderr=step.stderr,
+            duration_ms=step.duration_ms,
+        )
+
+    if result.cost_cap_exceeded:
+        message = result.cost_cap_message or result.error_message or "session cost cap exceeded"
+        deps.jobs.finish(
+            job_id,
+            status="failed",
+            error_code="SessionCostCapExceeded",
+            error_message=message,
+        )
+        deps.sessions.set_failed(
+            session_id,
+            error_code="SessionCostCapExceeded",
+            error_message=message,
+            toolchain_id=toolchain_id,
+        )
+        return False, job_id, message
+
+    if not result.success:
+        message = result.error_message or "proof search did not close goals"
+        deps.jobs.merge_metadata(
+            job_id,
+            {
+                "compiler_run_id": last_run_id,
+                "search_error": message,
+            },
+        )
+        deps.jobs.finish(job_id, status="succeeded")
+        return False, job_id, message
+
+    evidence = result.verification_evidence
+    if evidence is None:
+        message = "proof search reported success without verification evidence"
+        deps.jobs.finish(
+            job_id,
+            status="failed",
+            error_code="MissingVerificationEvidence",
+            error_message=message,
+        )
+        return False, job_id, message
+
+    try:
+        assert_verification_evidence(evidence)
+    except VerificationError as exc:
+        message = str(exc)
+        deps.jobs.finish(
+            job_id,
+            status="failed",
+            error_code="VerificationEvidenceFailed",
+            error_message=message,
+        )
+        return False, job_id, message
+
+    statement = GeneratedStatement.model_validate_json(session["generated_statement_json"])
+    updated = GeneratedStatement(
+        lean_source=result.final_code,
+        declaration_name=statement.declaration_name,
+    )
+    deps.sessions.update_generated_statement_source(
+        session_id,
+        generated_statement_json=updated.model_dump_json(),
+    )
+    deps.jobs.merge_metadata(
+        job_id,
+        {
+            "compiler_run_id": last_run_id,
+            "verification_evidence": evidence.model_dump(),
+            "goals_closed": True,
+        },
+    )
+    deps.jobs.finish(job_id, status="succeeded")
+    return True, job_id, None
 
 
 def elaborate_statement(

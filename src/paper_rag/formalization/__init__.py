@@ -5,6 +5,7 @@ from paper_rag.formalization.engine import (
     confirm_interpretation,
     elaborate_statement,
     generate_statement,
+    persist_proof_search_result,
     start_formalization,
 )
 from paper_rag.formalization.interpretation import (
@@ -55,6 +56,7 @@ __all__ = [
     "parse_interpretation",
     "parse_lean_output",
     "parse_statement_response",
+    "persist_proof_search_result",
     "render_interpretation_prompt",
     "render_statement_prompt",
     "render_formalization_report",

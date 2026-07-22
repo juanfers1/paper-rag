@@ -20,6 +20,18 @@ window.renderMath = renderMath;
 document.addEventListener("DOMContentLoaded", () => {
   renderMath();
 
+  // HTMX 2.0.9 defaults [45].. to swap:false. Config + beforeSwap ensure error cards
+  // (PaperRagError 422, unexpected 500, CSRF 403) still replace #main content.
+  document.body.addEventListener("htmx:beforeSwap", (event) => {
+    const detail = event.detail;
+    if (!detail || !detail.xhr) return;
+    const status = detail.xhr.status;
+    if (status >= 400) {
+      detail.shouldSwap = true;
+      detail.isError = true;
+    }
+  });
+
   document.body.addEventListener("htmx:afterSwap", () => {
     renderMath();
   });
