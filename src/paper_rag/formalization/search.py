@@ -20,124 +20,42 @@ from paper_rag.domain.verification import (
 )
 from paper_rag.errors import FormalizationError, PaperRagError
 from paper_rag.formalization.lean import CompileRequest, LeanCompiler
-from paper_rag.formalization.statements import first_declaration_name
+from paper_rag.formalization.statements import first_declaration_name, locate_statement_placeholder
 from paper_rag.providers import GenerationRequest, LLMProvider, Message
 
 logger = logging.getLogger(__name__)
 
 DEFAULT_AXIOM_ALLOWLIST = ["propext", "Classical.choice", "Quot.sound"]
 
-_ASSIGN_BY_SORRY_RE = re.compile(r":=\s*(?:by\s+)?sorry\b")
-
-
-def _skip_lean_trivia(source: str, i: int) -> int:
-    """Advance index past whitespace, line comments, block comments, and string literals."""
-    n = len(source)
-    while i < n:
-        ch = source[i]
-        nxt = source[i + 1] if i + 1 < n else ""
-        if ch in " \t\r\n":
-            i += 1
-            continue
-        if ch == "-" and nxt == "-":
-            nl = source.find("\n", i)
-            i = n if nl == -1 else nl + 1
-            continue
-        if ch == "/" and nxt == "-":
-            end = source.find("-/", i + 2)
-            i = n if end == -1 else end + 2
-            continue
-        if ch == '"':
-            i += 1
-            while i < n:
-                if source[i] == "\\":
-                    i += 2
-                    continue
-                if source[i] == '"':
-                    i += 1
-                    break
-                i += 1
-            continue
-        break
-    return i
-
 
 def split_frozen_prefix_at_sorry(source: str) -> tuple[str, str] | None:
-    """Split source at the first non-comment ``:= [by] sorry`` body placeholder.
+    """Split a strictly validated statement at its body placeholder.
 
     Returns ``(exact_prefix_including_:=_and_optional_by, suffix_after_sorry)``.
     The prefix is frozen byte-for-byte; proof search only splices a new body after it.
     """
-    i = 0
-    n = len(source)
-    while i < n:
-        i = _skip_lean_trivia(source, i)
-        if i >= n:
-            break
-        match = _ASSIGN_BY_SORRY_RE.match(source, i)
-        if match is not None:
-            # Prefix ends after `:=` / `:= by` (group is full match including sorry).
-            full = match.group(0)
-            sorry_at = full.rfind("sorry")
-            prefix_end = match.start() + sorry_at
-            return source[:prefix_end], source[match.end() :]
-        i += 1
-    return None
+    located = locate_statement_placeholder(source)
+    if located is None:
+        return None
+    _, prefix, suffix = located
+    return prefix, suffix
 
 
 def extract_proof_body(model_text: str) -> str:
     """Extract a proof body/tactics from model output; never trust a model-supplied header.
 
-    If the model returns a full ``theorem|lemma ... := body``, only the body after the first
-    non-comment ``:=`` is used. Leading ``by`` is stripped so it can be spliced after a frozen
-    ``:= by `` prefix.
+    If the model returns a full ``theorem|lemma ... := body``, only the body after the final
+    header delimiter is used.  The leading ``by`` is retained; ``build_candidate_code`` decides
+    whether the frozen source already supplies it.
     """
     text = model_text.strip()
     if not text:
         return text
 
-    i = _skip_lean_trivia(text, 0)
-    rest = text[i:]
-    if re.match(r"(?:theorem|lemma)\b", rest):
-        j = i
-        n = len(text)
-        depth_paren = depth_bracket = depth_brace = 0
-        while j < n:
-            j = _skip_lean_trivia(text, j)
-            if j >= n:
-                break
-            ch = text[j]
-            nxt = text[j + 1] if j + 1 < n else ""
-            if ch == "(":
-                depth_paren += 1
-            elif ch == ")":
-                depth_paren = max(0, depth_paren - 1)
-            elif ch == "[":
-                depth_bracket += 1
-            elif ch == "]":
-                depth_bracket = max(0, depth_bracket - 1)
-            elif ch == "{":
-                depth_brace += 1
-            elif ch == "}":
-                depth_brace = max(0, depth_brace - 1)
-            elif (
-                ch == ":"
-                and nxt == "="
-                and depth_paren == 0
-                and depth_bracket == 0
-                and depth_brace == 0
-            ):
-                body = text[j + 2 :].strip()
-                if body.startswith("by"):
-                    # `by` alone or `by tactics`
-                    body = body[2:].lstrip()
-                return body
-            j += 1
-        return text
-
-    # Bare tactics / term proof.
-    if rest.startswith("by"):
-        return rest[2:].lstrip()
+    if first_declaration_name(text) is not None:
+        delimiter = text.rfind(":=")
+        if delimiter != -1:
+            return text[delimiter + 2 :].strip()
     return text
 
 
@@ -150,6 +68,10 @@ def build_candidate_code(*, frozen_prefix: str, frozen_suffix: str, model_text: 
     body = extract_proof_body(model_text)
     if not body:
         return frozen_prefix + "sorry" + frozen_suffix
+    # ``:= by sorry`` already supplies `by`; ``:= sorry`` does not.  Retaining it for the
+    # latter is essential: `:= by trivial` is valid, while `:= trivial` is not a tactic proof.
+    if re.match(r"by\b", body) and re.search(r":=\s*by\s*$", frozen_prefix):
+        body = body[2:].lstrip()
     return frozen_prefix + body + frozen_suffix
 
 

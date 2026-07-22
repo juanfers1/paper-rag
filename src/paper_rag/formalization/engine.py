@@ -532,8 +532,23 @@ def persist_proof_search_result(
     input_hash = stable_hash(
         {
             "formalization_session_id": session_id,
+            "toolchain_id": toolchain_id,
             "final_code_hash": stable_hash(result.final_code),
-            "step_count": len(result.steps),
+            # A retry with the same final source but different compiler evidence is a distinct
+            # proof-search attempt.  This also prevents a run under another manifest-hashed
+            # Lean toolchain from sharing an idempotency key.
+            "steps": [
+                {
+                    "full_code_hash": stable_hash(step.full_code),
+                    "exit_code": step.exit_code,
+                    "timed_out": step.timed_out,
+                    "target_declaration_exists": step.target_declaration_exists,
+                    "unsolved_goals": step.unsolved_goals,
+                    "transitive_axioms": step.transitive_axioms,
+                    "compiled_source_hash": step.compiled_source_hash,
+                }
+                for step in result.steps
+            ],
         }
     )
     job_key = idempotency_key(
@@ -572,7 +587,7 @@ def persist_proof_search_result(
         message = result.cost_cap_message or result.error_message or "session cost cap exceeded"
         with conn:
             _insert_search_runs(conn, session_id, job_id, toolchain_id, result)
-            _merge_job_metadata_tx(conn, job_id, {**base_metadata, "search_error": message})
+            _replace_job_metadata_tx(conn, job_id, {**base_metadata, "search_error": message})
             _finish_job_tx(
                 conn,
                 job_id,
@@ -592,7 +607,7 @@ def persist_proof_search_result(
         message = result.error_message or "proof search did not close goals"
         with conn:
             last_run_id = _insert_search_runs(conn, session_id, job_id, toolchain_id, result)
-            _merge_job_metadata_tx(
+            _replace_job_metadata_tx(
                 conn,
                 job_id,
                 {
@@ -609,7 +624,7 @@ def persist_proof_search_result(
         message = bound
         with conn:
             _insert_search_runs(conn, session_id, job_id, toolchain_id, result)
-            _merge_job_metadata_tx(
+            _replace_job_metadata_tx(
                 conn,
                 job_id,
                 {**base_metadata, "search_error": message, "goals_closed": False},
@@ -656,7 +671,7 @@ def persist_proof_search_result(
         if cursor.rowcount == 0:
             raise KeyError(f"formalization session not found: {session_id}")
 
-        _merge_job_metadata_tx(
+        _replace_job_metadata_tx(
             conn,
             job_id,
             {
@@ -712,17 +727,15 @@ def _insert_search_runs(
     return last_run_id
 
 
-def _merge_job_metadata_tx(
+def _replace_job_metadata_tx(
     conn: sqlite3.Connection, job_id: str, values: dict[str, object]
 ) -> None:
-    row = conn.execute("SELECT metadata_json FROM jobs WHERE id=?", (job_id,)).fetchone()
-    if row is None:
+    """Replace attempt metadata rather than leaking a prior retry's success fields."""
+    if conn.execute("SELECT 1 FROM jobs WHERE id=?", (job_id,)).fetchone() is None:
         raise KeyError(f"job not found: {job_id}")
-    metadata = json.loads(row["metadata_json"] or "{}")
-    metadata.update(values)
     conn.execute(
         "UPDATE jobs SET metadata_json=? WHERE id=?",
-        (json.dumps(metadata, sort_keys=True), job_id),
+        (json.dumps(values, sort_keys=True), job_id),
     )
 
 

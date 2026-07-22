@@ -60,10 +60,35 @@ def test_split_frozen_prefix_skips_block_comment_sorry() -> None:
     assert "by sorry" in rebuilt_sorry
 
 
-def test_extract_proof_body_strips_model_header() -> None:
-    assert extract_proof_body("theorem wanted : True := by trivial") == "trivial"
+def test_extract_proof_body_retains_by_for_the_frozen_source_to_handle() -> None:
+    assert extract_proof_body("theorem wanted : True := by trivial") == "by trivial"
     assert extract_proof_body("omega") == "omega"
-    assert extract_proof_body("by rfl") == "rfl"
+    assert extract_proof_body("by rfl") == "by rfl"
+
+
+def test_split_frozen_prefix_rejects_sorry_inside_proposition() -> None:
+    source = "theorem wanted : let p : Prop := sorry; p := by sorry"
+    assert split_frozen_prefix_at_sorry(source) is None
+
+
+def test_split_frozen_prefix_rejects_nested_comment_declaration_decoy() -> None:
+    source = (
+        "/- outer /- theorem wanted : True := by sorry -/ -/\ntheorem wanted : False := by sorry"
+    )
+    split = split_frozen_prefix_at_sorry(source)
+    assert split is not None
+    prefix, _ = split
+    assert prefix.endswith("theorem wanted : False := by ")
+
+
+def test_build_candidate_retains_by_when_original_placeholder_has_no_by() -> None:
+    split = split_frozen_prefix_at_sorry("theorem wanted : True := sorry")
+    assert split is not None
+    prefix, suffix = split
+    assert (
+        build_candidate_code(frozen_prefix=prefix, frozen_suffix=suffix, model_text="by trivial")
+        == "theorem wanted : True := by trivial"
+    )
 
 
 def test_build_candidate_always_preserves_frozen_prefix() -> None:
