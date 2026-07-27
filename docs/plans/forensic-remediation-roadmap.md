@@ -606,8 +606,11 @@ transports to it.
 - Add the reserved append-only job migration with project-scoped idempotency, typed
   session/action scope, execution attempts/lease owner+expiry+fencing token, and indexed states.
 - Add a generic local `generation_results` artifact bound to job, fenced attempt, canonical input
-  hash, config/model/source hashes, and bounded result content/metadata. Do not create chat messages
-  early and do not store replay output in `provider_calls`.
+  hash, config/model/source hashes, bounded result content/metadata, and an explicit retention-owner
+  kind/ID. Do not create chat messages early and do not store replay output in `provider_calls`.
+- Include the caller's durable action/turn ID in job identity. Result artifacts are never shared
+  across retention owners. Define tombstone/purge semantics so deleting an owner cannot leave a
+  completed job that falsely promises a replayable result.
 - Define states that distinguish safely reclaimable pre-send work from `in_flight` and
   post-send-unknown `indeterminate`.
 - Implement atomic claim/renew/complete/reject operations using `INSERT ... ON CONFLICT` and
@@ -622,6 +625,8 @@ transports to it.
 - The same task/key in two projects remains independent; different input/config/model hashes reject
   collision.
 - Result artifact can be committed only by the active fenced attempt.
+- Purging/tombstoning one retention owner removes replayability only for that action; an identical
+  prompt under a new action ID does not collide.
 
 **Merge gate:** 32 claimers yield one active lease; stale-owner commits are zero; cross-project
 collisions are zero; job/session queries need no metadata-JSON scan; DB integrity checks are clean.
@@ -631,8 +636,9 @@ collisions are zero; job/session queries need no metadata-JSON scan; DB integrit
 **Copy-ready GLM instruction**
 
 > Implement only S09A on S07+S08. Add the execution/replay ADR, reserved migration, atomic fenced
-> leases, explicit indeterminate state, and generic generation-results artifact. Prove claim/fencing
-> behavior without wiring provider transports or creating conversations.
+> leases, explicit indeterminate state, and retention-owner/action-bound generation-results
+> artifact with purge/tombstone semantics. Prove claim/fencing behavior without wiring provider
+> transports or creating conversations.
 
 ### S09B — Enforce single-flight provider execution and replay
 
@@ -642,12 +648,15 @@ when the outcome is known.
 **In scope**
 
 - Require a valid S09A fenced claim before transport; running duplicates observe/join rather than
-  call, and completed duplicates replay `generation_results`.
+  call, and completed duplicates replay a live `generation_results` owned by that exact action.
 - Bind every provider-call row and result commit to the execution attempt.
 - Pass a stable provider idempotency key where the protocol supports it.
 - A crash after a send may have reached the provider becomes `indeterminate`; never resend it
   automatically. Explicit user retry creates a new attempt and preserves the prior outcome.
 - Keep content out of provider telemetry and preserve error redaction.
+- A completed job whose result was retention-purged/tombstoned is never silently replayed or
+  automatically regenerated. A later identical prompt is a new action requiring a new S10 approval
+  and fenced attempt.
 
 **Required tests**
 
@@ -656,18 +665,21 @@ when the outcome is known.
 - Simulated crash after send produces `indeterminate` and zero automatic resends.
 - Stale owner cannot persist a response; explicit retry uses a new fenced attempt.
 - Each actual send maps to exactly one provider-call attempt record.
+- Purged/tombstoned result replay causes zero sends; a separately approved new action may execute
+  once without colliding with the deleted action.
 
 **Merge gate:** 32 callers → one job/active attempt/transport call/result; successful replay → zero
 additional sends/cost; ambiguous crash → zero automatic resend; persisted send count equals actual
-transport count.
+transport count; purged-result replay/automatic regeneration is zero.
 
 **Out:** cost approval/preview semantics (S10); background worker/status (S13A).
 
 **Copy-ready GLM instruction**
 
 > Implement only S09B after S09A. Fence provider sends/results, single-flight running duplicates,
-> replay completed results, and preserve indeterminate post-send outcomes without automatic retry.
-> Do not redesign confirmation UX or add chat/background routes.
+> replay only live results for the exact action/retention owner, and preserve indeterminate or
+> purged outcomes without automatic retry/regeneration. Do not redesign confirmation UX or add
+> chat/background routes.
 
 ### S10 — Bind cost preview and confirmation to one consumable approval
 
@@ -877,11 +889,15 @@ zero ambiguous sends.
   collection/mode, edit branching, source provenance, and project isolation.
 - Add the reserved append-only migration for conversations, ordered typed messages/message parts,
   source refs, job/generation-result links, branch parent, states, and indexes.
+- Give every user/assistant turn a durable action ID used in S09A job identity and as the
+  `generation_results` retention owner; two conversations never share a replay artifact merely
+  because their text matches.
 - Complete messages persist locally until explicit deletion. Collection and mode are immutable for a
   conversation; a scope change or prior-message edit creates a branch/new conversation.
 - Implement project-scoped repositories and deletion that removes conversation message content,
-  source refs, and conversation-owned result artifacts while retaining only content-free accounting
-  provenance required by policy.
+  source refs, and conversation-owned result artifacts, and tombstones the associated action/job
+  replay contract, while retaining only content-free accounting provenance required by policy. A
+  later identical prompt is a new action requiring a new S10 receipt/attempt.
 - Do not fabricate or migrate historical Ask conversations.
 
 **Required tests**
@@ -889,20 +905,23 @@ zero ambiguous sends.
 - Ordering/state/source links survive reload; another project cannot read or mutate by guessed ID.
 - Delete cascades through message/source/content artifacts and is idempotent; another project cannot
   delete it; content is absent from every content query afterward.
+- A deleted action cannot replay or auto-regenerate; an explicitly approved new turn with identical
+  text uses a different action/job identity.
 - Frozen collection/mode cannot mutate; branch lineage is explicit.
 - Populated previous-schema migration preserves existing non-chat jobs/results.
 
 **Merge gate:** cross-project reads/mutations/deletes are zero; deletion leaves zero
-conversation-owned content/source artifacts; ordered reload equals committed order; DB integrity
-checks are clean.
+conversation-owned content/source/replayable-result artifacts; ordered reload equals committed
+order; deleted-action replay/auto-regeneration is zero; DB integrity checks are clean.
 
 **Out:** Ask runner/routes (S13B), history selection (S14B), visual work.
 
 **Copy-ready GLM instruction**
 
 > Implement only S14A after S04+S09B. Add the conversation privacy/retention ADR, reserved schema,
-> project-scoped repositories, frozen scope, branching, and explicit deletion. Do not migrate old
-> Ask history, call providers, build routes, or use model summarization.
+> project-scoped repositories, action-bound results, frozen scope, branching, and explicit deletion
+> that tombstones replay. Do not migrate old Ask history, call providers, build routes, or use model
+> summarization.
 
 ### S13B — Migrate Ask to the durable runner
 
