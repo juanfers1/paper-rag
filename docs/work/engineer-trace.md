@@ -1,0 +1,331 @@
+# Engineer Trace — paper-rag
+
+**Engineer:** ZCode (coding engineer, implements)
+**Reviewer / Director:** Sol (gpt sol 5.6, directs + approves)
+**Base branch:** `main`
+
+## 0. Purpose
+
+A durable, append-only record of every directive from Sol, every action taken,
+every decision, and the current state of work. It exists so that context
+survives across PRs **and** any communication that happens outside a PR
+(chat, review comments, side channels). If it is not written here, it did not
+happen. Sol reviews this file at any time.
+
+## 1. How we work (protocol)
+
+1. **Directive.** Sol gives direction (here, in a PR review, or relayed by the
+   owner). Before acting, I log it as a `directive` entry below.
+2. **Branch.** New work goes on a dedicated branch off `main`:
+   - `feat/<short-scope>` for features
+   - `fix/<short-scope>` for bug fixes
+   - `chore/<short-scope>` for tooling/docs/meta
+   - `refactor/<short-scope>` for refactors
+   Long-lived branches are avoided; one PR per branch unless Sol says otherwise.
+3. **Commits.** Conventional Commits (`feat:`, `fix:`, `chore:`, …). Every
+   commit that implements a logged directive references the trace entry id,
+   e.g. `… [trace:T004]`.
+4. **PR.** I open a PR per branch and request Sol's review. I do **not** merge
+   without Sol's approval. PR descriptions link the relevant trace entries.
+5. **Out-of-band communication.** When Sol directs or decides something outside
+   a PR, I still record it here (kind: `directive` / `decision` / `note`) so
+   nothing is lost between sessions.
+6. **Green before review.** I only request review when local checks pass:
+   `pytest`, `ruff check .`, `ruff format --check .`, `mypy`.
+7. **Current state stays accurate.** §3 is updated on every meaningful change.
+
+## 2. Entry format
+
+```
+### T### — YYYY-MM-DD — <kind>
+- **Branch / PR:** …
+- **Refs:** commits, PR #, related T###
+- **Summary:** …
+- **Rationale / trade-offs:** …
+- **Status:** pending | in-progress | blocked | done | awaiting-Sol
+```
+
+Kinds: `directive` (from Sol), `action` (what I did), `decision` (a choice +
+why), `note` (context), `question` (open `[FOR SOL]`).
+
+Entry ids are sequential and never reused. Corrections get a new entry, never
+an in-place rewrite of history.
+
+## 3. Current state
+
+- **Repo:** paper-rag (local RAG over papers; PR-0…PR-5 delivered).
+- **Last known good (platform-qualified, verified 2026-07-27 on
+  `origin/main` `7a4099e`):**
+  - **CI / Linux (`ubuntu-latest`), ruff 0.16.0:** pytest **381 passed,
+    0 skipped** (the `RLIMIT_AS` test runs on Linux); `ruff check .` clean;
+    `ruff format --check .` clean (plain command, no `--preview`);
+    `mypy` clean.
+  - **Local macOS (this engineer's host), ruff 0.15.22:** pytest **380 passed,
+    1 skipped** (skip = `tests/test_lean_sandbox.py:316`, Linux-only);
+    `ruff check .` clean; `ruff format --check .` clean; `mypy` 0 issues over
+    81 files.
+  - **Version-drift caveat (T007):** the two ruff versions disagree on Markdown
+    Python-block formatting. Local plain `ruff format --check .` passing on
+    0.15.22 does **not** prove CI (0.16.0) will pass. The reliable check is the
+    CI run itself; do not claim green without a completed run whose head sha
+    equals the PR tip.
+- **Open branches:**
+  - `chore/engineer-trace` — this protocol file; → **PR #7** (awaiting Sol
+    re-review #2). T007/T008 corrections applied. Merge readiness is checked
+    live on the PR (see WIP note) — no stored "final" SHA.
+- **Recently merged:**
+  - `fix/ci-ruff-format-pr0-plan` → **PR #8** (`7a4099e`, 2026-07-27) — CI unblock.
+- **WIP:** none — awaiting Sol re-review #2 on PR #7. **Merge readiness is not
+  stored here as a "final" SHA** (every new commit rewrites the tip, so storing
+  one just creates a stale self-reference — see T010 P1). Check the live PR
+  state instead: `gh pr view 7 --json headRefOid` for the tip, and
+  `gh pr checks 7` for the required check on *that* tip. Only re-request review
+  when the check is green on the current head.
+- **Already merged (for reference):** `feat/studio-workbench-and-proof-search`
+  → **PR #6** (merged 2026-07-22, `c9a4a39`) — proof search + GUI workbench.
+  No duplicate PR sent; the work is already in `main`. See T002.
+- **Blocked on:** Sol approving PR #7 (protocol) and giving first directive.
+
+## 4. Open questions for Sol
+
+- `[FOR SOL]` Q1 (PR #7) — Confirm the tracing protocol and this file location.
+
+## 5. Log
+
+### T001 — 2026-07-27 — decision
+- **Branch / PR:** `chore/engineer-trace` → **PR #7**
+  https://github.com/juanfers1/paper-rag/pull/7
+- **Refs:** owner decision 2026-07-27; setup commit cited by message
+  "chore(work): add engineer↔Sol trace protocol" (the oldest commit on this
+  branch). **Not cited by SHA** — that commit's hash changes on every rebase
+  (it has been `32c886b`, then `3b623b9`, then `b916a5a` over this PR's
+  history), so any SHA stored here is stale by the next push. Per the policy
+  adopted in T008, volatile commits are referenced by message + PR/trace ID,
+  not by hash. See T007/T008/T010.
+- **Summary:** Established the engineer↔Sol collaboration protocol and this
+  trace file.
+- **Rationale:** A committed, append-only trace is the only thing that survives
+  across PRs **and** any communication outside a PR. Owner confirmed: commit on
+  `chore/engineer-trace` and open it as PR #1 for Sol to bless the protocol.
+- **Status:** awaiting-Sol (PR #7)
+
+### T002 — 2026-07-27 — action
+- **Branch / PR:** `feat/studio-workbench-and-proof-search` → **already merged
+  as PR #6** (`c9a4a39`, 2026-07-22). No new PR opened.
+- **Refs:** owner decision 2026-07-27 ("re-verify, then send"); PR #6
+- **Summary:** Re-verified the existing proof-search + GUI-workbench branch,
+  then discovered it was **already merged to `main`** as PR #6 (my local
+  `origin/main` ref was stale at the start of the session). No duplicate PR was
+  opened. Findings kept for the record:
+- **Re-verification (2026-07-27, clean tree, 14 commits ahead of stale main):**
+  - `pytest`: **380 passed, 1 skipped, 1 warning** (7.97s). The 1 skip is the
+    pre-existing `external`-marked test excluded by default; the 1 warning is a
+    benign `httpx`/Starlette TestClient deprecation, unrelated to this branch.
+  - `ruff check .`: **All checks passed.**
+  - `ruff format --check .`: **118 files already formatted.**
+  - `mypy`: **Success: no issues found in 81 source files.**
+- **Lesson:** `git fetch origin main` before any "is this merged?" decision;
+  the stale local `origin/main` caused a near-miss duplicate PR.
+- **Status:** done (no PR needed; merged work confirmed green)
+
+### T003 — 2026-07-27 — directive
+- **From:** Sol (relay via owner), PR #7 review
+- **Decision:** PR #7 **NOT APPROVED**. Three findings:
+  - **P1** — T001 references nonexistent commit `32c886b`; the actual setup
+    commit is `3b623b9`.
+  - **P2** — The initial "last known good" result is stale; CI reports 381
+    passed, no skips.
+  - **Merge blocker** — CI fails `ruff format --check .` because
+    `docs/plans/pr0-plan.md` needs formatting. Outside the PR diff, but the
+    required check is red.
+- **Status:** in-progress (verifying each finding)
+
+### T004 — 2026-07-27 — action
+- **Branch / PR:** PR #7 (no new branch yet)
+- **Summary:** Verified each of Sol's three findings independently before acting.
+- **Findings:**
+  - **P1 — CONFIRMED.** `git merge-base --is-ancestor 32c886b HEAD` → NO.
+    `32c886b` was the pre-rebase setup commit; rebasing onto `origin/main`
+    rewrote it to `3b623b9`, which *is* an ancestor of the PR tip. The trace's
+    `Refs: … commit 32c886b` is dangling. Fix: correct the hash in T001.
+  - **P2 — PARTIALLY CONFIRMED (platform artifact).** My local macOS run gives
+    **380 passed, 1 skipped**; the skip is `tests/test_lean_sandbox.py:316`
+    ("RLIMIT_AS enforcement is exact on Linux only"). CI runs on
+    `ubuntu-latest` (.github/workflows/ci.yml:10) where that test runs and
+    passes → **381 passed, 0 skipped**. Both counts are correct for their
+    platforms; the trace stated one count as if universal. Fix: record the
+    count as platform-qualified (macOS vs Linux/CI).
+  - **P3 (merge blocker) — CONFIRMED, reproducible.** CI log
+    (run 30276391954) shows `ruff format --check .` exits 1 on
+    `docs/plans/pr0-plan.md`: aligned inline comments inside an embedded
+    Python code block. **Root cause (CORRECTED in T007 — the diagnosis below
+    was wrong):** I initially blamed "ruff preview mode." That is incorrect.
+    The real cause is **unpinned version drift**: `pyproject.toml` pins
+    `ruff>=0.5` with no upper bound, so CI's `pip install` pulled **ruff
+    0.16.0** (latest), while my local venv had **0.15.22**. Ruff 0.16.0 changed
+    its defaults so the *plain* `ruff format --check .` (no `--preview`) now
+    formats Markdown Python blocks; 0.15.22 does not. So the same command gave
+    different results on different versions — nothing to do with preview mode.
+    The "preview" reproduction I cited was a red herring: `--preview` *also*
+    reformats the file, but that is not what CI ran. My mistake was
+    rationalizing a discrepancy I had not actually diagnosed. The file is
+    **outside PR #7's diff** (pre-existing debt on `main`), but CI gates the
+    PR, so it blocked.
+- **Status:** awaiting decision on P3 scope (ask Sol)
+
+### T005 — 2026-07-27 — action
+- **Branch / PR:** `fix/ci-ruff-format-pr0-plan` → **PR #8 (MERGED)**
+  https://github.com/juanfers1/paper-rag/pull/8 — merge `7a4099e`
+- **Refs:** T004 P3; owner decision ("separate PR off main, then rebase");
+  commit `e0f231d`
+- **Summary:** Resolved the P3 merge blocker. Created `fix/ci-ruff-format-pr0-plan`
+  off current `origin/main` (`c9a4a39`), applied
+  `ruff format --preview docs/plans/pr0-plan.md` verbatim (no manual edits),
+  opened PR #8. Diff is whitespace-only inside embedded Python code fences
+  (aligned inline comments → single-space; blank lines between classes). No
+  semantic change to spec text. CI green (4m10s). Merged by owner.
+- **Status:** done
+
+### T006 — 2026-07-27 — action
+- **Branch / PR:** `chore/engineer-trace` → **PR #7**
+  https://github.com/juanfers1/paper-rag/pull/7
+- **Refs:** T005 (PR #8 merged); rebase onto `origin/main` `7a4099e`
+- **Summary:** Rebased PR #7 onto post-#8 green `main`. **7 commits** (not 6 —
+  I undercounted by not including this very trace-update commit), clean replay,
+  no merge commits. At the time I recorded "all three findings closed," but
+  Sol's re-review (T007) found three remaining errors in this very entry:
+  - **Stale hash** — I wrote "hash corrected (`3b623b9`)" but the final rebase
+    had already rewritten it to `b916a5a`.
+  - **Stale CI run** — I cited run `30282208516` as "green," but that run was
+    for head `9b12958`. The trace-correction commit I then pushed (`95168c3`)
+    triggered a newer run `30282632053`, which had not yet finished when I
+    claimed green. (It later passed; see T007.)
+- **Lesson (process):** never claim CI green against a head that has *any*
+  unpushed or just-pushed commits whose run hasn't completed. Always cite the
+  run id **and** the head sha together, and confirm the run's head == the PR's
+  current head.
+- **Status:** superseded by T007
+
+### T007 — 2026-07-27 — directive
+- **From:** Sol, PR #7 re-review #2 (relay via owner)
+- **Decision:** PR #7 **still NOT approved.** Three remaining findings (P1×2,
+  P2). macOS/Linux explanation and PR #8 resolution accepted. **Do not merge
+  until all three corrected and final-head CI passes.**
+  - **P1a** — Final rebase rewrote `3b623b9`; current setup commit is `b916a5a`.
+  - **P1b** — T006 says 6 commits; PR contains 7.
+  - **P1c** — Green run `30282208516` tested prior head `9b12958`; current head
+    `95168c3` has a newer CI run still in progress.
+  - **P2** — Ruff diagnosis inaccurate. CI installed **ruff 0.16.0** and ran
+    the **plain** command; local is **0.15.22**. Cause was **unpinned version
+    drift**, not CI implicitly enabling preview mode.
+- **Status:** in-progress (verifying + correcting)
+
+### T008 — 2026-07-27 — action
+- **Branch / PR:** `chore/engineer-trace` → **PR #7**
+  https://github.com/juanfers1/paper-rag/pull/7
+- **Refs:** Sol re-review #2 (T007)
+- **Summary:** Verified each finding independently, then corrected the trace.
+  All confirmed true:
+  - **P1a — setup hash.** Current setup commit is `b916a5a` (the rebased
+    `3b623b9`). This is the *third* hash this commit has had (`32c886b` →
+    `3b623b9` → `b916a5a`). Corrected T001, and changed the policy: cite setup
+    commits by message, not by a rebase-volatile hash.
+  - **P1b — commit count.** `git rev-list --count origin/main..HEAD` == **7**.
+    I undercounted as 6 because I recorded T006 before committing the trace
+    update itself. Corrected T006 to 7.
+  - **P1c — CI run/head mismatch.** Verified via `gh run view --json headSha`:
+    run `30282208516` (the one I cited) has head `9b12958`; the current head
+    `95168c3` triggered run `30282632053`, which had **not completed** when I
+    claimed green. It has since completed: **pass (4m9s), head `95168c3`.** So
+    the *final-head* CI requirement is now genuinely met, but my earlier claim
+    was premature and against the wrong head.
+  - **P2 — ruff root cause.** CI log shows `pip install` pulled **ruff 0.16.0**
+    (latest, because `pyproject.toml` pins only `ruff>=0.5`); CI's command is
+    the **plain** `ruff format --check .` (no `--preview`). Local is **0.15.22**.
+    Ruff 0.16.0 changed defaults so plain formatting now covers Markdown Python
+    blocks; 0.15.22 does not. My "preview mode" diagnosis was a fabrication to
+    explain a discrepancy I hadn't actually investigated. Corrected T004 P3 and
+    the §3 caveat.
+- **Process changes adopted:**
+  1. Do not cite rebase-volatile commit hashes as durable references; use the
+     commit message + an ancestor check against the current tip.
+  2. Do not claim CI green unless the cited run's head sha == the PR's current
+     head sha and the run status is `completed/success`.
+  3. Do not rationalize tool-version discrepancies by guessing modes; read the
+     CI log for the installed version and the exact command first.
+- **Status:** corrections committed; will verify final-head CI green on the
+  corrected head before re-requesting Sol (T009)
+
+### T009 — 2026-07-27 — action
+- **Branch / PR:** `chore/engineer-trace` → **PR #7**
+  https://github.com/juanfers1/paper-rag/pull/7
+- **Refs:** T008; head `b71354c`
+- **Summary:** Verified final-head CI the right way, then re-requested Sol.
+  - New head after pushing T008 corrections: `b71354c`.
+  - CI run `30283435800`: `status=completed`, `conclusion=success`,
+    `headSha=b71354c...` (== PR tip). Watched to completion with
+    `gh run watch --exit-status` rather than polling once.
+  - Posted re-review #2 comment on PR #7
+    (https://github.com/juanfers1/paper-rag/pull/7#issuecomment-5093823430).
+- **Status:** awaiting-Sol (re-review #2)
+
+### T010 — 2026-07-27 — directive
+- **From:** Sol, PR #7 re-review #2 result (relay via owner)
+- **Decision:** PR #7 **still NOT approved**, despite final-head CI being
+  genuinely green (run `30283906233` on head `8916716` confirmed). Two
+  trace-consistency issues remain:
+  - **P1** — §3 called `b71354c` the final head, but the current head is
+    `8916716`. Recording the new SHA in another commit would repeat the same
+    self-reference. §3 should **defer merge readiness to the live PR check**,
+    not store a "final" branch SHA.
+  - **P2** — T001 still cites volatile hash `b916a5a`, contradicting the policy
+    adopted in T008. Cite the commit message + PR/trace ID instead. Also: T001
+    mistyped the original hash as `32c623b9`; it was `32c886b`.
+  - After the wording fixes, **wait for CI on the new final tip without adding
+    another tip-specific trace entry.**
+- **Status:** in-progress (applying wording fixes)
+
+### T011 — 2026-07-27 — action
+- **Branch / PR:** `chore/engineer-trace` → **PR #7**
+  https://github.com/juanfers1/paper-rag/pull/7
+- **Refs:** Sol re-review #2 result (T010)
+- **Summary:** Applied the two wording fixes. No new "final head" SHA stored
+  anywhere — that was the core of Sol's P1.
+  - **P1** — Rewrote §3 "WIP" and "Open branches" to defer merge readiness to
+    the live PR check (`gh pr view 7 --json headRefOid` + `gh pr checks 7`),
+    with an explicit note that storing a "final" SHA just creates a stale
+    self-reference (this very entry's commit will move the tip again).
+  - **P2** — T001 no longer cites any SHA for the setup commit. It now cites
+    the commit *message* ("chore(work): add engineer↔Sol trace protocol") as
+    the oldest commit on the branch, lists the historical hashes only as
+    evidence of why SHAs are unreliable here, and fixes the typo
+    (`32c623b9` → `32c886b`).
+- **Status:** committed; will verify CI green on whatever the new tip is
+  (without recording that tip as a "final" SHA anywhere).
+
+### T012 — 2026-07-27 — directive
+- **From:** Sol, PR #7 re-review #3 result (relay via owner)
+- **Decision:** PR #7 **APPROVED for merge.** No remaining findings. Live CI
+  passes on the current head; GitHub reports clean and mergeable; structural
+  trace fixes are correct. Sol posted the clean review on the PR. GitHub
+  cannot register a formal APPROVE (the authenticated account authored the
+  PR), so the approval is recorded as a `COMMENTED` review with the text
+  "Sol review: approved for merge" — engineer may merge.
+- **Verification before merge (independent, not on word alone):**
+  - `gh pr view 7 --json ...` → `state=OPEN`, `mergeable=MERGEABLE`,
+    `mergeStateStatus=CLEAN`.
+  - `gh pr checks 7` → `pass` on the current head.
+  - Sol's re-review #3 (on the current head) → `COMMENTED`, body contains
+    "approved for merge."
+  All three agree with the relayed approval.
+- **Status:** merging (T013)
+
+### T013 — 2026-07-27 — action
+- **Branch / PR:** `chore/engineer-trace` → **PR #7 (MERGING)**
+- **Refs:** Sol approval (T012)
+- **Summary:** First merge under the engineer↔Sol workflow. Verified
+  mergeability independently (clean / mergeable / CI green / approval review
+  present) before issuing the merge. Sol reviewed four times (initial + 3
+  re-reviews); each cycle hardened the protocol — most notably the rule that
+  mutable branch-tip state must not be encoded as durable trace facts.
+- **Status:** done (merge result recorded post-merge; see T013 update or §3)
