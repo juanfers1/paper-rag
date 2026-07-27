@@ -58,17 +58,17 @@ an in-place rewrite of history.
   2026-07-27 on `feat/studio-workbench-and-proof-search`; also `ruff check`
   clean, `ruff format --check` clean, `mypy` 0 issues over 81 files).
 - **Open branches:**
-  - `chore/engineer-trace` — this protocol file; → PR #1 (awaiting Sol).
-  - `feat/studio-workbench-and-proof-search` — proof search + GUI workbench;
-    being re-verified → PR #2 (awaiting Sol).
-- **WIP:** T002 (re-verify feature branch).
-- **Blocked on:** Sol approving PR #1 (protocol) and reviewing PR #2.
+  - `chore/engineer-trace` — this protocol file; → **PR #7** (awaiting Sol).
+    Rebased cleanly on `origin/main` (`c9a4a39`).
+- **WIP:** none (awaiting Sol's first directive).
+- **Already merged (for reference):** `feat/studio-workbench-and-proof-search`
+  → **PR #6** (merged 2026-07-22, `c9a4a39`) — proof search + GUI workbench.
+  No duplicate PR sent; the work is already in `main`. See T002.
+- **Blocked on:** Sol approving PR #7 (protocol) and giving first directive.
 
 ## 4. Open questions for Sol
 
-- `[FOR SOL]` Q1 (PR #1) — Confirm the tracing protocol and this file location.
-- `[FOR SOL]` Q2 (PR #2) — Review `feat/studio-workbench-and-proof-search`
-  (proof search + GUI workbench). Re-verified green before opening; see T002.
+- `[FOR SOL]` Q1 (PR #7) — Confirm the tracing protocol and this file location.
 
 ## 5. Log
 
@@ -84,18 +84,20 @@ an in-place rewrite of history.
 - **Status:** awaiting-Sol (PR #7)
 
 ### T002 — 2026-07-27 — action
-- **Branch / PR:** `feat/studio-workbench-and-proof-search` → PR #2 (to open)
-- **Refs:** owner decision 2026-07-27
-- **Summary:** Re-verify the existing proof-search + GUI-workbench branch, log
-  results, then open it as a review PR for Sol.
-- **Re-verification (2026-07-27, clean tree, 14 commits ahead of `main`):**
+- **Branch / PR:** `feat/studio-workbench-and-proof-search` → **already merged
+  as PR #6** (`c9a4a39`, 2026-07-22). No new PR opened.
+- **Refs:** owner decision 2026-07-27 ("re-verify, then send"); PR #6
+- **Summary:** Re-verified the existing proof-search + GUI-workbench branch,
+  then discovered it was **already merged to `main`** as PR #6 (my local
+  `origin/main` ref was stale at the start of the session). No duplicate PR was
+  opened. Findings kept for the record:
+- **Re-verification (2026-07-27, clean tree, 14 commits ahead of stale main):**
   - `pytest`: **380 passed, 1 skipped, 1 warning** (7.97s). The 1 skip is the
     pre-existing `external`-marked test excluded by default; the 1 warning is a
     benign `httpx`/Starlette TestClient deprecation, unrelated to this branch.
   - `ruff check .`: **All checks passed.**
   - `ruff format --check .`: **118 files already formatted.**
   - `mypy`: **Success: no issues found in 81 source files.**
-- **Rationale:** Owner chose "re-verify, then send". Branch looked complete and
-  green on first inspection; explicit re-verification gives Sol a clean status
-  report to review against.
-- **Status:** in-progress (opening PR next)
+- **Lesson:** `git fetch origin main` before any "is this merged?" decision;
+  the stale local `origin/main` caused a near-miss duplicate PR.
+- **Status:** done (no PR needed; merged work confirmed green)
