@@ -75,8 +75,8 @@ an in-place rewrite of history.
     before re-request.** See T007.
 - **Recently merged:**
   - `fix/ci-ruff-format-pr0-plan` → **PR #8** (`7a4099e`, 2026-07-27) — CI unblock.
-- **WIP:** T007 — correcting the three re-review findings, then verifying
-  final-head CI before re-requesting Sol.
+- **WIP:** none — awaiting Sol re-review #2 on PR #7 (CI green on final head
+  `b71354c`, verified with head-sha match).
 - **Already merged (for reference):** `feat/studio-workbench-and-proof-search`
   → **PR #6** (merged 2026-07-22, `c9a4a39`) — proof search + GUI workbench.
   No duplicate PR sent; the work is already in `main`. See T002.
@@ -248,3 +248,16 @@ an in-place rewrite of history.
      CI log for the installed version and the exact command first.
 - **Status:** corrections committed; will verify final-head CI green on the
   corrected head before re-requesting Sol (T009)
+
+### T009 — 2026-07-27 — action
+- **Branch / PR:** `chore/engineer-trace` → **PR #7**
+  https://github.com/juanfers1/paper-rag/pull/7
+- **Refs:** T008; head `b71354c`
+- **Summary:** Verified final-head CI the right way, then re-requested Sol.
+  - New head after pushing T008 corrections: `b71354c`.
+  - CI run `30283435800`: `status=completed`, `conclusion=success`,
+    `headSha=b71354c...` (== PR tip). Watched to completion with
+    `gh run watch --exit-status` rather than polling once.
+  - Posted re-review #2 comment on PR #7
+    (https://github.com/juanfers1/paper-rag/pull/7#issuecomment-5093823430).
+- **Status:** awaiting-Sol (re-review #2)
