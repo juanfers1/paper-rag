@@ -54,8 +54,9 @@ an in-place rewrite of history.
 ## 3. Current state
 
 - **Repo:** paper-rag (local RAG over papers; PR-0…PR-5 delivered).
-- **Last known good:** full suite green — 511 passed, 1 skipped (verified
-  2026-07-27 on `feat/studio-workbench-and-proof-search`).
+- **Last known good:** full suite green — **380 passed, 1 skipped** (verified
+  2026-07-27 on `feat/studio-workbench-and-proof-search`; also `ruff check`
+  clean, `ruff format --check` clean, `mypy` 0 issues over 81 files).
 - **Open branches:**
   - `chore/engineer-trace` — this protocol file; → PR #1 (awaiting Sol).
   - `feat/studio-workbench-and-proof-search` — proof search + GUI workbench;
@@ -87,7 +88,14 @@ an in-place rewrite of history.
 - **Refs:** owner decision 2026-07-27
 - **Summary:** Re-verify the existing proof-search + GUI-workbench branch, log
   results, then open it as a review PR for Sol.
+- **Re-verification (2026-07-27, clean tree, 14 commits ahead of `main`):**
+  - `pytest`: **380 passed, 1 skipped, 1 warning** (7.97s). The 1 skip is the
+    pre-existing `external`-marked test excluded by default; the 1 warning is a
+    benign `httpx`/Starlette TestClient deprecation, unrelated to this branch.
+  - `ruff check .`: **All checks passed.**
+  - `ruff format --check .`: **118 files already formatted.**
+  - `mypy`: **Success: no issues found in 81 source files.**
 - **Rationale:** Owner chose "re-verify, then send". Branch looked complete and
   green on first inspection; explicit re-verification gives Sol a clean status
   report to review against.
-- **Status:** in-progress
+- **Status:** in-progress (opening PR next)
