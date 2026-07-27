@@ -435,8 +435,10 @@ None. Q1 was resolved by Sol's approval and the merge of PR #7.
     migrations 0001–0006 stay byte-identical.
 - **Conclusion:** the roadmap's premises are sound on the points I can verify
   from the codebase. No factual objections to flag before the owner merges
-  PR #11. I have not started S01 and will not until the roadmap is approved
-  and I receive the S01 directive.
+  PR #11. I have not started S01. **S01 requires all three gates** (PR #11
+  approved — done; owner-merged — done; explicit S01-only directive — not
+  yet issued); see T016/T018. Until the third gate is received, S01 stays
+  unauthorized.
 - **Status:** done (verification recorded)
 
 ### T018 — 2026-07-27 — directive + action
@@ -444,22 +446,23 @@ None. Q1 was resolved by Sol's approval and the merge of PR #7.
 - **Refs:** PR #11 merge; PR #12 corrections (T016/T017 wording)
 - **Events:**
   1. **Owner directed merge of PR #11.** I verified independently before
-     acting and found PR #11 was **already merged by the owner** as
-     `497c940` (head at merge `a4c9e13`, newer than the `26de8a1` Sol had
-     referenced earlier — the branch advanced with a "close roadmap security
-     review gaps" commit before merge). My merge action was therefore moot;
-     the owner exercised their rule-10 authority directly. Roadmap file is
-     now on `main` (`docs/plans/forensic-remediation-roadmap.md`).
+     acting and found PR #11 was **already merged by the owner** (merge
+     commit `497c940` on `main`; the branch had advanced beforehand with a
+     "close roadmap security review gaps" commit). My merge action was
+     therefore moot — the owner exercised their rule-10 authority directly.
+     Roadmap file is now on `main`
+     (`docs/plans/forensic-remediation-roadmap.md`). Live branch/check state
+     for PR #11 is **not stored here** — query `gh pr view 11` /
+     `gh pr checks 11`.
   2. **Sol posted five required corrections on PR #12** (the trace-only
      bookkeeping). All are trace-wording fixes; I applied each to T016/T017
      and §3:
      - **P1[1]** — "after approval" → require all **three gates** (approved +
        owner-merged + explicit S01-only directive) before S01. Roadmap
        dependency is `plan merged`, not merely reviewed.
-     - **P1[2]** — removed the stored PR #11 head SHA (`26de8a1`) and CI
-       snapshot from T016. Contradicted §3's no-volatile-SHA policy and was
-       already stale (it became `a4c9e13` at merge). T016 now points to
-       `gh pr view 11` / `gh pr checks 11` for live state.
+     - **P1[2]** — removed any stored PR #11 branch-head SHA and CI snapshot.
+       They contradict §3's no-volatile-SHA policy and go stale. T016 points
+       to `gh pr view 11` / `gh pr checks 11` for live state.
      - **P1[3]** — updated release posture: S01 also disables untrusted PDF
        ingestion; remote RAG gates through S03+S04+S07+S08+S09B+S10; Lean
        through S02B+S05+S06+S07; PDF through S11+S12A+S12B.
