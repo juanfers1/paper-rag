@@ -168,9 +168,10 @@ def test_index_renders_overview(gui_deps: GuiDeps) -> None:
     client = TestClient(create_app(gui_deps))
     response = client.get("/")
     assert response.status_code == 200
-    assert "paper-rag" in response.text
-    assert "Thin web GUI" in response.text
-    assert "Counts" in response.text
+    assert "What are we working on?" in response.text
+    assert "Explore" in response.text
+    assert "Guided proof" in response.text
+    assert "Lean" in response.text
     assert "Telemetry" in response.text
 
 
@@ -462,10 +463,10 @@ def test_socratic_start_confirm_creates_session_with_first_hint(gui_deps: GuiDep
         data={"statement": "Prove the theorem.", "progress": "", "confirmed": "on"},
     )
     assert response.status_code == 200
-    assert "Socratic session" in response.text
+    assert "Proof guide" in response.text
     assert "N1" in response.text
     assert "What broad area does the goal suggest?" in response.text
-    assert "passed" in response.text
+    assert "Hint provenance" in response.text
 
 
 def test_socratic_start_confirm_without_confirmation_re_renders_form(gui_deps: GuiDeps) -> None:
@@ -631,8 +632,8 @@ def test_socratic_guard_violation_renders_refusal(tmp_path: Path) -> None:
         data={"statement": "Prove the theorem.", "progress": "", "confirmed": "on"},
     )
     assert response.status_code == 200
-    assert "guard violated" in response.text
-    assert "Withheld" in response.text
+    assert "Hint withheld" in response.text
+    assert "Why this hint was withheld" in response.text
     # The violating hint text must NOT be shown; only the safe refusal
     assert "Use induction immediately" not in response.text
 
@@ -746,7 +747,7 @@ paths:
     )
     assert start.status_code == 200
     assert "INTERPRETATION_PROPOSED" in start.text
-    assert "Confirm interpretation" in start.text
+    assert "Confirm meaning" in start.text
     # Extract session_id
     import re
 
@@ -1005,7 +1006,7 @@ def test_get_handlers_make_no_generation_calls(gui_deps: GuiDeps) -> None:
 
 
 def test_workbench_shell_renders_on_all_surfaces(gui_deps: GuiDeps) -> None:
-    """The 3-column workbench (left sidebar, canvas, right inspector) wraps every surface."""
+    """The chat shell and off-canvas inspector wrap every surface."""
     client = TestClient(create_app(gui_deps))
     for path in ["/", "/papers", "/collections", "/ask", "/socratic", "/formalize", "/telemetry"]:
         response = client.get(path)
@@ -1016,16 +1017,38 @@ def test_workbench_shell_renders_on_all_surfaces(gui_deps: GuiDeps) -> None:
         assert 'class="upload-dropzone"' in response.text, f"{path} missing upload box"
 
 
-def test_index_hero_and_starter_cards_render(gui_deps: GuiDeps) -> None:
-    """The overview hero renders the serif title and starter pill links."""
+def test_index_chat_composer_and_modes_render(gui_deps: GuiDeps) -> None:
+    """The home canvas exposes one composer that routes to all three math modes."""
     client = TestClient(create_app(gui_deps))
     response = client.get("/")
     assert response.status_code == 200
-    assert "Open research, ready to explore." in response.text
-    assert 'class="starter-pill"' in response.text
-    assert 'href="/ask"' in response.text
-    assert 'href="/socratic/start"' in response.text
-    assert 'href="/formalize/start"' in response.text
+    assert "What are we working on?" in response.text
+    assert "data-mode-router" in response.text
+    assert 'value="ask"' in response.text
+    assert 'value="socratic"' in response.text
+    assert 'value="formalize"' in response.text
+    assert 'data-mode="socratic"' in response.text
+    assert 'data-mode="formalize"' in response.text
+
+
+def test_conversation_routes_prefill_prompts_from_home(gui_deps: GuiDeps) -> None:
+    """The unified home composer can hand its prompt to each specialist surface."""
+    client = TestClient(create_app(gui_deps))
+
+    ask = client.get("/ask", params={"question": "Explain Yoneda & adjunctions"})
+    assert ask.status_code == 200
+    assert "Explain Yoneda &amp; adjunctions" in ask.text
+
+    socratic = client.get("/socratic/start", params={"statement": "Prove A < B"})
+    assert socratic.status_code == 200
+    assert "Prove A &lt; B" in socratic.text
+
+    formalize = client.get(
+        "/formalize/start",
+        params={"statement": "Every finite subgroup is cyclic."},
+    )
+    assert formalize.status_code == 200
+    assert "Every finite subgroup is cyclic." in formalize.text
 
 
 def test_upload_paper_indexes_pdf_and_redirects(gui_deps: GuiDeps) -> None:

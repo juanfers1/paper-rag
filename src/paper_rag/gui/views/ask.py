@@ -84,7 +84,7 @@ def _preview_request(form: AskForm) -> GenerationRequest:
 
 
 @router.get("/ask", response_class=HTMLResponse, include_in_schema=False)
-def ask_form(request: Request) -> HTMLResponse:
+def ask_form(request: Request, question: str = "") -> HTMLResponse:
     deps = _deps(request)
     templates = request.app.state.templates
     return templates.TemplateResponse(
@@ -95,6 +95,7 @@ def ask_form(request: Request) -> HTMLResponse:
             "collections": _picker_collections(deps, allow_private=False),
             "default_mode": deps.config.retrieval.mode,
             "allow_private": False,
+            "question": question.strip(),
         },
     )
 

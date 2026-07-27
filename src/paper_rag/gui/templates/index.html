@@ -1,68 +1,75 @@
 {% extends "base.html" %}
-{% block title %}paper-rag · Overview{% endblock %}
+{% block title %}paper · Math studio{% endblock %}
 {% block content %}
-<div class="canvas-content">
-  <section class="hero">
-    <h1 class="hero-title">Open research, ready to explore.</h1>
-    <p class="lede">Thin web GUI over the local RAG engines. Loopback-only, single-user, no auth.</p>
-    <div class="starter-cards">
-      <a class="starter-pill" href="/ask">Ask a category theory paper</a>
-      {% if enable_socratic %}<a class="starter-pill" href="/socratic/start">Prove a compact metric space is sequentially compact</a>{% endif %}
-      {% if enable_formalize %}<a class="starter-pill" href="/formalize/start">Formalize the halting problem in Lean 4</a>{% endif %}
+<div class="canvas-content chat-home">
+  <section class="chat-welcome">
+    <div class="assistant-orb" aria-hidden="true">π</div>
+    <h1>What are we working on?</h1>
+    <p>Explore a mathematical idea, work through a proof, or turn a statement into Lean.</p>
+  </section>
+
+  <form class="chat-composer home-composer" action="/ask" method="get" data-mode-router>
+    <fieldset class="mode-switcher">
+      <legend class="sr-only">Conversation mode</legend>
+      <label>
+        <input type="radio" name="conversation_mode" value="ask" checked>
+        <span>Explore</span>
+      </label>
+      {% if enable_socratic %}
+      <label>
+        <input type="radio" name="conversation_mode" value="socratic">
+        <span>Guided proof</span>
+      </label>
+      {% endif %}
+      {% if enable_formalize %}
+      <label>
+        <input type="radio" name="conversation_mode" value="formalize">
+        <span>Lean</span>
+      </label>
+      {% endif %}
+    </fieldset>
+    <div class="composer-body">
+      <textarea id="home-prompt" name="question" rows="1" required
+                aria-label="Message paper"
+                placeholder="Ask a question about mathematics…"></textarea>
+      <div class="composer-tools">
+        <a class="composer-tool" href="/papers" aria-label="Open paper library">＋ <span>Add paper</span></a>
+        <span class="composer-privacy">Local workspace</span>
+        <button type="submit" class="composer-send" aria-label="Start conversation">↑</button>
+      </div>
     </div>
+  </form>
+
+  <section class="prompt-grid" aria-label="Suggested conversations">
+    <button type="button" class="prompt-card" data-mode="ask"
+            data-prompt="Explain why every finite subgroup of a field's multiplicative group is cyclic.">
+      <span class="prompt-icon" aria-hidden="true">✦</span>
+      <span><strong>Understand a theorem</strong><small>Build intuition from your papers</small></span>
+      <span aria-hidden="true">→</span>
+    </button>
+    {% if enable_socratic %}
+    <button type="button" class="prompt-card" data-mode="socratic"
+            data-prompt="Every compact metric space is sequentially compact.">
+      <span class="prompt-icon" aria-hidden="true">∴</span>
+      <span><strong>Work through a proof</strong><small>Get hints without giving it away</small></span>
+      <span aria-hidden="true">→</span>
+    </button>
+    {% endif %}
+    {% if enable_formalize %}
+    <button type="button" class="prompt-card" data-mode="formalize"
+            data-prompt="There are infinitely many prime numbers.">
+      <span class="prompt-icon" aria-hidden="true">λ</span>
+      <span><strong>Formalize in Lean</strong><small>Interpret, elaborate, and search</small></span>
+      <span aria-hidden="true">→</span>
+    </button>
+    {% endif %}
   </section>
 
-  <section class="card">
-    <h2>Counts</h2>
-    <ul class="counts">
-      <li><a href="/papers">{{ paper_count }} paper{{ "" if paper_count == 1 else "s" }}</a></li>
-      <li><a href="/collections">{{ collection_count }} collection{{ "" if collection_count == 1 else "s" }}</a></li>
-      {% if enable_socratic %}<li>{{ socratic_count }} Socratic session{{ "" if socratic_count == 1 else "s" }}</li>{% endif %}
-      {% if enable_formalize %}<li>{{ formalization_count }} formalization session{{ "" if formalization_count == 1 else "s" }}</li>{% endif %}
-    </ul>
-  </section>
-
-  {% if enable_socratic and recent_socratic %}
-  <section class="card">
-    <h2>Recent Socratic sessions</h2>
-    <table>
-      <thead><tr><th>Session</th><th>Status</th><th>Statement</th><th>Collection</th></tr></thead>
-      <tbody>
-      {% for session in recent_socratic %}
-        <tr>
-          <td><a href="/socratic/{{ session.id }}">{{ session.id[:8] }}…</a></td>
-          <td>{{ session.status }}</td>
-          <td>{{ session.statement[:80] }}{% if session.statement|length > 80 %}…{% endif %}</td>
-          <td>{{ session.collection }}</td>
-        </tr>
-      {% endfor %}
-      </tbody>
-    </table>
-  </section>
-  {% endif %}
-
-  {% if enable_formalize and recent_formalization %}
-  <section class="card">
-    <h2>Recent formalization sessions</h2>
-    <table>
-      <thead><tr><th>Session</th><th>Status</th><th>Statement</th><th>Collection</th></tr></thead>
-      <tbody>
-      {% for session in recent_formalization %}
-        <tr>
-          <td><a href="/formalize/{{ session.id }}">{{ session.id[:8] }}…</a></td>
-          <td>{{ session.status }}</td>
-          <td>{{ session.statement[:80] }}{% if session.statement|length > 80 %}…{% endif %}</td>
-          <td>{{ session.collection }}</td>
-        </tr>
-      {% endfor %}
-      </tbody>
-    </table>
-  </section>
-  {% endif %}
-
-  <section class="card">
-    <h2>Telemetry</h2>
-    <p><a href="/telemetry">View full Socratic and formalization reports →</a></p>
-  </section>
+  <div class="workspace-summary">
+    <span><strong>{{ paper_count }}</strong> paper{{ "" if paper_count == 1 else "s" }}</span>
+    <span><strong>{{ collection_count }}</strong> collection{{ "" if collection_count == 1 else "s" }}</span>
+    {% if enable_socratic %}<span><strong>{{ socratic_count }}</strong> guided proof{{ "" if socratic_count == 1 else "s" }}</span>{% endif %}
+    {% if enable_formalize %}<span><strong>{{ formalization_count }}</strong> Lean session{{ "" if formalization_count == 1 else "s" }}</span>{% endif %}
+  </div>
 </div>
 {% endblock %}

@@ -2,29 +2,33 @@
 {% block title %}{{ title }}{% endblock %}
 {% block content %}
 <div class="canvas-content">
-  <header class="canvas-header">
-    <span class="mode-badge">Socratic Tutor</span>
-    <h1>Cost preview — Socratic {{ action }}</h1>
-  </header>
-  <section class="card">
-    <p class="lede">Review the estimate before confirming. No provider call has been made.</p>
-
-    <dl class="preview-details">
-      <dt>Statement</dt><dd>{{ form.statement }}</dd>
-      {% if form.progress %}<dt>Progress</dt><dd>{{ form.progress }}</dd>{% endif %}
-      <dt>Action</dt><dd>{{ preview.will_run }}</dd>
-      <dt>Model chain</dt><dd><code>{{ preview.model_chain | join(" → ") }}</code></dd>
-      <dt>Estimated cost</dt>
-      <dd>
-        {% if preview.estimate_usd is none %}
-          <span class="badge badge-private">unknown (no pricing declared)</span>
-        {% else %}
-          <strong>${{ "%.6f" | format(preview.estimate_usd) }}</strong>
-        {% endif %}
-      </dd>
-    </dl>
-    <p class="placeholder">{{ estimate_note }}</p>
-
+  <section class="conversation-thread">
+    <div class="message-row user-message">
+      <div class="message-content">
+        <p>{{ form.statement }}</p>
+        {% if form.progress %}<p class="message-context"><strong>What I’ve tried:</strong> {{ form.progress }}</p>{% endif %}
+      </div>
+      <div class="message-avatar" aria-hidden="true">You</div>
+    </div>
+    <div class="message-row assistant-message">
+      <div class="message-avatar" aria-hidden="true">∴</div>
+      <div class="message-content">
+        <p class="message-author">Proof guide</p>
+        <h1 class="approval-title">Start this guided proof?</h1>
+        <p><strong>Cost preview.</strong> Review the estimate before I generate the next hint. No provider call has been made.</p>
+        <dl class="approval-grid">
+          <dt>Action</dt><dd>{{ preview.will_run }}</dd>
+          <dt>Model chain</dt><dd><code>{{ preview.model_chain | join(" → ") }}</code></dd>
+          <dt>Estimated cost</dt>
+          <dd>
+            {% if preview.estimate_usd is none %}
+              <span class="badge badge-private">unknown</span>
+            {% else %}
+              <strong>${{ "%.6f" | format(preview.estimate_usd) }}</strong>
+            {% endif %}
+          </dd>
+        </dl>
+        <p class="approval-note">{{ estimate_note }}</p>
     <form method="post" action="{% if action == 'start' %}/socratic/start{% else %}/socratic/{{ session_id }}/hint{% endif %}">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
       <input type="hidden" name="statement" value="{{ form.statement }}">
@@ -33,18 +37,18 @@
       <input type="hidden" name="collection" value="{{ form.collection or "" }}">
       <input type="hidden" name="allow_private" value="{% if form.allow_private %}on{% endif %}">
       {% endif %}
-      <p>
-        <label class="checkbox-label">
+          <label class="confirmation-check">
           <input type="checkbox" name="confirmed" required>
-          I confirm: proceed with the provider call.
-        </label>
-      </p>
-      <p>
+            <span>I confirm: proceed with the provider call.</span>
+          </label>
+          <div class="approval-actions">
         <button type="submit" class="button-primary">Confirm and {{ action }} →</button>
         {% if action == 'start' %}<a href="/socratic/start" class="button">Cancel</a>
         {% else %}<a href="/socratic/{{ session_id }}" class="button">Cancel</a>{% endif %}
-      </p>
+          </div>
     </form>
+      </div>
+    </div>
   </section>
 </div>
 {% endblock %}

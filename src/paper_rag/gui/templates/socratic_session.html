@@ -2,63 +2,68 @@
 {% block title %}{{ title }}{% endblock %}
 {% block content %}
 <div class="canvas-content">
-  <header class="canvas-header">
-    <span class="mode-badge">Socratic Tutor</span>
-    <h1>Socratic session</h1>
-  </header>
-  <p class="lede"><code>{{ session.session_id }}</code></p>
   {% if error %}<p class="alert alert-error">{{ error }}</p>{% endif %}
 
-  <section class="card">
-    <dl class="provenance">
-      <dt>Status</dt><dd>{{ session.status }}</dd>
-      <dt>Statement</dt><dd>{{ session.statement }}</dd>
-      {% if session.progress %}<dt>Progress</dt><dd>{{ session.progress }}</dd>{% endif %}
-      <dt>Collection</dt><dd>{{ session.collection }}</dd>
-      <dt>Unlock level</dt><dd>{{ session.unlock_level if session.unlock_level is not none else "—" }}</dd>
-      {% if session.grounded is defined %}<dt>Grounded</dt><dd>{{ "yes" if session.grounded else "no" }} ({{ session.gate_reason }})</dd>{% endif %}
-    </dl>
-  </section>
-
-  <section class="card">
-    <h2>Hint turns</h2>
+  <section class="conversation-thread">
+    <div class="message-row user-message">
+      <div class="message-content">
+        <p>{{ session.statement }}</p>
+        {% if session.progress %}<p class="message-context"><strong>What I’ve tried:</strong> {{ session.progress }}</p>{% endif %}
+      </div>
+      <div class="message-avatar" aria-hidden="true">You</div>
+    </div>
     {% if session.turns %}
     {% for turn in session.turns %}
-    <div class="turn {% if not turn.guard_passed %}turn-violation{% endif %}">
-      <h3>{{ turn.level }}
-        {% if turn.guard_passed %}<span class="badge badge-public">passed</span>
-        {% else %}<span class="badge badge-private">guard violated</span>{% endif %}
-      </h3>
-      {% if turn.hint_text %}
-      <div class="answer-text">{{ turn.hint_text }}</div>
-      {% else %}
-      <div class="alert alert-warning"><strong>Withheld:</strong> {{ turn.refusal }}</div>
-      {% endif %}
-      {% if turn.violations %}
-      <details>
-        <summary>Guard violations ({{ turn.violations | length }})</summary>
-        <ul>
-          {% for v in turn.violations %}<li><strong>{{ v.check }}</strong>: {{ v.detail }}</li>{% endfor %}
-        </ul>
-      </details>
-      {% endif %}
-      <p class="placeholder">job_id=<code>{{ turn.job_id }}</code> · context={{ turn.context_ids | length }} item{{ "" if turn.context_ids | length == 1 else "s" }}</p>
+    <div class="message-row assistant-message {% if not turn.guard_passed %}guarded-message{% endif %}">
+      <div class="message-avatar" aria-hidden="true">∴</div>
+      <div class="message-content">
+        <div class="message-heading">
+          <p class="message-author">Proof guide</p>
+          <span>{{ turn.level }} hint</span>
+        </div>
+        {% if turn.hint_text %}
+        <div class="answer-text">{{ turn.hint_text }}</div>
+        {% else %}
+        <div class="inline-notice"><strong>Hint withheld.</strong> {{ turn.refusal }}</div>
+        {% endif %}
+        {% if turn.violations %}
+        <details class="evidence">
+          <summary>Why this hint was withheld</summary>
+          <ul>
+            {% for v in turn.violations %}<li><strong>{{ v.check }}</strong>: {{ v.detail }}</li>{% endfor %}
+          </ul>
+        </details>
+        {% endif %}
+        <details class="evidence">
+          <summary>Hint provenance</summary>
+          <p class="placeholder">Job <code>{{ turn.job_id }}</code> · {{ turn.context_ids | length }} context item{{ "" if turn.context_ids | length == 1 else "s" }}</p>
+        </details>
+      </div>
     </div>
     {% endfor %}
     {% else %}
-    <p class="placeholder">No hint turns yet.</p>
+    <div class="message-row assistant-message">
+      <div class="message-avatar" aria-hidden="true">∴</div>
+      <div class="message-content">
+        <p class="message-author">Proof guide</p>
+        <p>I’m ready to look at the goal. Request the first hint when you want a nudge.</p>
+      </div>
+    </div>
     {% endif %}
   </section>
 
   {% if session.status not in ["unblocked", "closed"] %}
-  <section class="card">
-    <h2>Actions</h2>
-    <form method="post" action="/socratic/{{ session.session_id }}/hint/preview" style="display:inline">
+  <section class="session-actions input-dock">
+    <div>
+      <strong>Continue the proof</strong>
+      <span>Hints become more explicit one level at a time.</span>
+    </div>
+    <form method="post" action="/socratic/{{ session.session_id }}/hint/preview">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-      <button type="submit">Request next hint (preview cost) →</button>
+      <button type="submit" class="button-primary">Request next hint</button>
     </form>
-    <details>
-      <summary>Mark unblocked at a level</summary>
+    <details class="session-overflow">
+      <summary aria-label="More session actions">•••</summary>
       <form method="post" action="/socratic/{{ session.session_id }}/unblock">
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
         <p>
@@ -78,6 +83,16 @@
     </details>
   </section>
   {% endif %}
-  <p><a href="/socratic">← Back to sessions</a></p>
+
+  <details class="session-metadata">
+    <summary>Session details</summary>
+    <dl class="provenance">
+      <dt>Status</dt><dd>{{ session.status }}</dd>
+      <dt>Collection</dt><dd>{{ session.collection }}</dd>
+      <dt>Unlock level</dt><dd>{{ session.unlock_level if session.unlock_level is not none else "—" }}</dd>
+      {% if session.grounded is defined %}<dt>Grounded</dt><dd>{{ "yes" if session.grounded else "no" }} ({{ session.gate_reason }})</dd>{% endif %}
+      <dt>Session</dt><dd><code>{{ session.session_id }}</code></dd>
+    </dl>
+  </details>
 </div>
 {% endblock %}

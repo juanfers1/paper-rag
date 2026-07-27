@@ -18,41 +18,47 @@
 <body hx-boost="true">
   <a class="skip-link" href="#main">Skip to content</a>
   <div class="workbench">
-    <aside class="sidebar-left">
+    <aside id="conversation-sidebar" class="sidebar-left">
       <div class="brand-row">
-        <a class="brand" href="/">paper-rag</a>
-        <span class="badge badge-public status-badge">local</span>
+        <a class="brand" href="/" aria-label="paper-rag home">
+          <span class="brand-mark" aria-hidden="true">π</span>
+          <span>paper</span>
+        </a>
+        <button class="icon-button sidebar-close" type="button"
+                data-close-sidebar aria-label="Close navigation">×</button>
       </div>
+      <a class="new-chat-button" href="/">
+        <span aria-hidden="true">＋</span>
+        New conversation
+      </a>
       <nav class="site-nav" aria-label="Primary">
         <ul class="nav-links">
-          <li><a href="/ask">💬 Ask Chat</a></li>
-          {% if enable_socratic %}<li><a href="/socratic">🎓 Socratic Tutor</a></li>{% endif %}
-          {% if enable_formalize %}<li><a href="/formalize">📐 Lean Formalizer</a></li>{% endif %}
-          <li><a href="/papers">📚 Papers</a></li>
-          <li><a href="/collections">📁 Collections</a></li>
-          <li><a href="/telemetry">📈 Telemetry</a></li>
+          <li><a href="/ask" {% if request.url.path.startswith("/ask") %}aria-current="page"{% endif %}>
+            <span class="nav-icon" aria-hidden="true">✦</span> Explore
+          </a></li>
+          {% if enable_socratic %}<li><a href="/socratic" {% if request.url.path.startswith("/socratic") %}aria-current="page"{% endif %}>
+            <span class="nav-icon" aria-hidden="true">∴</span> Guided proof
+          </a></li>{% endif %}
+          {% if enable_formalize %}<li><a href="/formalize" {% if request.url.path.startswith("/formalize") %}aria-current="page"{% endif %}>
+            <span class="nav-icon" aria-hidden="true">λ</span> Lean workspace
+          </a></li>{% endif %}
+          <li><a href="/papers" {% if request.url.path.startswith("/papers") %}aria-current="page"{% endif %}>
+            <span class="nav-icon" aria-hidden="true">▤</span> Library
+          </a></li>
+          <li><a href="/collections" {% if request.url.path.startswith("/collections") %}aria-current="page"{% endif %}>
+            <span class="nav-icon" aria-hidden="true">◫</span> Collections
+          </a></li>
         </ul>
       </nav>
-      <form class="upload-dropzone" method="post" action="/papers/upload?csrf_token={{ csrf_token }}"
-        enctype="multipart/form-data" aria-label="Upload a research PDF">
-        <input type="file" id="pdf-upload" name="file" accept=".pdf,application/pdf" required>
-        <label for="pdf-upload" class="drop-label">
-          <span class="drop-icon" aria-hidden="true">↑</span>
-          <span class="drop-text">Drop a research PDF here
-            <span class="drop-browse">or browse files</span>
-          </span>
-        </label>
-        <button type="submit" class="button upload-button">Upload →</button>
-      </form>
       <section class="recent-sessions" aria-label="Recent sessions">
-        <h2 class="sidebar-heading">Recent sessions</h2>
+        <h2 class="sidebar-heading">Conversations</h2>
         {% if (recent_socratic is defined and recent_socratic) or (recent_formalization is defined and
         recent_formalization) %}
         <ul class="recent-list">
           {% for session in (recent_socratic or []) %}
           <li>
             <a href="/socratic/{{ session.id }}">
-              <span class="recent-kind" aria-hidden="true">🎓</span>
+              <span class="recent-kind" aria-hidden="true">∴</span>
               <span class="recent-text">{{ session.statement[:42] }}{% if session.statement|length > 42 %}…{% endif
                 %}</span>
             </a>
@@ -61,7 +67,7 @@
           {% for session in (recent_formalization or []) %}
           <li>
             <a href="/formalize/{{ session.id }}">
-              <span class="recent-kind" aria-hidden="true">📐</span>
+              <span class="recent-kind" aria-hidden="true">λ</span>
               <span class="recent-text">{{ session.statement[:42] }}{% if session.statement|length > 42 %}…{% endif
                 %}</span>
             </a>
@@ -69,19 +75,63 @@
           {% endfor %}
         </ul>
         {% else %}
-        <p class="placeholder">Sessions you start will appear here.</p>
+        <p class="sidebar-empty">Your proof sessions will appear here.</p>
         {% endif %}
       </section>
+      <div class="sidebar-bottom">
+        <form class="upload-dropzone" method="post" action="/papers/upload?csrf_token={{ csrf_token }}"
+          enctype="multipart/form-data" aria-label="Upload a research PDF">
+          <input type="file" id="pdf-upload" name="file" accept=".pdf,application/pdf" required>
+          <label for="pdf-upload" class="drop-label">
+            <span class="drop-icon" aria-hidden="true">＋</span>
+            <span class="drop-text">Add a paper</span>
+          </label>
+          <button type="submit" class="button upload-button">Upload</button>
+        </form>
+        <a class="sidebar-utility" href="/telemetry">
+          <span aria-hidden="true">◌</span> Usage &amp; telemetry
+        </a>
+        <div class="local-profile">
+          <span class="profile-dot" aria-hidden="true"></span>
+          <span>
+            <strong>Local workspace</strong>
+            <small>Private to this machine</small>
+          </span>
+        </div>
+      </div>
     </aside>
     <main id="main" class="canvas-main">
+      <header class="conversation-topbar">
+        <button class="icon-button mobile-menu" type="button"
+                data-open-sidebar aria-label="Open navigation">☰</button>
+        <a class="topbar-title" href="/">paper <span>Math studio</span></a>
+        <button class="model-chip" type="button" data-open-inspector aria-controls="model-inspector">
+          <span class="status-dot status-ok" aria-hidden="true"></span>
+          {% if gui_ask_chain %}{{ gui_ask_chain[0] }}{% else %}Local model{% endif %}
+          <span aria-hidden="true">⌄</span>
+        </button>
+      </header>
       {% block content %}{% endblock %}
       <footer class="site-footer">
-        <p>paper-rag GUI · loopback-only · single-user · no auth (ADR-036)</p>
+        <p>Answers may be imperfect. Verify important mathematics.</p>
       </footer>
     </main>
-    <aside class="sidebar-right" aria-label="Inspector">
-      {% block inspector %}{% include "_inspector.html" %}{% endblock %}
+    <aside id="model-inspector" class="sidebar-right" aria-label="Conversation settings"
+           aria-hidden="true">
+      <div class="inspector-top">
+        <div>
+          <span class="eyebrow">Conversation</span>
+          <h2>Settings</h2>
+        </div>
+        <button class="icon-button" type="button" data-close-inspector
+                aria-label="Close settings">×</button>
+      </div>
+      <div class="inspector-scroll">
+        {% block inspector %}{% include "_inspector.html" %}{% endblock %}
+      </div>
     </aside>
+    <button class="page-scrim" type="button" data-close-overlays
+            aria-label="Close open panel"></button>
   </div>
 </body>
 

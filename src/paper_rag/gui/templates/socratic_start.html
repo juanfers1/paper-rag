@@ -2,26 +2,32 @@
 {% block title %}{{ title }}{% endblock %}
 {% block content %}
 <div class="canvas-content">
-  <header class="canvas-header">
-    <span class="mode-badge">Socratic Tutor</span>
-    <h1>Start a Socratic session</h1>
-  </header>
   {% if error %}<p class="alert alert-error">{{ error }}</p>{% endif %}
-  <section class="hero hero-compact">
-    <h2 class="hero-title">State the theorem. Earn the proof.</h2>
-    <p class="lede">Guarded N1–N4 hints that guide without giving the argument away.</p>
+  <section class="conversation-thread conversation-empty">
+    <div class="message-row assistant-message">
+      <div class="message-avatar" aria-hidden="true">∴</div>
+      <div class="message-content">
+        <p class="message-author">Proof guide</p>
+        <h1>What are you trying to prove?</h1>
+        <p>Share the statement and anything you’ve tried. I’ll give progressively stronger hints without revealing the proof too early.</p>
+      </div>
+    </div>
   </section>
-  <form id="socratic-start-form" class="input-dock" method="post" action="/socratic/start/preview">
+  <form id="socratic-start-form" class="chat-composer input-dock" method="post" action="/socratic/start/preview">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-    <label class="inspector-label" for="statement">Statement (theorem or proof goal)</label>
+    <label class="sr-only" for="statement">Statement or proof goal</label>
     <textarea id="statement" name="statement" rows="3" required
-              placeholder="e.g. Every compact metric space is sequentially compact">{{ statement or "" }}</textarea>
-    <label class="inspector-label" for="progress">Proof progress (optional)</label>
-    <textarea id="progress" name="progress" rows="2">{{ progress or "" }}</textarea>
-    <div class="dock-actions">
-      <a class="dock-upload" href="/socratic">← Back to sessions</a>
-      <span class="dock-hint">Collection is set in the inspector →</span>
-      <button type="submit" class="send-button">Preview cost →</button>
+              data-autogrow placeholder="State the theorem or proof goal…">{{ statement or "" }}</textarea>
+    <details class="composer-context">
+      <summary>Add what you’ve tried</summary>
+      <label class="sr-only" for="progress">Proof progress</label>
+      <textarea id="progress" name="progress" rows="2"
+                placeholder="Definitions, reductions, or approaches you have tried…">{{ progress or "" }}</textarea>
+    </details>
+    <div class="composer-tools">
+      <button class="composer-tool" type="button" data-open-inspector>☷ <span>Proof settings</span></button>
+      <span class="composer-privacy">Hints N1–N4</span>
+      <button type="submit" class="composer-send" aria-label="Start guided proof">↑</button>
     </div>
   </form>
 </div>
