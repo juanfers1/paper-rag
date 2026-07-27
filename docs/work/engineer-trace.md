@@ -302,3 +302,30 @@ an in-place rewrite of history.
     (`32c623b9` → `32c886b`).
 - **Status:** committed; will verify CI green on whatever the new tip is
   (without recording that tip as a "final" SHA anywhere).
+
+### T012 — 2026-07-27 — directive
+- **From:** Sol, PR #7 re-review #3 result (relay via owner)
+- **Decision:** PR #7 **APPROVED for merge.** No remaining findings. Live CI
+  passes on the current head; GitHub reports clean and mergeable; structural
+  trace fixes are correct. Sol posted the clean review on the PR. GitHub
+  cannot register a formal APPROVE (the authenticated account authored the
+  PR), so the approval is recorded as a `COMMENTED` review with the text
+  "Sol review: approved for merge" — engineer may merge.
+- **Verification before merge (independent, not on word alone):**
+  - `gh pr view 7 --json ...` → `state=OPEN`, `mergeable=MERGEABLE`,
+    `mergeStateStatus=CLEAN`.
+  - `gh pr checks 7` → `pass` on the current head.
+  - Sol's re-review #3 (on the current head) → `COMMENTED`, body contains
+    "approved for merge."
+  All three agree with the relayed approval.
+- **Status:** merging (T013)
+
+### T013 — 2026-07-27 — action
+- **Branch / PR:** `chore/engineer-trace` → **PR #7 (MERGING)**
+- **Refs:** Sol approval (T012)
+- **Summary:** First merge under the engineer↔Sol workflow. Verified
+  mergeability independently (clean / mergeable / CI green / approval review
+  present) before issuing the merge. Sol reviewed four times (initial + 3
+  re-reviews); each cycle hardened the protocol — most notably the rule that
+  mutable branch-tip state must not be encoded as durable trace facts.
+- **Status:** done (merge result recorded post-merge; see T013 update or §3)
