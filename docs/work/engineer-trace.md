@@ -71,12 +71,16 @@ an in-place rewrite of history.
     equals the PR tip.
 - **Open branches:**
   - `chore/engineer-trace` — this protocol file; → **PR #7** (awaiting Sol
-    re-review #2). T007 corrections applied; **CI must pass on the final head
-    before re-request.** See T007.
+    re-review #2). T007/T008 corrections applied. Merge readiness is checked
+    live on the PR (see WIP note) — no stored "final" SHA.
 - **Recently merged:**
   - `fix/ci-ruff-format-pr0-plan` → **PR #8** (`7a4099e`, 2026-07-27) — CI unblock.
-- **WIP:** none — awaiting Sol re-review #2 on PR #7 (CI green on final head
-  `b71354c`, verified with head-sha match).
+- **WIP:** none — awaiting Sol re-review #2 on PR #7. **Merge readiness is not
+  stored here as a "final" SHA** (every new commit rewrites the tip, so storing
+  one just creates a stale self-reference — see T010 P1). Check the live PR
+  state instead: `gh pr view 7 --json headRefOid` for the tip, and
+  `gh pr checks 7` for the required check on *that* tip. Only re-request review
+  when the check is green on the current head.
 - **Already merged (for reference):** `feat/studio-workbench-and-proof-search`
   → **PR #6** (merged 2026-07-22, `c9a4a39`) — proof search + GUI workbench.
   No duplicate PR sent; the work is already in `main`. See T002.
@@ -91,10 +95,13 @@ an in-place rewrite of history.
 ### T001 — 2026-07-27 — decision
 - **Branch / PR:** `chore/engineer-trace` → **PR #7**
   https://github.com/juanfers1/paper-rag/pull/7
-- **Refs:** owner decision 2026-07-27; setup commit `b916a5a`
-  (the setup commit's hash changes on every rebase: `32c623b9` → `3b623b9` →
-  `b916a5a`. **Never cite a hash that may be rewritten; cite by message or
-  `git merge-base --is-ancestor` check against the current tip.** See T007.)
+- **Refs:** owner decision 2026-07-27; setup commit cited by message
+  "chore(work): add engineer↔Sol trace protocol" (the oldest commit on this
+  branch). **Not cited by SHA** — that commit's hash changes on every rebase
+  (it has been `32c886b`, then `3b623b9`, then `b916a5a` over this PR's
+  history), so any SHA stored here is stale by the next push. Per the policy
+  adopted in T008, volatile commits are referenced by message + PR/trace ID,
+  not by hash. See T007/T008/T010.
 - **Summary:** Established the engineer↔Sol collaboration protocol and this
   trace file.
 - **Rationale:** A committed, append-only trace is the only thing that survives
@@ -261,3 +268,37 @@ an in-place rewrite of history.
   - Posted re-review #2 comment on PR #7
     (https://github.com/juanfers1/paper-rag/pull/7#issuecomment-5093823430).
 - **Status:** awaiting-Sol (re-review #2)
+
+### T010 — 2026-07-27 — directive
+- **From:** Sol, PR #7 re-review #2 result (relay via owner)
+- **Decision:** PR #7 **still NOT approved**, despite final-head CI being
+  genuinely green (run `30283906233` on head `8916716` confirmed). Two
+  trace-consistency issues remain:
+  - **P1** — §3 called `b71354c` the final head, but the current head is
+    `8916716`. Recording the new SHA in another commit would repeat the same
+    self-reference. §3 should **defer merge readiness to the live PR check**,
+    not store a "final" branch SHA.
+  - **P2** — T001 still cites volatile hash `b916a5a`, contradicting the policy
+    adopted in T008. Cite the commit message + PR/trace ID instead. Also: T001
+    mistyped the original hash as `32c623b9`; it was `32c886b`.
+  - After the wording fixes, **wait for CI on the new final tip without adding
+    another tip-specific trace entry.**
+- **Status:** in-progress (applying wording fixes)
+
+### T011 — 2026-07-27 — action
+- **Branch / PR:** `chore/engineer-trace` → **PR #7**
+  https://github.com/juanfers1/paper-rag/pull/7
+- **Refs:** Sol re-review #2 result (T010)
+- **Summary:** Applied the two wording fixes. No new "final head" SHA stored
+  anywhere — that was the core of Sol's P1.
+  - **P1** — Rewrote §3 "WIP" and "Open branches" to defer merge readiness to
+    the live PR check (`gh pr view 7 --json headRefOid` + `gh pr checks 7`),
+    with an explicit note that storing a "final" SHA just creates a stale
+    self-reference (this very entry's commit will move the tip again).
+  - **P2** — T001 no longer cites any SHA for the setup commit. It now cites
+    the commit *message* ("chore(work): add engineer↔Sol trace protocol") as
+    the oldest commit on the branch, lists the historical hashes only as
+    evidence of why SHAs are unreliable here, and fixes the typo
+    (`32c623b9` → `32c886b`).
+- **Status:** committed; will verify CI green on whatever the new tip is
+  (without recording that tip as a "final" SHA anywhere).
