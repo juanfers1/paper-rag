@@ -65,11 +65,12 @@ an in-place rewrite of history.
     formatting that CI flags — use `ruff format --check --preview .` to mirror
     CI (see T004 P3).
 - **Open branches:**
-  - `chore/engineer-trace` — this protocol file; → **PR #7** (awaiting Sol).
-    P1/P2 fixes applied; **blocked on P3** (CI red via `pr0-plan.md`).
-  - `fix/ci-ruff-format-pr0-plan` — CI unblock for `pr0-plan.md`; → **PR #8**
-    (awaiting Sol). Single-file, docs-only, formatting-only.
-- **WIP:** waiting on PR #8 to merge, then rebase PR #7 onto green `main`.
+  - `chore/engineer-trace` — this protocol file; → **PR #7** (awaiting Sol
+    re-review). All 3 findings closed; **CI green** (4m5s). Rebased onto green
+    `main` (`7a4099e`).
+- **Recently merged:**
+  - `fix/ci-ruff-format-pr0-plan` → **PR #8** (`7a4099e`, 2026-07-27) — CI unblock.
+- **WIP:** none (awaiting Sol re-review on PR #7).
 - **Already merged (for reference):** `feat/studio-workbench-and-proof-search`
   → **PR #6** (merged 2026-07-22, `c9a4a39`) — proof search + GUI workbench.
   No duplicate PR sent; the work is already in `main`. See T002.
@@ -154,19 +155,32 @@ an in-place rewrite of history.
 - **Status:** awaiting decision on P3 scope (ask Sol)
 
 ### T005 — 2026-07-27 — action
-- **Branch / PR:** `fix/ci-ruff-format-pr0-plan` → **PR #8**
-  https://github.com/juanfers1/paper-rag/pull/8
+- **Branch / PR:** `fix/ci-ruff-format-pr0-plan` → **PR #8 (MERGED)**
+  https://github.com/juanfers1/paper-rag/pull/8 — merge `7a4099e`
 - **Refs:** T004 P3; owner decision ("separate PR off main, then rebase");
   commit `e0f231d`
-- **Summary:** Resolves the P3 merge blocker. Created `fix/ci-ruff-format-pr0-plan`
+- **Summary:** Resolved the P3 merge blocker. Created `fix/ci-ruff-format-pr0-plan`
   off current `origin/main` (`c9a4a39`), applied
   `ruff format --preview docs/plans/pr0-plan.md` verbatim (no manual edits),
   opened PR #8. Diff is whitespace-only inside embedded Python code fences
   (aligned inline comments → single-space; blank lines between classes). No
-  semantic change to spec text.
-- **Rationale:** Owner/Sol chose to keep the fix out of the protocol PR (#7).
-  A separate docs-only PR keeps concerns clean and lets PR #7 rebase onto a
-  green `main` once #8 merges.
-- **Next:** after #8 merges and `main` is green, rebase PR #7 and re-request
-  Sol's review there.
-- **Status:** awaiting-Sol (PR #8)
+  semantic change to spec text. CI green (4m10s). Merged by owner.
+- **Status:** done
+
+### T006 — 2026-07-27 — action
+- **Branch / PR:** `chore/engineer-trace` → **PR #7** (re-requested)
+  https://github.com/juanfers1/paper-rag/pull/7
+- **Refs:** T005 (PR #8 merged); rebase onto `origin/main` `7a4099e`
+- **Summary:** Rebased PR #7 onto post-#8 green `main`. 6 commits, clean
+  replay, no merge commits. All three of Sol's findings now closed:
+  - P1 — hash corrected (`3b623b9`).
+  - P2 — test count platform-qualified (macOS 380/1-skip vs CI/Linux 381/0).
+  - P3 — merge blocker resolved via PR #8.
+- **Verification (2026-07-27):**
+  - Local plain `ruff format --check .` → 118 files already formatted (matches
+    CI's command). NOTE: `--preview` flags 29 more files but is **not** gated
+    by CI; only the plain command matters for the required check.
+  - `ruff check .` → All checks passed.
+  - `mypy` → 0 issues over 81 files.
+  - **CI on PR #7: pass (4m5s)** — required check now green.
+- **Status:** awaiting-Sol (re-review requested on PR #7)
