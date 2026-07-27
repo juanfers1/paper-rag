@@ -72,13 +72,28 @@ an in-place rewrite of history.
 - **Open branches:** intentionally not stored as a durable fact. Query live with
   `gh pr list --state open`; branch/PR state changes faster than this file.
 - **Recently merged:**
+  - `agent/forensic-remediation-roadmap` → **PR #11** (merged `497c940`,
+    2026-07-27) — the forensic remediation roadmap (25 cards, S01–S17).
   - `feat/chat-first-math-studio` → **PR #10** (merged `89134d7`,
-    2026-07-27) — conversation-first math interface.
+    2026-07-27) — conversation-first math studio.
   - `chore/engineer-trace` → **PR #7** (merged `be4674a`, 2026-07-27) — this
     protocol file. First merge under the engineer↔Sol workflow; went through 4
     Sol reviews.
   - `fix/ci-ruff-format-pr0-plan` → **PR #8** (`7a4099e`, 2026-07-27) — CI unblock.
 - **Latest completed directive:** chat-first math studio, merged in PR #10.
+- **Next directive (pending, conditional on three gates):** implement **S01
+  only** (emergency containment + honest defaults) from the now-merged roadmap
+  (PR #11). S01 is **unauthorized** until **all three** of these hold:
+  (a) PR #11 was approved — **done**; (b) PR #11 was **owner-merged** —
+  **done** (`497c940`); (c) an **explicit S01-only directive** is received
+  from the owner/Sol — **NOT YET issued.** Until (c), do not start S01.
+- **Release posture (per the merged roadmap, will be enforced by S01):**
+  - **NO-GO for remote RAG generation** over the shared index; re-enable only
+    after S03+S04+S07+S08+S09B+S10.
+  - **NO-GO for host Lean execution**; re-enable only after S02B+S05+S06+S07.
+  - **NO-GO for untrusted PDF ingestion**; re-enable only after
+    S11+S12A+S12B.
+  A public collection selection can currently retrieve private text.
 - **Merge readiness policy (stands):** never store a "final" branch SHA in
   this file. For any future PR, check live: `gh pr view <n> --json
   headRefOid,mergeable,mergeStateStatus` for the tip + mergeability, and
@@ -367,3 +382,95 @@ None. Q1 was resolved by Sol's approval and the merge of PR #7.
   trace (local ruff 0.15.22 compatibility check for CI's 0.16.0 behavior).
 - **Status:** done locally; merge readiness remains the live PR #9 checks on
   whatever head is current after push, per §3 policy.
+
+### T016 — 2026-07-27 — directive
+- **From:** Sol, via owner (relay)
+- **Refs:** PR #11 `agent/forensic-remediation-roadmap`
+- **Summary:** Sol created the **forensic remediation roadmap** as PR #11 — a
+  single-file plan (`docs/plans/forensic-remediation-roadmap.md`) dividing the
+  July 2026 forensic audit remediation into **25 focused PR cards (S01–S17)**
+  across six blocks (containment; data/proof boundaries;
+  concurrency/providers/spend/consent; browser/ingestion; async chat/workflows;
+  UI correctness/a11y/perf). Each card specifies scope, dependencies, required
+  adversarial tests, objective merge gate, non-goals, and a copy-ready GLM
+  prompt.
+- **Decision / constraints from Sol:**
+  1. PR #11's live review/merge state is **not stored here** (a stored head SHA
+     goes stale and contradicts §3's no-volatile-SHA policy — see T018 P1[2]).
+     Check live: `gh pr view 11` and `gh pr checks 11`.
+  2. **S01 is authorized only after all three gates:** (a) PR #11 approved,
+     (b) PR #11 **owner-merged**, and (c) an **explicit S01-only directive**
+     received. The roadmap dependency is `plan merged`, not merely reviewed;
+     one-card-at-a-time is an unnumbered program constraint, not roadmap rule 1.
+  3. Roadmap rule #10: **GLM must not merge; Sol/Codex reviews and the owner
+     merges.** (An owner can direct a merge, as happened for PR #11 in T018 —
+     that is the owner exercising their own rule-10 authority, not GLM merging.)
+- **Release posture (from the reviewed roadmap):** currently **NO-GO** for
+  remote RAG generation over the shared index, for any model-generated Lean on
+  the host, **and for untrusted PDF ingestion**. A public collection selection
+  can retrieve private text today. Re-enable gates: remote RAG after
+  S03+S04+S07+S08+S09B+S10; Lean after S02B+S05+S06+S07; PDF ingestion after
+  S11+S12A+S12B. S01 also disables untrusted PDF ingestion.
+- **Status:** superseded by T018 (PR #11 merged by owner).
+
+### T017 — 2026-07-27 — action
+- **Branch / PR:** `chore/trace-roadmap-directive` (this entry)
+- **Refs:** T016; PR #11
+- **Summary:** Before logging the directive, I read the full roadmap and
+  independently verified the factual premises its authority rests on (this is
+  sanity-checking the plan I will implement from, not starting S01):
+  - **Cited ADRs exist:** 001, 011, 033, 036, 037, 039, 040 — all present in
+    `docs/adr/`.
+  - **KaTeX CDN claim (S11, ADR-036 violation) — CONFIRMED.** `base.html`
+    loads 3 resources from `cdn.jsdelivr.net/npm/katex@...` (CSS + JS + auto-
+    render). ADR-036/runbook promise offline/local assets. Real violation.
+  - **Dependency-drift claim (S02A, ADR-011) — CONFIRMED.** Every dev dep is
+    an open `>=` lower bound (`ruff>=0.5`, `mypy>=1.11`, …); **no lock file**
+    is tracked. This is the exact drift that made CI pull ruff 0.16.0 vs my
+    local 0.15.22 during PR #7.
+  - **Shared-SQLite-connection claim (S07) — CONFIRMED.** `_build_deps`
+    creates one `Database(db_path, check_same_thread=False)`; `database.connect()`
+    is called across browse/formalize/ask handler paths sharing that object.
+  - Roadmap reserves 11 ADRs (041–051) and 7 migrations (0007–0013); applied
+    migrations 0001–0006 stay byte-identical.
+- **Conclusion:** the roadmap's premises are sound on the points I can verify
+  from the codebase. No factual objections to flag before the owner merges
+  PR #11. I have not started S01. **S01 requires all three gates** (PR #11
+  approved — done; owner-merged — done; explicit S01-only directive — not
+  yet issued); see T016/T018. Until the third gate is received, S01 stays
+  unauthorized.
+- **Status:** done (verification recorded)
+
+### T018 — 2026-07-27 — directive + action
+- **From:** owner, via relay; Sol review on PR #12
+- **Refs:** PR #11 merge; PR #12 corrections (T016/T017 wording)
+- **Events:**
+  1. **Owner directed merge of PR #11.** I verified independently before
+     acting and found PR #11 was **already merged by the owner** (merge
+     commit `497c940` on `main`; the branch had advanced beforehand with a
+     "close roadmap security review gaps" commit). My merge action was
+     therefore moot — the owner exercised their rule-10 authority directly.
+     Roadmap file is now on `main`
+     (`docs/plans/forensic-remediation-roadmap.md`). Live branch/check state
+     for PR #11 is **not stored here** — query `gh pr view 11` /
+     `gh pr checks 11`.
+  2. **Sol posted five required corrections on PR #12** (the trace-only
+     bookkeeping). All are trace-wording fixes; I applied each to T016/T017
+     and §3:
+     - **P1[1]** — "after approval" → require all **three gates** (approved +
+       owner-merged + explicit S01-only directive) before S01. Roadmap
+       dependency is `plan merged`, not merely reviewed.
+     - **P1[2]** — removed any stored PR #11 branch-head SHA and CI snapshot.
+       They contradict §3's no-volatile-SHA policy and go stale. T016 points
+       to `gh pr view 11` / `gh pr checks 11` for live state.
+     - **P1[3]** — updated release posture: S01 also disables untrusted PDF
+       ingestion; remote RAG gates through S03+S04+S07+S08+S09B+S10; Lean
+       through S02B+S05+S06+S07; PDF through S11+S12A+S12B.
+     - **P2[4]** — fixed rule/role wording: one-card-at-a-time is an
+       **unnumbered program constraint**, not roadmap rule 1; rule 10 is
+       "Sol/Codex reviews and the owner merges" (not "owner/Sol merge").
+     - **P2[5]** — removed the volatile "~1267 lines" line-count detail from
+       T016; no durable trace value and it drifts.
+- **Status:** corrections applied; PR #12 rebased onto merged `main`; will
+  verify final-head CI before re-requesting Sol. **S01 remains unauthorized**
+  — gate (c), the explicit S01-only directive, has not been issued.
