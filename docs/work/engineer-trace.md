@@ -84,12 +84,14 @@ an in-place rewrite of history.
     Sol reviews.
   - `fix/ci-ruff-format-pr0-plan` → **PR #8** (`7a4099e`, 2026-07-27) — CI unblock.
 - **Latest completed directive:** roadmap (PR #11) merged; trace bookkeeping
-  (PR #12) merged.
-- **Next directive (pending, conditional on three gates):** implement **S01
-  only** (emergency containment + honest defaults) from the merged roadmap.
-  S01 gate status: (a) PR #11 approved — **done**; (b) PR #11 owner-merged —
-  **done**; (c) explicit S01-only directive — **NOT yet issued**. Until (c),
-  S01 is **unauthorized** and I am idle.
+  (PR #12) merged; **S01 directive issued** (Sol/Codex, see T020).
+- **Next directive (authorized):** implement **S01 only** (emergency
+  containment + honest defaults) from the merged roadmap. **All three S01
+  gates are satisfied** — (a) PR #11 approved — done; (b) PR #11 owner-merged
+  — done; (c) explicit S01-only directive — **done, issued by Sol/Codex**
+  (T020). S01 is **authorized**; begin immediately after corrected PR #13 is
+  owner-merged, branching from latest green `main`. No further authorization
+  required.
 - **Release posture (per the merged roadmap, will be enforced by S01):**
   - **NO-GO for remote RAG generation** over the shared index; re-enable only
     after S03+S04+S07+S08+S09B+S10.
@@ -491,6 +493,58 @@ None. Q1 was resolved by Sol's approval and the merge of PR #7.
 - **S01 gate status after this merge:**
   - (a) PR #11 approved — done
   - (b) PR #11 owner-merged — done (`497c940`)
-  - (c) explicit S01-only directive — **NOT yet issued**
-  S01 remains **unauthorized**. I am idle until gate (c).
-- **Status:** done
+  - (c) explicit S01-only directive — **NOT yet issued at this point**
+  (status accurate as of T019; gate (c) was subsequently issued — see T020.)
+- **Status:** done (superseded re: gate (c) by T020)
+
+### T020 — 2026-07-27 — directive
+- **From:** Sol/Codex, on PR #13 (relay via owner)
+- **Refs:** PR #13 review comment; this entry
+- **Summary:** **Gate (c) ISSUED — S01 is authorized.** Sol/Codex reviewed
+  PR #13 (the post-merge bookkeeping) and posted the **explicit S01-only
+  directive** unconditionally, while also noting that a *conditional* explicit
+  S01-only directive had already been present in the PR #12 approval comment
+  and became active when the owner merged PR #12. Either way, gate (c) is
+  satisfied.
+- **Decision (verbatim scope, from Sol):**
+  Implement **only S01 — Emergency containment and honest defaults** from
+  `docs/plans/forensic-remediation-roadmap.md`. Begin after corrected PR #13
+  is owner-merged: branch from latest green `main`, then:
+  1. Reproduce the S01 defects with deterministic failing tests first.
+  2. Add fail-closed gates proving: zero remote-provider sends for every
+     unscoped remote-RAG request; zero real Lean process launches while
+     confined execution is disabled/unavailable; zero request-body bytes
+     read and zero parser launches for untrusted PDF ingestion while gated.
+  3. Preserve bounded fakes and unaffected local-only paths.
+  4. Make local/remote-processing UI language truthful.
+  5. Document the exact remote-RAG, Lean, and PDF exit conditions; lift none
+     in S01.
+  6. Add required security/concurrency CI sentinels and run all global
+     roadmap checks.
+  7. Do not implement S02 or later-card work. One ready S01 PR for Sol/Codex
+     review. **GLM must not merge.**
+- **Authorization status:** no further S01 authorization is required after
+  corrected PR #13 is owner-merged. Remote RAG, host Lean, and untrusted PDF
+  ingestion remain **NO-GO** until their roadmap exit chains pass.
+- **Status:** directive received; PR #13 wording corrected (T021); S01
+  implementation begins after PR #13 merge.
+
+### T021 — 2026-07-27 — action
+- **Branch / PR:** `chore/trace-pr12-merged` → **PR #13**
+- **Refs:** T020 (gate (c) directive); PR #13 review
+- **Summary:** Applied the P1 correction Sol required on PR #13: removed the
+  stale "gate (c) not yet issued / S01 unauthorized" wording and replaced it
+  with the authorized state. Touched:
+  - **§3** — "Next directive" now reads S01 **authorized**, all three gates
+    done, begin after PR #13 merge, no further authorization.
+  - **T019** — kept its historical accuracy (gate (c) was indeed not yet
+    issued at that moment) but added a one-line forward-pointer to T020 and
+    marked its status superseded re: gate (c). Did not rewrite history.
+  - **T020** (new) — the authoritative record of gate (c) issued + the full
+    verbatim S01 scope.
+  - **PR #13 body** — rewritten to the authorized state (see push).
+- **Rule honored:** no branch-head SHA stored. Live PR #13 state via
+  `gh pr view 13` / `gh pr checks 13`.
+- **Status:** corrections committed; will verify CI on the new live tip, then
+  await owner merge. **Do not start S01 until PR #13 is owner-merged** (Sol's
+  directive gated implementation on the corrected PR #13 merging first).
