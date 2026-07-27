@@ -69,18 +69,20 @@ an in-place rewrite of history.
     0.15.22 does **not** prove CI (0.16.0) will pass. The reliable check is the
     CI run itself; do not claim green without a completed run whose head sha
     equals the PR tip.
-- **Open branches:**
-  - `chore/engineer-trace` — this protocol file; → **PR #7** (awaiting Sol
-    re-review #2). T007/T008 corrections applied. Merge readiness is checked
-    live on the PR (see WIP note) — no stored "final" SHA.
+- **Open branches:** none.
 - **Recently merged:**
+  - `chore/engineer-trace` → **PR #7** (merged `be4674a`, 2026-07-27) — this
+    protocol file. First merge under the engineer↔Sol workflow; went through 4
+    Sol reviews.
   - `fix/ci-ruff-format-pr0-plan` → **PR #8** (`7a4099e`, 2026-07-27) — CI unblock.
-- **WIP:** none — awaiting Sol re-review #2 on PR #7. **Merge readiness is not
-  stored here as a "final" SHA** (every new commit rewrites the tip, so storing
-  one just creates a stale self-reference — see T010 P1). Check the live PR
-  state instead: `gh pr view 7 --json headRefOid` for the tip, and
-  `gh pr checks 7` for the required check on *that* tip. Only re-request review
-  when the check is green on the current head.
+- **WIP:** none. Protocol is in place on `main`; awaiting Sol's first work
+  directive.
+- **Merge readiness policy (stands):** never store a "final" branch SHA in
+  this file. For any future PR, check live: `gh pr view <n> --json
+  headRefOid,mergeable,mergeStateStatus` for the tip + mergeability, and
+  `gh pr checks <n>` for the required check on *that* tip. Only re-request
+  review when the check is green on the current head, and only merge when
+  approved + clean + mergeable (verified independently, not on word alone).
 - **Already merged (for reference):** `feat/studio-workbench-and-proof-search`
   → **PR #6** (merged 2026-07-22, `c9a4a39`) — proof search + GUI workbench.
   No duplicate PR sent; the work is already in `main`. See T002.
@@ -321,11 +323,14 @@ an in-place rewrite of history.
 - **Status:** merging (T013)
 
 ### T013 — 2026-07-27 — action
-- **Branch / PR:** `chore/engineer-trace` → **PR #7 (MERGING)**
+- **Branch / PR:** `chore/engineer-trace` → **PR #7 (MERGED)**
+  Merge commit `be4674a` on `main`, 2026-07-27.
 - **Refs:** Sol approval (T012)
 - **Summary:** First merge under the engineer↔Sol workflow. Verified
-  mergeability independently (clean / mergeable / CI green / approval review
-  present) before issuing the merge. Sol reviewed four times (initial + 3
-  re-reviews); each cycle hardened the protocol — most notably the rule that
-  mutable branch-tip state must not be encoded as durable trace facts.
-- **Status:** done (merge result recorded post-merge; see T013 update or §3)
+  mergeability independently (clean / mergeable / CI green on the final tip /
+  approval review present) before issuing the merge — including re-verifying
+  CI green on the tip that the pre-merge trace commit itself had just created.
+  Sol reviewed four times (initial + 3 re-reviews); each cycle hardened the
+  protocol — most notably the rule that mutable branch-tip state must not be
+  encoded as durable trace facts.
+- **Status:** done
