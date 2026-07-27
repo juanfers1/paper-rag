@@ -72,14 +72,15 @@ an in-place rewrite of history.
 ## 5. Log
 
 ### T001 — 2026-07-27 — decision
-- **Branch / PR:** `chore/engineer-trace` → PR #1 (to open)
-- **Refs:** owner decision 2026-07-27
+- **Branch / PR:** `chore/engineer-trace` → **PR #7**
+  https://github.com/juanfers1/paper-rag/pull/7
+- **Refs:** owner decision 2026-07-27; commit `32c886b`
 - **Summary:** Established the engineer↔Sol collaboration protocol and this
   trace file.
 - **Rationale:** A committed, append-only trace is the only thing that survives
   across PRs **and** any communication outside a PR. Owner confirmed: commit on
   `chore/engineer-trace` and open it as PR #1 for Sol to bless the protocol.
-- **Status:** awaiting-Sol (PR #1)
+- **Status:** awaiting-Sol (PR #7)
 
 ### T002 — 2026-07-27 — action
 - **Branch / PR:** `feat/studio-workbench-and-proof-search` → PR #2 (to open)
