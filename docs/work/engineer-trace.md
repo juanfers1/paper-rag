@@ -54,13 +54,13 @@ an in-place rewrite of history.
 ## 3. Current state
 
 - **Repo:** paper-rag (local RAG over papers; PR-0…PR-5 delivered).
-- **Last known good (platform-qualified, verified 2026-07-27 on
-  `origin/main` `7a4099e`):**
-  - **CI / Linux (`ubuntu-latest`), ruff 0.16.0:** pytest **381 passed,
+- **Last known good (platform-qualified, verified 2026-07-27 on PR #10,
+  merged to `main` as `89134d7`):**
+  - **CI / Linux (`ubuntu-latest`), ruff 0.16.0:** pytest **382 passed,
     0 skipped** (the `RLIMIT_AS` test runs on Linux); `ruff check .` clean;
-    `ruff format --check .` clean (plain command, no `--preview`);
-    `mypy` clean.
-  - **Local macOS (this engineer's host), ruff 0.15.22:** pytest **380 passed,
+    `ruff format --check .` clean (plain command, no `--preview`, 191 files);
+    `mypy` clean over 81 source files.
+  - **Local macOS (this engineer's host), ruff 0.15.22:** pytest **381 passed,
     1 skipped** (skip = `tests/test_lean_sandbox.py:316`, Linux-only);
     `ruff check .` clean; `ruff format --check .` clean; `mypy` 0 issues over
     81 files.
@@ -69,14 +69,16 @@ an in-place rewrite of history.
     0.15.22 does **not** prove CI (0.16.0) will pass. The reliable check is the
     CI run itself; do not claim green without a completed run whose head sha
     equals the PR tip.
-- **Open branches:** none.
+- **Open branches:** intentionally not stored as a durable fact. Query live with
+  `gh pr list --state open`; branch/PR state changes faster than this file.
 - **Recently merged:**
+  - `feat/chat-first-math-studio` → **PR #10** (merged `89134d7`,
+    2026-07-27) — conversation-first math interface.
   - `chore/engineer-trace` → **PR #7** (merged `be4674a`, 2026-07-27) — this
     protocol file. First merge under the engineer↔Sol workflow; went through 4
     Sol reviews.
   - `fix/ci-ruff-format-pr0-plan` → **PR #8** (`7a4099e`, 2026-07-27) — CI unblock.
-- **WIP:** none. Protocol is in place on `main`; awaiting Sol's first work
-  directive.
+- **Latest completed directive:** chat-first math studio, merged in PR #10.
 - **Merge readiness policy (stands):** never store a "final" branch SHA in
   this file. For any future PR, check live: `gh pr view <n> --json
   headRefOid,mergeable,mergeStateStatus` for the tip + mergeability, and
@@ -86,11 +88,11 @@ an in-place rewrite of history.
 - **Already merged (for reference):** `feat/studio-workbench-and-proof-search`
   → **PR #6** (merged 2026-07-22, `c9a4a39`) — proof search + GUI workbench.
   No duplicate PR sent; the work is already in `main`. See T002.
-- **Blocked on:** Sol approving PR #7 (protocol) and giving first directive.
+- **Blocked on:** none recorded. Check live PR state before starting work.
 
 ## 4. Open questions for Sol
 
-- `[FOR SOL]` Q1 (PR #7) — Confirm the tracing protocol and this file location.
+None. Q1 was resolved by Sol's approval and the merge of PR #7.
 
 ## 5. Log
 
@@ -334,3 +336,34 @@ an in-place rewrite of history.
   protocol — most notably the rule that mutable branch-tip state must not be
   encoded as durable trace facts.
 - **Status:** done
+
+### T014 — 2026-07-27 — directive
+- **Branch / PR:** `chore/trace-post-merge-update` → **PR #9**
+  https://github.com/juanfers1/paper-rag/pull/9
+- **Refs:** owner directive after PR #10 merged; review findings on PR #9
+- **Summary:** Repair PR #9 before merge. Its post-PR-7 bookkeeping still
+  claimed that work was blocked on PR #7 approval, left Q1 open after that
+  approval, and said the workflow awaited its first directive even though the
+  chat-first work had subsequently completed in PR #10.
+- **Decision:** Rebase PR #9 onto current `main`; update §3 with PR #10 and its
+  verified checks; resolve the obsolete blocker and question; stop persisting
+  open-branch state as prose and defer it to the live GitHub query.
+- **Status:** done (implemented in T015)
+
+### T015 — 2026-07-27 — action
+- **Branch / PR:** `chore/trace-post-merge-update` → **PR #9**
+  https://github.com/juanfers1/paper-rag/pull/9
+- **Refs:** T014; PR #10 merge and successful CI run
+- **Summary:** Rebased PR #9 onto current `main` and corrected every stale
+  current-state claim identified in review:
+  - §3 now records merged PR #10 and its verified Linux/local results.
+  - Open-branch state defers to `gh pr list --state open` instead of freezing a
+    fast-changing fact in the trace.
+  - The obsolete PR #7 blocker is removed and Q1 is marked resolved.
+  - The first post-protocol directive is recorded as completed by PR #10.
+- **Local validation after rebase:** pytest **381 passed, 1 skipped**; ruff
+  check clean; ruff format check clean (**118 files**); mypy clean over
+  **81 source files**; targeted Markdown preview-format check clean for this
+  trace (local ruff 0.15.22 compatibility check for CI's 0.16.0 behavior).
+- **Status:** done locally; merge readiness remains the live PR #9 checks on
+  whatever head is current after push, per §3 policy.
