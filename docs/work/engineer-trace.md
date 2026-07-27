@@ -72,6 +72,9 @@ an in-place rewrite of history.
 - **Open branches:** intentionally not stored as a durable fact. Query live with
   `gh pr list --state open`; branch/PR state changes faster than this file.
 - **Recently merged:**
+  - `chore/trace-roadmap-directive` → **PR #12** (merged `35e9dc5`,
+    2026-07-27) — roadmap-directive trace bookkeeping (T016–T019). Two
+    re-review cycles; both P1 contradictions closed before approval.
   - `agent/forensic-remediation-roadmap` → **PR #11** (merged `497c940`,
     2026-07-27) — the forensic remediation roadmap (25 cards, S01–S17).
   - `feat/chat-first-math-studio` → **PR #10** (merged `89134d7`,
@@ -80,13 +83,13 @@ an in-place rewrite of history.
     protocol file. First merge under the engineer↔Sol workflow; went through 4
     Sol reviews.
   - `fix/ci-ruff-format-pr0-plan` → **PR #8** (`7a4099e`, 2026-07-27) — CI unblock.
-- **Latest completed directive:** chat-first math studio, merged in PR #10.
+- **Latest completed directive:** roadmap (PR #11) merged; trace bookkeeping
+  (PR #12) merged.
 - **Next directive (pending, conditional on three gates):** implement **S01
-  only** (emergency containment + honest defaults) from the now-merged roadmap
-  (PR #11). S01 is **unauthorized** until **all three** of these hold:
-  (a) PR #11 was approved — **done**; (b) PR #11 was **owner-merged** —
-  **done** (`497c940`); (c) an **explicit S01-only directive** is received
-  from the owner/Sol — **NOT YET issued.** Until (c), do not start S01.
+  only** (emergency containment + honest defaults) from the merged roadmap.
+  S01 gate status: (a) PR #11 approved — **done**; (b) PR #11 owner-merged —
+  **done**; (c) explicit S01-only directive — **NOT yet issued**. Until (c),
+  S01 is **unauthorized** and I am idle.
 - **Release posture (per the merged roadmap, will be enforced by S01):**
   - **NO-GO for remote RAG generation** over the shared index; re-enable only
     after S03+S04+S07+S08+S09B+S10.
@@ -474,3 +477,20 @@ None. Q1 was resolved by Sol's approval and the merge of PR #7.
 - **Status:** corrections applied; PR #12 rebased onto merged `main`; will
   verify final-head CI before re-requesting Sol. **S01 remains unauthorized**
   — gate (c), the explicit S01-only directive, has not been issued.
+
+### T019 — 2026-07-27 — action
+- **Branch / PR:** `chore/trace-roadmap-directive` → **PR #12 (MERGED)**
+  Merge commit `35e9dc5` on `main`.
+- **Refs:** Sol re-review #2 approval; owner merge per roadmap rule #10
+- **Summary:** PR #12 (trace-only roadmap-directive bookkeeping) approved by
+  Sol after two re-review cycles, then **merged by the owner** — not by GLM,
+  per rule #10. Before recording the approval, I verified independently:
+  Sol's approval comment present ("APPROVED FOR OWNER MERGE — no findings"),
+  PR state `MERGED`, and `main` advanced. My merge action was moot; the owner
+  exercised rule-10 authority directly, as with PR #11.
+- **S01 gate status after this merge:**
+  - (a) PR #11 approved — done
+  - (b) PR #11 owner-merged — done (`497c940`)
+  - (c) explicit S01-only directive — **NOT yet issued**
+  S01 remains **unauthorized**. I am idle until gate (c).
+- **Status:** done
