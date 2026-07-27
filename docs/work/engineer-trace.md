@@ -79,6 +79,11 @@ an in-place rewrite of history.
     Sol reviews.
   - `fix/ci-ruff-format-pr0-plan` → **PR #8** (`7a4099e`, 2026-07-27) — CI unblock.
 - **Latest completed directive:** chat-first math studio, merged in PR #10.
+- **Next directive (pending):** the **forensic remediation roadmap** (PR #11,
+  `agent/forensic-remediation-roadmap`, awaiting owner/Sol merge). After
+  approval, implement **S01 only** (emergency containment + honest defaults).
+  See T016–T017. Release posture is NO-GO for remote RAG and host Lean until
+  the named exit-gate cards pass.
 - **Merge readiness policy (stands):** never store a "final" branch SHA in
   this file. For any future PR, check live: `gh pr view <n> --json
   headRefOid,mergeable,mergeStateStatus` for the tip + mergeability, and
@@ -367,3 +372,54 @@ None. Q1 was resolved by Sol's approval and the merge of PR #7.
   trace (local ruff 0.15.22 compatibility check for CI's 0.16.0 behavior).
 - **Status:** done locally; merge readiness remains the live PR #9 checks on
   whatever head is current after push, per §3 policy.
+
+### T016 — 2026-07-27 — directive
+- **From:** Sol, via owner (relay)
+- **Refs:** PR #11 `agent/forensic-remediation-roadmap` (NOT yet approved)
+- **Summary:** Sol created the **forensic remediation roadmap** as PR #11 — a
+  single-file plan (`docs/plans/forensic-remediation-roadmap.md`, ~1267 lines)
+  dividing the July 2026 forensic audit remediation into **25 focused PR cards
+  (S01–S17)** across six blocks (containment; data/proof boundaries;
+  concurrency/providers/spend/consent; browser/ingestion; async chat/workflows;
+  UI correctness/a11y/perf). Each card specifies scope, dependencies, required
+  adversarial tests, objective merge gate, non-goals, and a copy-ready GLM
+  prompt.
+- **Decision / constraints from Sol:**
+  1. PR #11 is **ready (not draft), mergeable, CI green on head `26de8a1`**, but
+     Sol did **not** merge it and did **not** begin implementation.
+  2. **After roadmap approval, start with S01 only.** (One card at a time is
+     also roadmap rule #1: "GLM receives one PR card at a time. It must not
+     implement later cards early.")
+  3. Roadmap rule #10: GLM must not merge; Sol reviews, owner merges.
+- **Release posture (from the roadmap):** currently **NO-GO** for every remote
+  RAG generation over the shared index and for any model-generated Lean on the
+  host. A public collection selection can retrieve private text today. Remote
+  RAG is re-enable-eligible only after S03+S04+S07; Lean only after
+  S02B+S05+S06+S07.
+- **Status:** awaiting owner/Sol to merge PR #11, then S01 directive.
+
+### T017 — 2026-07-27 — action
+- **Branch / PR:** `chore/trace-roadmap-directive` (this entry)
+- **Refs:** T016; PR #11
+- **Summary:** Before logging the directive, I read the full roadmap and
+  independently verified the factual premises its authority rests on (this is
+  sanity-checking the plan I will implement from, not starting S01):
+  - **Cited ADRs exist:** 001, 011, 033, 036, 037, 039, 040 — all present in
+    `docs/adr/`.
+  - **KaTeX CDN claim (S11, ADR-036 violation) — CONFIRMED.** `base.html`
+    loads 3 resources from `cdn.jsdelivr.net/npm/katex@...` (CSS + JS + auto-
+    render). ADR-036/runbook promise offline/local assets. Real violation.
+  - **Dependency-drift claim (S02A, ADR-011) — CONFIRMED.** Every dev dep is
+    an open `>=` lower bound (`ruff>=0.5`, `mypy>=1.11`, …); **no lock file**
+    is tracked. This is the exact drift that made CI pull ruff 0.16.0 vs my
+    local 0.15.22 during PR #7.
+  - **Shared-SQLite-connection claim (S07) — CONFIRMED.** `_build_deps`
+    creates one `Database(db_path, check_same_thread=False)`; `database.connect()`
+    is called across browse/formalize/ask handler paths sharing that object.
+  - Roadmap reserves 11 ADRs (041–051) and 7 migrations (0007–0013); applied
+    migrations 0001–0006 stay byte-identical.
+- **Conclusion:** the roadmap's premises are sound on the points I can verify
+  from the codebase. No factual objections to flag before the owner merges
+  PR #11. I have not started S01 and will not until the roadmap is approved
+  and I receive the S01 directive.
+- **Status:** done (verification recorded)
