@@ -2,11 +2,6 @@
 {% block title %}{{ title }}{% endblock %}
 {% block content %}
 <div class="canvas-content">
-  <header class="canvas-header">
-    <span class="mode-badge">Lean Formalizer</span>
-    <h1>Formalization session</h1>
-  </header>
-  <p class="lede"><code>{{ session.session_id }}</code></p>
   {% if error %}<p class="alert alert-error">{{ error }}</p>{% endif %}
   {% if session.error_code %}
   <div class="alert alert-error">
@@ -15,39 +10,57 @@
   </div>
   {% endif %}
 
-  <section class="card">
-    <dl class="provenance">
-      <dt>Status</dt><dd><span class="badge badge-project">{{ session.status }}</span></dd>
-      <dt>Statement</dt><dd>{{ session.statement_text }}</dd>
-      <dt>Collection</dt><dd>{{ session.collection }}</dd>
-      {% if session.toolchain_id %}<dt>Toolchain</dt><dd><code>{{ session.toolchain_id }}</code></dd>{% endif %}
-    </dl>
+  <section class="conversation-thread formalization-thread">
+    <div class="message-row user-message">
+      <div class="message-content">{{ session.statement_text }}</div>
+      <div class="message-avatar" aria-hidden="true">You</div>
+    </div>
+    <div class="workflow-strip" aria-label="Formalization progress">
+      <span class="workflow-step is-complete">1 <b>Interpret</b></span>
+      <span class="workflow-line"></span>
+      <span class="workflow-step {% if session.generated_statement %}is-complete{% elif session.interpretation %}is-active{% endif %}">2 <b>State</b></span>
+      <span class="workflow-line"></span>
+      <span class="workflow-step {% if session.status == 'STATEMENT_ELABORATED' %}is-complete{% elif session.generated_statement %}is-active{% endif %}">3 <b>Verify</b></span>
+    </div>
   </section>
 
   {% if session.interpretation %}
-  <section class="card">
-    <h2>Interpretation</h2>
-    <pre>{{ session.interpretation | tojson(indent=2) }}</pre>
+  <section class="message-row assistant-message">
+    <div class="message-avatar" aria-hidden="true">λ</div>
+    <div class="message-content">
+      <p class="message-author">Lean workspace</p>
+      <h2>Here’s how I understand the statement</h2>
+      <div class="structured-response">
+        {% if session.interpretation.informal_statement %}<p>{{ session.interpretation.informal_statement }}</p>{% endif %}
+        {% if session.interpretation.hypotheses %}
+        <h3>Hypotheses</h3>
+        <ul>{% for hypothesis in session.interpretation.hypotheses %}<li>{{ hypothesis }}</li>{% endfor %}</ul>
+        {% endif %}
+        {% if session.interpretation.conclusion %}<h3>Conclusion</h3><p>{{ session.interpretation.conclusion }}</p>{% endif %}
+      </div>
     {% if session.status == "INTERPRETATION_PROPOSED" %}
-    <details>
-      <summary>Confirm interpretation (ADR-034 mandatory)</summary>
-      <p class="placeholder">Optional: paste an edited interpretation JSON to override the proposal.</p>
+      <div class="response-actions">
       <form method="post" action="/formalize/{{ session.session_id }}/confirm">
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-        <p>
+          <details>
+            <summary>Edit interpretation</summary>
           <label for="edit_json">Edited interpretation JSON (optional)</label>
           <textarea id="edit_json" name="edit_json" rows="6"></textarea>
-        </p>
-        <button type="submit" class="button-primary">Confirm interpretation →</button>
+          </details>
+          <button type="submit" class="button-primary">Confirm meaning</button>
       </form>
-    </details>
+      </div>
     {% endif %}
+    </div>
   </section>
   {% endif %}
 
   {% if session.generated_statement %}
-  <section class="card">
-    <h2>Generated Lean statement</h2>
+  <section class="message-row assistant-message">
+    <div class="message-avatar" aria-hidden="true">λ</div>
+    <div class="message-content">
+    <p class="message-author">Lean workspace</p>
+    <h2>Lean statement</h2>
     <pre class="lean-code"><code>{{ session.generated_statement.lean_source | lean_highlight }}</code></pre>
     {% if session.status in ["STATEMENT_GENERATED", "STATEMENT_ELABORATED"] %}
     <div style="margin-top: 1rem; display: flex; gap: 0.75rem; align-items: center;">
@@ -63,11 +76,12 @@
       </form>
     </div>
     {% endif %}
+    </div>
   </section>
   {% endif %}
 
   {% if search_result %}
-  <section class="card">
+  <section class="card technical-panel">
     <h2>Proof Search Log ({% if goals_closed %}<span style="color: var(--color-success);">Goals closed</span>{% else %}<span style="color: var(--color-warning);">SEARCH INCOMPLETE</span>{% endif %})</h2>
     <p class="lede">Total Duration: {{ search_result.total_duration_ms }} ms | Iterations: {{ search_result.steps | length }}{% if goals_closed %} | Lean accepted candidate{% endif %}</p>
 
@@ -86,7 +100,7 @@
   {% endif %}
 
   {% if session.compiler_runs %}
-  <section class="card">
+  <section class="card technical-panel">
     <h2>Compiler runs</h2>
     <table>
       <thead><tr><th>Run</th><th>Job</th><th>Exit</th><th>Timeout</th><th>Target</th><th>Duration ms</th></tr></thead>
@@ -107,14 +121,22 @@
   {% endif %}
 
   {% if session.status == "INTERPRETATION_CONFIRMED" and not session.generated_statement %}
-  <section class="card">
-    <h2>Generate statement</h2>
+  <section class="session-actions input-dock">
+    <div><strong>Meaning confirmed</strong><span>Generate the Lean statement when you’re ready.</span></div>
     <form method="post" action="/formalize/{{ session.session_id }}/generate/preview">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-      <button type="submit">Preview cost →</button>
+      <button type="submit" class="button-primary">Generate statement</button>
     </form>
   </section>
   {% endif %}
-  <p><a href="/formalize">← Back to sessions</a></p>
+  <details class="session-metadata">
+    <summary>Session details</summary>
+    <dl class="provenance">
+      <dt>Status</dt><dd><span class="badge badge-project">{{ session.status }}</span></dd>
+      <dt>Collection</dt><dd>{{ session.collection }}</dd>
+      {% if session.toolchain_id %}<dt>Toolchain</dt><dd><code>{{ session.toolchain_id }}</code></dd>{% endif %}
+      <dt>Session</dt><dd><code>{{ session.session_id }}</code></dd>
+    </dl>
+  </details>
 </div>
 {% endblock %}

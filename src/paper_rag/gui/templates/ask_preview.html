@@ -2,47 +2,49 @@
 {% block title %}{{ title }}{% endblock %}
 {% block content %}
 <div class="canvas-content">
-  <header class="canvas-header">
-    <span class="mode-badge">Ask</span>
-    <h1>Cost preview</h1>
-  </header>
-  <section class="card">
-    <p class="lede">Review the estimate before confirming. No provider call has been made.</p>
-
-    <dl class="preview-details">
-      <dt>Question</dt><dd>{{ form.question }}</dd>
-      <dt>Mode</dt><dd>{{ form.mode }}</dd>
-      <dt>Collection</dt><dd>{{ form.collection or "default" }}</dd>
-      <dt>Action</dt><dd>{{ preview.will_run }}</dd>
-      <dt>Model chain</dt><dd><code>{{ preview.model_chain | join(" → ") }}</code></dd>
-      <dt>Estimated cost</dt>
-      <dd>
-        {% if preview.estimate_usd is none %}
-          <span class="badge badge-private">unknown (no pricing declared)</span>
-        {% else %}
-          <strong>${{ "%.6f" | format(preview.estimate_usd) }}</strong>
-        {% endif %}
-      </dd>
-    </dl>
-    <p class="placeholder">{{ estimate_note }}</p>
-
+  <section class="conversation-thread">
+    <div class="message-row user-message">
+      <div class="message-content">{{ form.question }}</div>
+      <div class="message-avatar" aria-hidden="true">You</div>
+    </div>
+    <div class="message-row assistant-message">
+      <div class="message-avatar" aria-hidden="true">π</div>
+      <div class="message-content">
+        <p class="message-author">paper</p>
+        <h1 class="approval-title">Ready when you are</h1>
+        <p><strong>Cost preview.</strong> Review the estimate before I contact the model. No provider call has been made.</p>
+        <dl class="approval-grid">
+          <dt>Mode</dt><dd>{{ form.mode }}</dd>
+          <dt>Sources</dt><dd>{{ form.collection or "default collection" }}</dd>
+          <dt>Action</dt><dd>{{ preview.will_run }}</dd>
+          <dt>Model chain</dt><dd><code>{{ preview.model_chain | join(" → ") }}</code></dd>
+          <dt>Estimated cost</dt>
+          <dd>
+            {% if preview.estimate_usd is none %}
+              <span class="badge badge-private">unknown</span>
+            {% else %}
+              <strong>${{ "%.6f" | format(preview.estimate_usd) }}</strong>
+            {% endif %}
+          </dd>
+        </dl>
+        <p class="approval-note">{{ estimate_note }}</p>
     <form method="post" action="/ask">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
       <input type="hidden" name="question" value="{{ form.question }}">
       <input type="hidden" name="mode" value="{{ form.mode }}">
       <input type="hidden" name="collection" value="{{ form.collection or "" }}">
       <input type="hidden" name="allow_private" value="{% if form.allow_private %}on{% endif %}">
-      <p>
-        <label class="checkbox-label">
+          <label class="confirmation-check">
           <input type="checkbox" name="confirmed" required>
-          I confirm: proceed with the provider call.
-        </label>
-      </p>
-      <p>
+            <span>I confirm: proceed with the provider call.</span>
+          </label>
+          <div class="approval-actions">
         <button type="submit" class="button-primary">Confirm and ask →</button>
         <a href="/ask" class="button">Cancel</a>
-      </p>
+          </div>
     </form>
+      </div>
+    </div>
   </section>
 </div>
 {% endblock %}

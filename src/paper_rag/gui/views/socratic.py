@@ -153,7 +153,7 @@ def socratic_list(request: Request) -> HTMLResponse:
 
 
 @router.get("/socratic/start", response_class=HTMLResponse, include_in_schema=False)
-def socratic_start_form(request: Request) -> HTMLResponse:
+def socratic_start_form(request: Request, statement: str = "") -> HTMLResponse:
     deps = _deps(request)
     templates = request.app.state.templates
     return templates.TemplateResponse(
@@ -163,6 +163,7 @@ def socratic_start_form(request: Request) -> HTMLResponse:
             "title": "paper-rag · Socratic · Start",
             "collections": _picker_collections(deps, allow_private=False),
             "allow_private": False,
+            "statement": statement.strip(),
         },
     )
 

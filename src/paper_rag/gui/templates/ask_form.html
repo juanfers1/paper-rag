@@ -2,34 +2,36 @@
 {% block title %}{{ title }}{% endblock %}
 {% block content %}
 <div class="canvas-content">
-  <header class="canvas-header">
-    <span class="mode-badge">Ask</span>
-    <h1>Grounded Q&amp;A</h1>
-  </header>
   {% if error %}<p class="alert alert-error">{{ error }}</p>{% endif %}
-  <section class="hero hero-compact">
-    <h2 class="hero-title">What do you want to know?</h2>
-    <p class="lede">Answers grounded in your indexed research papers, with citations.</p>
+  <section class="conversation-thread conversation-empty">
+    <div class="message-row assistant-message">
+      <div class="message-avatar" aria-hidden="true">π</div>
+      <div class="message-content">
+        <p class="message-author">paper</p>
+        <h1>What would you like to explore?</h1>
+        <p>I’ll answer from your indexed papers and keep the supporting sources attached.</p>
+      </div>
+    </div>
   </section>
-  <form id="ask-form" class="input-dock" method="post" action="/ask/preview"
+  <form id="ask-form" class="chat-composer input-dock" method="post" action="/ask/preview"
         hx-post="/ask/preview" hx-target="main" hx-select="#main" hx-swap="innerHTML"
         hx-indicator="#ask-loader">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-    <label class="inspector-label" for="question">Question</label>
+    <label class="sr-only" for="question">Question</label>
     <textarea id="question" name="question" rows="3" required
-              placeholder="Ask across your indexed papers…">{{ question or "" }}</textarea>
-    <div class="dock-actions">
-      <a class="dock-upload" href="/papers">+ Upload PDF</a>
-      <span class="dock-hint">Mode &amp; collection are set in the inspector →</span>
-      <span id="ask-loader" class="htmx-indicator"><span class="loader"></span> Estimating…</span>
-      <button type="submit" class="send-button">Preview cost →</button>
+              data-autogrow placeholder="Message paper…">{{ question or "" }}</textarea>
+    <div class="composer-tools">
+      <button class="composer-tool" type="button" data-open-inspector>☷ <span>Sources &amp; mode</span></button>
+      <span id="ask-loader" class="htmx-indicator"><span class="loader"></span> Preparing…</span>
+      <span class="composer-privacy">Grounded in your library</span>
+      <button type="submit" class="composer-send" aria-label="Preview and send">↑</button>
     </div>
   </form>
 </div>
 {% endblock %}
 {% block inspector %}
 <section class="inspector-card">
-  <h2 class="inspector-heading">RAG &amp; retrieval</h2>
+  <h2 class="inspector-heading">Answer settings</h2>
   <div class="inspector-form-row">
     <label class="inspector-label" for="mode">Retrieval mode</label>
     <select id="mode" name="mode" form="ask-form">
