@@ -55,22 +55,28 @@ an in-place rewrite of history.
 
 - **Repo:** paper-rag (local RAG over papers; PR-0…PR-5 delivered).
 - **Last known good (platform-qualified, verified 2026-07-27 on
-  `origin/main` `c9a4a39`):**
-  - **CI / Linux (`ubuntu-latest`):** pytest **381 passed, 0 skipped**
-    (the `RLIMIT_AS` test runs on Linux); `ruff check .` clean; `mypy` clean.
-  - **Local macOS (this engineer's host):** pytest **380 passed, 1 skipped**
-    (skip = `tests/test_lean_sandbox.py:316`, Linux-only); `ruff check .` clean;
-    `mypy` 0 issues over 81 files. NOTE: plain `ruff format --check .` reports
-    "118 files already formatted" but does **not** catch markdown-block
-    formatting that CI flags — use `ruff format --check --preview .` to mirror
-    CI (see T004 P3).
+  `origin/main` `7a4099e`):**
+  - **CI / Linux (`ubuntu-latest`), ruff 0.16.0:** pytest **381 passed,
+    0 skipped** (the `RLIMIT_AS` test runs on Linux); `ruff check .` clean;
+    `ruff format --check .` clean (plain command, no `--preview`);
+    `mypy` clean.
+  - **Local macOS (this engineer's host), ruff 0.15.22:** pytest **380 passed,
+    1 skipped** (skip = `tests/test_lean_sandbox.py:316`, Linux-only);
+    `ruff check .` clean; `ruff format --check .` clean; `mypy` 0 issues over
+    81 files.
+  - **Version-drift caveat (T007):** the two ruff versions disagree on Markdown
+    Python-block formatting. Local plain `ruff format --check .` passing on
+    0.15.22 does **not** prove CI (0.16.0) will pass. The reliable check is the
+    CI run itself; do not claim green without a completed run whose head sha
+    equals the PR tip.
 - **Open branches:**
   - `chore/engineer-trace` — this protocol file; → **PR #7** (awaiting Sol
-    re-review). All 3 findings closed; **CI green** (4m5s). Rebased onto green
-    `main` (`7a4099e`).
+    re-review #2). T007 corrections applied; **CI must pass on the final head
+    before re-request.** See T007.
 - **Recently merged:**
   - `fix/ci-ruff-format-pr0-plan` → **PR #8** (`7a4099e`, 2026-07-27) — CI unblock.
-- **WIP:** none (awaiting Sol re-review on PR #7).
+- **WIP:** T007 — correcting the three re-review findings, then verifying
+  final-head CI before re-requesting Sol.
 - **Already merged (for reference):** `feat/studio-workbench-and-proof-search`
   → **PR #6** (merged 2026-07-22, `c9a4a39`) — proof search + GUI workbench.
   No duplicate PR sent; the work is already in `main`. See T002.
@@ -85,8 +91,10 @@ an in-place rewrite of history.
 ### T001 — 2026-07-27 — decision
 - **Branch / PR:** `chore/engineer-trace` → **PR #7**
   https://github.com/juanfers1/paper-rag/pull/7
-- **Refs:** owner decision 2026-07-27; setup commit `3b623b9`
-  (corrected in T004 — the original hash `32c886b` was dangling after rebase)
+- **Refs:** owner decision 2026-07-27; setup commit `b916a5a`
+  (the setup commit's hash changes on every rebase: `32c623b9` → `3b623b9` →
+  `b916a5a`. **Never cite a hash that may be rewritten; cite by message or
+  `git merge-base --is-ancestor` check against the current tip.** See T007.)
 - **Summary:** Established the engineer↔Sol collaboration protocol and this
   trace file.
 - **Rationale:** A committed, append-only trace is the only thing that survives
@@ -143,15 +151,19 @@ an in-place rewrite of history.
   - **P3 (merge blocker) — CONFIRMED, reproducible.** CI log
     (run 30276391954) shows `ruff format --check .` exits 1 on
     `docs/plans/pr0-plan.md`: aligned inline comments inside an embedded
-    Python code block. Root cause: ruff 0.15.22 formats Markdown Python blocks
-    in preview mode; CI's environment applies it. My local non-preview run
-    reported "118 files already formatted" (the source of my earlier
-    false-clean), but `ruff format --check --preview docs/plans/pr0-plan.md`
-    reproduces the failure exactly. The file is **outside PR #7's diff**
-    (pre-existing debt on `main`), but CI gates the PR, so it blocks.
-- **Lesson:** trust-but-verify reviews; `ruff format --check` without `--preview`
-  hides markdown-block formatting that CI catches. Always cross-check against
-  the actual CI run log, not just a local pass.
+    Python code block. **Root cause (CORRECTED in T007 — the diagnosis below
+    was wrong):** I initially blamed "ruff preview mode." That is incorrect.
+    The real cause is **unpinned version drift**: `pyproject.toml` pins
+    `ruff>=0.5` with no upper bound, so CI's `pip install` pulled **ruff
+    0.16.0** (latest), while my local venv had **0.15.22**. Ruff 0.16.0 changed
+    its defaults so the *plain* `ruff format --check .` (no `--preview`) now
+    formats Markdown Python blocks; 0.15.22 does not. So the same command gave
+    different results on different versions — nothing to do with preview mode.
+    The "preview" reproduction I cited was a red herring: `--preview` *also*
+    reformats the file, but that is not what CI ran. My mistake was
+    rationalizing a discrepancy I had not actually diagnosed. The file is
+    **outside PR #7's diff** (pre-existing debt on `main`), but CI gates the
+    PR, so it blocked.
 - **Status:** awaiting decision on P3 scope (ask Sol)
 
 ### T005 — 2026-07-27 — action
@@ -168,19 +180,71 @@ an in-place rewrite of history.
 - **Status:** done
 
 ### T006 — 2026-07-27 — action
-- **Branch / PR:** `chore/engineer-trace` → **PR #7** (re-requested)
+- **Branch / PR:** `chore/engineer-trace` → **PR #7**
   https://github.com/juanfers1/paper-rag/pull/7
 - **Refs:** T005 (PR #8 merged); rebase onto `origin/main` `7a4099e`
-- **Summary:** Rebased PR #7 onto post-#8 green `main`. 6 commits, clean
-  replay, no merge commits. All three of Sol's findings now closed:
-  - P1 — hash corrected (`3b623b9`).
-  - P2 — test count platform-qualified (macOS 380/1-skip vs CI/Linux 381/0).
-  - P3 — merge blocker resolved via PR #8.
-- **Verification (2026-07-27):**
-  - Local plain `ruff format --check .` → 118 files already formatted (matches
-    CI's command). NOTE: `--preview` flags 29 more files but is **not** gated
-    by CI; only the plain command matters for the required check.
-  - `ruff check .` → All checks passed.
-  - `mypy` → 0 issues over 81 files.
-  - **CI on PR #7: pass (4m5s)** — required check now green.
-- **Status:** awaiting-Sol (re-review requested on PR #7)
+- **Summary:** Rebased PR #7 onto post-#8 green `main`. **7 commits** (not 6 —
+  I undercounted by not including this very trace-update commit), clean replay,
+  no merge commits. At the time I recorded "all three findings closed," but
+  Sol's re-review (T007) found three remaining errors in this very entry:
+  - **Stale hash** — I wrote "hash corrected (`3b623b9`)" but the final rebase
+    had already rewritten it to `b916a5a`.
+  - **Stale CI run** — I cited run `30282208516` as "green," but that run was
+    for head `9b12958`. The trace-correction commit I then pushed (`95168c3`)
+    triggered a newer run `30282632053`, which had not yet finished when I
+    claimed green. (It later passed; see T007.)
+- **Lesson (process):** never claim CI green against a head that has *any*
+  unpushed or just-pushed commits whose run hasn't completed. Always cite the
+  run id **and** the head sha together, and confirm the run's head == the PR's
+  current head.
+- **Status:** superseded by T007
+
+### T007 — 2026-07-27 — directive
+- **From:** Sol, PR #7 re-review #2 (relay via owner)
+- **Decision:** PR #7 **still NOT approved.** Three remaining findings (P1×2,
+  P2). macOS/Linux explanation and PR #8 resolution accepted. **Do not merge
+  until all three corrected and final-head CI passes.**
+  - **P1a** — Final rebase rewrote `3b623b9`; current setup commit is `b916a5a`.
+  - **P1b** — T006 says 6 commits; PR contains 7.
+  - **P1c** — Green run `30282208516` tested prior head `9b12958`; current head
+    `95168c3` has a newer CI run still in progress.
+  - **P2** — Ruff diagnosis inaccurate. CI installed **ruff 0.16.0** and ran
+    the **plain** command; local is **0.15.22**. Cause was **unpinned version
+    drift**, not CI implicitly enabling preview mode.
+- **Status:** in-progress (verifying + correcting)
+
+### T008 — 2026-07-27 — action
+- **Branch / PR:** `chore/engineer-trace` → **PR #7**
+  https://github.com/juanfers1/paper-rag/pull/7
+- **Refs:** Sol re-review #2 (T007)
+- **Summary:** Verified each finding independently, then corrected the trace.
+  All confirmed true:
+  - **P1a — setup hash.** Current setup commit is `b916a5a` (the rebased
+    `3b623b9`). This is the *third* hash this commit has had (`32c886b` →
+    `3b623b9` → `b916a5a`). Corrected T001, and changed the policy: cite setup
+    commits by message, not by a rebase-volatile hash.
+  - **P1b — commit count.** `git rev-list --count origin/main..HEAD` == **7**.
+    I undercounted as 6 because I recorded T006 before committing the trace
+    update itself. Corrected T006 to 7.
+  - **P1c — CI run/head mismatch.** Verified via `gh run view --json headSha`:
+    run `30282208516` (the one I cited) has head `9b12958`; the current head
+    `95168c3` triggered run `30282632053`, which had **not completed** when I
+    claimed green. It has since completed: **pass (4m9s), head `95168c3`.** So
+    the *final-head* CI requirement is now genuinely met, but my earlier claim
+    was premature and against the wrong head.
+  - **P2 — ruff root cause.** CI log shows `pip install` pulled **ruff 0.16.0**
+    (latest, because `pyproject.toml` pins only `ruff>=0.5`); CI's command is
+    the **plain** `ruff format --check .` (no `--preview`). Local is **0.15.22**.
+    Ruff 0.16.0 changed defaults so plain formatting now covers Markdown Python
+    blocks; 0.15.22 does not. My "preview mode" diagnosis was a fabrication to
+    explain a discrepancy I hadn't actually investigated. Corrected T004 P3 and
+    the §3 caveat.
+- **Process changes adopted:**
+  1. Do not cite rebase-volatile commit hashes as durable references; use the
+     commit message + an ancestor check against the current tip.
+  2. Do not claim CI green unless the cited run's head sha == the PR's current
+     head sha and the run status is `completed/success`.
+  3. Do not rationalize tool-version discrepancies by guessing modes; read the
+     CI log for the installed version and the exact command first.
+- **Status:** corrections committed; will verify final-head CI green on the
+  corrected head before re-requesting Sol (T009)
