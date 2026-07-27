@@ -548,3 +548,41 @@ None. Q1 was resolved by Sol's approval and the merge of PR #7.
 - **Status:** corrections committed; will verify CI on the new live tip, then
   await owner merge. **Do not start S01 until PR #13 is owner-merged** (Sol's
   directive gated implementation on the corrected PR #13 merging first).
+
+### T022 — 2026-07-27 — action
+- **Branch / PR:** `fix/s01-emergency-containment`
+- **Refs:** S01 directive (T020); PR #13 owner-merged (`bd865b2`)
+- **Summary:** PR #13 merged (`bd865b2`, 2026-07-27T22:02Z); owner relayed that
+  GLM should branch from latest green `main` and implement S01 only, with no
+  further bookkeeping PR. Verified `main` tip green (CI `completed/success` on
+  `bd865b2`), branched `fix/s01-emergency-containment`. Local baseline before
+  any S01 change: pytest **381 passed, 1 skipped**; ruff/format/mypy clean.
+- **Trust-boundary map** (via exploration; entry points + seams for the gates):
+  - **A. Remote RAG** — `core/ask.py:140` `ask()` is the chokepoint; both
+    fusion (`ask.py:176`) and baseline (`ask.py:224`) call
+    `generate_with_policy` → `providers/registry.py:233` `client.generate`.
+    No `CollectionScope` exists today (S03 adds it) → scope unproven for every
+    collection. Test seam: `provider_factory`/`providers` injects a fake
+    `ProviderRegistry`.
+  - **B. Real Lean** — `gui/deps.py:180` `lean_compiler()` and `cli.py:814`
+    `_lean_compiler()` are the only `SubprocessLeanCompiler` construction sites
+    (host fork/exec at `sandbox.py:331`). De-facto toggle today is
+    `FormalizationConfig.lean_project_dir`. Test seams: `FakeLeanCompiler`
+    (`sandbox.py:249`) and `runner=` injection (`sandbox.py:296`).
+  - **C. Untrusted PDF** — GUI upload at `gui/views/browse.py:141` (body read)
+    → `ingest_pdf` (`core/ingest.py:30`); CLI `_add_one` (`cli.py:338`).
+    No ingestion-enable flag today. Must gate before any body buffering.
+- **Status:** mapped; per-card plan next (T023).
+
+### T023 — 2026-07-27 — action
+- **Branch / PR:** `fix/s01-emergency-containment`
+- **Refs:** T022; roadmap rule #14 (per-card plan before code)
+- **Summary:** Wrote `docs/plans/hardening-s01-emergency-containment.md`
+  following the entry-gate → objective → boundaries → design → tests → CI →
+  exit-conditions → non-goals → milestones → compatibility pattern. Design:
+  new `CapabilitiesConfig` with `Literal[False]` defaults for the three
+  dangerous capabilities (matching the `network_disabled`/`refuse_if_toolchain_absent`
+  pattern — enabled is un-validatable in prod YAML, only reachable via test
+  fixtures); `domain/capabilities.py` gate functions; `CapabilityDisabled`
+  domain error rendered by the existing GUI exception handler.
+- **Status:** plan written; failing tests next (M1, roadmap rule #2).
