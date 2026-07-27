@@ -23,11 +23,13 @@ duplicate paid calls, unbounded uploads, and broken browser workflows.
 The changes below are deliberately split by trust boundary. GLM receives **one PR card at a time**.
 It must not implement later cards early, even when a nearby cleanup looks convenient.
 
-Current release posture is **NO-GO for every remote RAG generation over the shared index** and for
-any model-generated Lean executed on the host. A request selecting a nominally public collection can
-currently retrieve private text, so containment is not visibility-specific. S01 blocks these paths;
-remote RAG is eligible for explicit re-enable only after S03+S04+S07, and Lean only after
-S02B+S05+S06+S07.
+Current release posture is **NO-GO for every remote RAG generation over the shared index**, for any
+model-generated Lean executed on the host, and for untrusted PDF upload/parsing through the GUI or
+ingestion entry points. A request selecting a nominally public collection can currently retrieve
+private text, so containment is not visibility-specific; the current PDF path also buffers the
+whole upload and parses it on the host. S01 blocks all three paths. Remote RAG is eligible for
+explicit re-enable only after S03+S04+S07+S08+S09B+S10, Lean only after S02B+S05+S06+S07, and
+untrusted PDF ingestion only after S11+S12A+S12B.
 
 Severity vocabulary:
 
@@ -130,7 +132,7 @@ Required CI job names by program completion:
 | S13E | Migrate PDF ingestion to the durable runner | S12B, S13A | S13C, S13D, S14B |
 | S15 | Correct workflow and UI contracts | S04, S10, S13C, S13D, S13E, S14B | — |
 | S16 | Make rendering, mobile, and accessibility production-ready | S11, S13C, S13D, S13E, S14B, S15 | S17 |
-| S17 | Remove full scans and add performance budgets | S04, S07, S13C, S13D, S13E, S14A | S16 |
+| S17 | Remove full scans and add performance budgets | S04, S07, S13C, S13D, S13E, S14B | S16 |
 
 Parallel work means separate branches from the same merged base. Merge them one at a time, rerun CI,
 and rebase the second branch after the first merge. Do not create a chain of unreviewed stacked PRs.
@@ -149,7 +151,7 @@ reserved merge order below even when their code can be developed earlier.
 | Duplicate paid calls and unsafe stale-job restart | S09A, S09B |
 | Unknown-cost cap bypass and replayable confirmation | S10 |
 | Attacker Host/Origin, pre-check body buffering, CDN/CSRF/query leaks | S11 |
-| PDF memory/bomb/collision/partial-index/data-loss paths | S12A, S12B |
+| PDF memory/bomb/collision/partial-index/data-loss paths | S01, S11, S12A, S12B |
 | Synchronous long requests without progress/cancel | S13A, S13B, S13C, S13D, S13E |
 | One-shot Ask rather than contextual chat | S14A, S13B, S14B |
 | Broken picker, Socratic N5, false fallback/model/cost labels | S15 |
@@ -231,13 +233,17 @@ by S02A, S03, S05/S06, S09A, S10, S12A, S13A, S14A, and S16.
 **In scope**
 
 - Add explicit, fail-closed capability gates for every remote RAG generation while retrieval scope
-  is unproven, regardless of the collection's displayed visibility, and for real Lean execution.
+  is unproven, regardless of the collection's displayed visibility, for real Lean execution, and
+  for untrusted PDF upload/parsing through the GUI or ingestion entry points.
 - Default real Lean execution to disabled. Fakes remain available in tests.
 - Refuse remote generation when retrieval scope cannot be proven; do not silently downgrade to
   global retrieval.
+- Refuse new untrusted PDF ingestion before buffering or invoking any host parser. Existing
+  operator-provisioned fixtures and bounded fakes remain available to deterministic tests.
 - Replace “Private to this machine” with accurate local/remote-processing language and display
   whether a task can send excerpts to a remote provider.
-- Document the temporary gates and the exact S04/S06/S07 exit conditions for lifting them.
+- Document the temporary gates and the exact remote-RAG, Lean, and PDF exit conditions for lifting
+  each one. No intermediate card may silently lift a production gate.
 - Add required CI groups for security regressions and concurrency; later cards add mandatory
   sandbox and browser groups. Include a sentinel test proving these groups really execute.
 
@@ -246,20 +252,25 @@ by S02A, S03, S05/S06, S09A, S10, S12A, S13A, S14A, and S16.
 - Private, default, project, and nominally public requests cannot reach a fake remote transport
   while retrieval is unscoped.
 - No `SubprocessLeanCompiler` process starts while the confined backend gate is disabled.
-- Local-only paths that do not cross either boundary still work.
+- Untrusted PDF requests read zero body bytes and invoke zero parser processes while ingestion is
+  disabled.
+- Local-only paths that do not cross any gated boundary still work.
 - The UI cannot claim local-only processing when the selected policy permits remote generation.
 
-**Merge gate:** all unscoped remote-RAG transport spies and all real-Lean process spies record
-exactly zero calls; the required security CI sentinel executes on the current head.
+**Merge gate:** all unscoped remote-RAG transport spies, real-Lean process spies, untrusted-PDF body
+read spies, and parser spies record exactly zero calls/bytes; the required security CI sentinel
+executes on the current head.
 
-**Out:** collection migration, container implementation, visual redesign.
+**Out:** collection migration, upload/parser implementation, container implementation, visual
+redesign.
 
 **Copy-ready GLM instruction**
 
 > Implement only S01 from `docs/plans/forensic-remediation-roadmap.md`. Add temporary fail-closed
-> containment for every unscoped remote RAG request and real Lean execution, plus honest UI
-> disclosure. Start with the named failing tests. Do not implement collection indexing or a new
-> sandbox in this PR. Keep fakes/local-only paths usable and run every global merge gate.
+> containment for every unscoped remote RAG request, real Lean execution, and untrusted PDF
+> ingestion, plus honest UI disclosure. Start with the named failing tests. Do not implement
+> collection indexing, upload storage, parsing, or a new sandbox in this PR. Keep bounded
+> fakes/local-only paths usable and run every global merge gate.
 
 ### S02A — Reproducible dependencies and advisory CI
 
@@ -400,9 +411,10 @@ metadata canaries are zero.
 - Serialize retrieved excerpts only in an explicitly delimited untrusted-data field/user content;
   they never become system/developer/tool instructions and grant no tool/action authority. Document
   that delimiters reduce, but cannot eliminate, probabilistic model prompt-injection behavior.
-- Restore remote egress only when end-to-end scope passes and the collection's configured
-  allowed-model/retention policy permits the selected provider. ADR-037 `visibility` remains a UI
-  surface control, not provider authorization.
+- Prove the end-to-end egress scope with captured fake transports, while leaving S01's production
+  remote-RAG gate closed in this card. The collection's configured allowed-model/retention policy
+  must also permit the selected provider. ADR-037 `visibility` remains a UI surface control, not
+  provider authorization.
 
 **Required tests**
 
@@ -417,14 +429,18 @@ metadata canaries are zero.
 **Merge gate:** cross-scope ID, text, metadata, log, and provider-payload canaries are all zero for
 baseline/fusion/Socratic/formalization; empty/invalid scope causes zero provider calls.
 
+**Exit gate:** S04 alone does not enable production egress. Only after S03, S04, S07, S08, S09B,
+and S10 pass may S01's remote-RAG gate be enabled explicitly.
+
 **Out:** picker interactivity (S15); ranking/performance tuning (S17).
 
 **Copy-ready GLM instruction**
 
 > Implement only S04 on top of merged S03 and S07. Require one explicit retrieval scope across all
 > signals, filter at the indexes, and assert scope again before provider serialization. Add mixed-
-> visibility provider-payload tests and deterministic untrusted-context boundaries. Do not claim
-> that prompt delimiters control model behavior, redesign ranking, or change the GUI.
+> visibility fake-provider-payload tests and deterministic untrusted-context boundaries. Keep the
+> S01 production egress gate closed; do not claim that prompt delimiters control model behavior,
+> redesign ranking, or change the GUI.
 
 ### S05 — Make Lean proof audit evidence fail closed
 
@@ -481,13 +497,17 @@ process trees, or use the network.
 - Add ADR-044 superseding ADR-033's host-process assumptions.
 - Define a reusable confined-execution policy plus `LeanExecutionBackend`; production accepts only
   the Docker-compatible OCI implementation. No silent host fallback.
-- Run as non-root in a digest-pinned image with a read-only root/toolchain/project, minimal
-  generated input, bounded tmpfs scratch, empty synthetic home, `--network=none`, dropped
-  capabilities, no new privileges, and PID/file/output/CPU/wall-time/memory limits.
+- Run as non-root in a digest-pinned image with a read-only root/toolchain, minimal generated input,
+  bounded tmpfs scratch, empty synthetic home, `--network=none`, dropped capabilities, no new
+  privileges, and PID/file/output/CPU/wall-time/memory limits.
+- Never bind-mount the owner-provided project root, even read-only. Use image-contained dependencies
+  or copy only a hash-manifested, explicitly allowlisted dependency closure into a fresh staging
+  tree after canonical-path, no-follow, and link-escape validation. Exclude unrelated project files
+  and metadata by construction.
 - Compile candidate code and run the trusted S05 auditor in separately controlled inputs/processes.
   Only trusted post-processing outside candidate reach may write the structured audit channel.
-- Copy only bounded compiler/audit output back. Do not mount `.env`, data stores, raw PDFs, home, or
-  the repository read-write.
+- Copy only bounded compiler/audit output back. Do not mount `.env`, data stores, raw PDFs, home,
+  repository metadata, or any owner project directory.
 - Initial hard ceilings: 64 PIDs, 4 MiB combined captured output, 256 MiB scratch, configured
   60-second wall timeout, and configured 4 GiB memory. Lower task-specific limits remain allowed.
 - Keep deterministic fakes for unit tests. The real Linux OCI escape/resource suite is required CI
@@ -496,15 +516,18 @@ process trees, or use the network.
 
 **Required tests**
 
-- Attempts to read a sentinel outside the mount, write the project, access network, fork beyond the
-  PID limit, or flood output fail.
+- Attempts to read a sentinel outside the container or an unallowlisted secret inside the configured
+  owner project, follow a staged symlink/link escape, write the project, access network, fork beyond
+  the PID limit, or flood output fail; secret canaries are absent from all captured output.
 - Backend absence/refusal never degrades to the host runner.
 - Timeout/cancel kills descendants and persists a non-success result.
 - S05 evidence remains bound to the confined execution attempt.
 
-**Merge gate:** host/project sentinel hash is unchanged; host-secret reads and network-listener
-connections are zero; surviving descendants are zero; copied output/scratch/PID counts remain at or
-below their caps; backend absence causes zero host process launches.
+**Merge gate:** host/project sentinel hashes are unchanged; outside-project and in-project
+unallowlisted secret reads/output occurrences and network-listener connections are zero; the staged
+tree contains exactly the approved manifest; surviving descendants are zero; copied
+output/scratch/PID counts remain at or below their caps; backend absence causes zero host process
+launches.
 
 **Exit gate:** only after S02B, S05, S06, and S07 pass may S01's Lean-execution gate be enabled
 explicitly.
@@ -514,9 +537,10 @@ explicitly.
 **Copy-ready GLM instruction**
 
 > Implement only S06 after S02B, S05, and S07. Supersede ADR-033 with a digest-pinned,
-> Docker-compatible confined Lean backend and trusted out-of-band auditor, with no host fallback.
-> Treat model Lean as hostile code, enforce every named cap, and make the real Linux sandbox suite
-> required CI.
+> Docker-compatible confined Lean backend and trusted out-of-band auditor, with no host fallback or
+> owner-project bind mount. Stage only a hash-manifested allowlisted dependency closure and prove
+> unallowlisted secrets inside the configured project are unreadable. Treat model Lean as hostile
+> code, enforce every named cap, and make the real Linux sandbox suite required CI.
 
 ## 5. Block C — concurrency, providers, spend, and consent
 
@@ -695,30 +719,59 @@ and model decision.
   as zero.
 - Make preview use the exact selected model chain; do not advertise nonexistent fallbacks or sum
   models that will not run.
+- Render both the display estimate and the maximum action ceiling before confirmation, together
+  with the bounded generation/iteration, retry, input, and output limits that produce that ceiling.
+  Label the estimate as non-authoritative; confirmation authorizes at most the displayed ceiling,
+  never an undisclosed higher amount.
 - Issue a durable DB-backed approval receipt bound to action, project/session, canonical input hash,
-  collection/mode, model/policy/config/pricing hashes, estimate, expiry, and nonce.
-- Atomically reserve budget and consume the receipt once with the S09A claim. Reject direct
-  confirmation, replay, expiry, or modified inputs. A signed token alone is insufficient.
-- Reconcile the reservation with actual cost once and enforce session caps under concurrency.
+  collection/mode, model/policy/config/pricing hashes, displayed estimate, conservative action
+  ceiling, bounded call/iteration and retry counts, exact rendered-consent payload hash, expiry, and
+  nonce.
+- Compute the conservative action ceiling before any send from the exact serialized-input bound,
+  maximum output units, every permitted generation/iteration, and every potentially billable
+  retry. Use an adapter-declared exact tokenizer or a proved-conservative billable-unit bound; the
+  existing heuristic character estimate is display-only and can never enforce a cap. Fail closed
+  when any bound or price is unavailable.
+- Atomically reserve the full action ceiling and consume the receipt once with the S09A claim, or
+  atomically consume per-send sub-reservations that can never exceed that pre-approved ceiling.
+  Reject direct confirmation, replay, expiry, modified inputs, or any send lacking remaining
+  worst-case reservation. A signed token alone is insufficient.
+- Reconcile downward with trusted actual usage once. Missing or indeterminate usage retains its
+  worst-case reservation; actual usage can never increase spend beyond the already reserved ceiling.
+  Enforce session caps under concurrency.
 
 **Required tests**
 
 - Preview estimate/chain equals runtime decision.
+- Rendered maximum ceiling/counts equal the reserved/runtime ceiling/counts; tampered or stale
+  rendered consent causes zero sends.
 - Unknown capped cost fails closed according to the documented policy.
-- Direct `confirmed=on`, replay, changed input, changed model/config, and expired approval fail.
+- Direct `confirmed=on`, replay, changed input, changed model/config/ceiling/counts, and expired
+  approval fail.
 - Two concurrent approvals cannot both spend the remaining session budget.
+- Unicode/adversarial tokenization that defeats characters-per-token estimates remains covered by
+  the conservative bound.
+- Maximum-depth proof search across every permitted send/retry cannot exceed its action reservation
+  or session cap; missing/indeterminate usage does not release the worst-case amount.
 
 **Merge gate:** every invalid/replayed/expired/modified/direct approval causes zero provider calls;
-one remaining budget slot has exactly one concurrent winner; preview and runtime chain/hashes match;
-unknown capped pricing causes zero transport calls.
+one remaining budget slot has exactly one concurrent winner; preview and runtime
+chain/hashes/ceiling/counts match exactly; no accepted confirmation authorizes more than the maximum
+rendered to the owner; unknown capped pricing/bounds cause zero transport calls; for
+Unicode-underestimate and maximum-depth proof-search fixtures, the sum of all potentially billable
+sends is at most the reserved action ceiling and session cap.
 
 **Out:** general visual polish; real multi-model fallback unless separately approved.
 
 **Copy-ready GLM instruction**
 
 > Implement only S10 after S09B. Add the consent/budget ADR and DB migration; bind a one-time receipt
-> and budget reservation to exact input/scope/model/policy/config/pricing and the S09A claim. Never
-> invent prices; unknown capped cost fails before transport. Do not build a fallback engine.
+> and conservative whole-action ceiling to exact input/scope/model/policy/config/pricing, bounded
+> sends/retries, the exact rendered consent payload, and the S09A claim. Show the maximum ceiling
+> and its counts before confirmation; never authorize more than the owner saw. Treat heuristic
+> estimates as display-only; reserve every potentially billable send and retain worst-case
+> reservation for indeterminate usage. Never invent prices; unknown capped cost or bounds fail
+> before transport. Do not build a fallback engine.
 
 ## 6. Block D — HTTP boundary and ingestion
 
@@ -772,14 +825,18 @@ symlink, or become queryable before every storage layer is ready.
 
 - Add ADR-048 for cross-store ingestion staging/publish/compensation/recovery; SQLite, filesystem,
   Chroma, and FTS are not falsely described as one transaction.
-- Add the reserved append-only ingestion-state/outbox migration. Historical documents default
-  `ready`; new work remains `staging` and is excluded from S03/S04 scope until publication.
+- Add the reserved append-only ingestion-state/outbox migration. Historical documents default to
+  `legacy_unverified`/quarantined, not `ready`; new work remains `staging`. Neither state is visible
+  to S03/S04 scope or retrieval.
 - Stream to a private temp file in bounded chunks with a hard byte cap, incremental hash, and PDF
   magic check; stop at limit+one input chunk even without `Content-Length`.
 - Use content-addressed final names, no-follow/exclusive creation, fsync, and atomic rename. A
   basename never identifies or overwrites stored content.
 - Add idempotent stage/publish/compensate/reconcile operations and a startup/operator recovery
   report. Consume only S02B canonical paths.
+- Promote a legacy document only after a trusted stored file hash matches the current canonical
+  bytes and DB/Chroma/FTS completeness reconciles. If no trustworthy pre-migration hash exists,
+  require explicit bounded re-ingestion; never infer trust from basename/path or current bytes.
 
 **Required tests**
 
@@ -789,10 +846,14 @@ symlink, or become queryable before every storage layer is ready.
 - Existing same-name file hash remains unchanged on every failure.
 - Staging rows/chunks are absent from collection scope/retrieval; interrupted stages reconcile or
   quarantine idempotently.
+- Populated legacy fixtures, including a basename whose bytes were replaced, remain quarantined;
+  only a hash-bound complete fixture promotes, and a row without prior trusted hash requires
+  explicit re-ingestion.
 
 **Merge gate:** original hashes changed by failed uploads are zero; bytes read stay within
 limit+one bounded chunk; visible partial documents/chunks and abandoned temp files after recovery
-are zero.
+are zero; queryable `legacy_unverified` documents and automatic promotions without a prior trusted
+hash are zero.
 
 **Out:** PDF extraction/confinement and browser publication flow (S12B); OCR; background runner.
 
@@ -800,7 +861,9 @@ are zero.
 
 > Implement only S12A after S02B+S04+S07+S11. Add the ingestion staging ADR/migration, bounded
 > streaming storage, content-addressed no-overwrite publication, and idempotent reconciliation.
-> Prove staging is never queryable. Do not parse PDFs, add OCR, or build background/browser flow.
+> Quarantine legacy rows and promote only from a prior trusted hash plus complete cross-store
+> evidence; otherwise require explicit re-ingestion. Prove staging/legacy-unverified content is
+> never queryable. Do not parse PDFs, add OCR, or build background/browser flow.
 
 ### S12B — Confine PDF parsing and publish complete ingestion
 
@@ -815,7 +878,7 @@ file+DB+vector+FTS work becomes ready.
   and embedding-batch limits with small synthetic threshold-crossing fixtures.
 - Drive S12A staging through parse → chunk → vector/FTS/DB work → publish, with compensation and
   restart recovery at every boundary.
-- Repair click/touch file-picker submission and provide bounded success/error state; S13C later
+- Repair click/touch file-picker submission and provide bounded success/error state; S13E later
   moves this work to the durable runner.
 
 **Required tests**
@@ -830,7 +893,10 @@ file+DB+vector+FTS work becomes ready.
 new; ready orphan and abandoned-stage counts are zero; parser resource observations stay within all
 caps.
 
-**Out:** OCR, bulk import, durable background/progress migration (S13C).
+**Exit gate:** only after S11, S12A, and S12B pass may S01's untrusted-PDF ingestion gate be enabled
+explicitly.
+
+**Out:** OCR, bulk import, durable background/progress migration (S13E).
 
 **Copy-ready GLM instruction**
 
@@ -1032,6 +1098,9 @@ formalization state contract.
 
 - Move interpretation/statement generation, elaboration, and proof search to S13A
   enqueue/status/explicit-cancel using S10 receipts, S08 deadlines, and S06 confined execution.
+- Bind the configured maximum proof-search iterations, sends, retries, input units, and output units
+  to S10's pre-reserved action ceiling. No iteration starts unless its worst-case billable attempts
+  remain covered.
 - Define monotonic per-step progress and source/evidence-bound terminal fragments.
 - Preserve mandatory interpretation confirmation, session cost cap, compiler evidence, “Goals
   closed” wording, and the PR-5 schema with no `PROOF_*`.
@@ -1043,18 +1112,22 @@ formalization state contract.
 - Each route returns before event-blocked provider/compiler work; one fenced attempt executes.
 - Cancel prevents later generation/evidence/source commit and leaves zero descendants.
 - Restart preserves safe/indeterminate provider outcomes and exact compiler evidence linkage.
+- Unicode-underestimated prompts and maximum-depth search cannot exceed the action/session cap;
+  indeterminate attempts retain their worst-case reservation.
 - Existing formalization/proof adversarial suite remains green.
 
 **Merge gate:** migrated routes return before blocked work release; duplicate provider/compile
-attempts, post-cancel commits, surviving descendants, and evidence/source mismatches are zero.
+attempts, post-cancel commits, surviving descendants, evidence/source mismatches, and
+action/session-cap overruns are zero.
 
 **Out:** `PROOF_*` migration; Socratic (S13C); ingestion (S13E); UI redesign.
 
 **Copy-ready GLM instruction**
 
 > Implement only S13D after S06+S10+S13A. Move formalization/elaboration/proof search to durable
-> execution with progress/cancel/restart evidence tests. Preserve PR-5 status semantics and “Goals
-> closed”; do not add `PROOF_*` or touch Socratic/ingestion/UI.
+> execution with progress/cancel/restart evidence tests and S10's pre-reserved worst-case action
+> ceiling across every bounded iteration/retry. Preserve PR-5 status semantics and “Goals closed”;
+> do not add `PROOF_*` or touch Socratic/ingestion/UI.
 
 ### S13E — Migrate PDF ingestion to the durable runner
 
@@ -1135,7 +1208,8 @@ screen reader, touch, and narrow viewports.
 - Preserve paragraphs, lists, local math, code, Lean blocks, and source citations while forbidding
   executable HTML, event handlers, remote images/resources, `javascript:`/unsafe URL schemes, and
   browser-tracking loads.
-- Add honest loading/progress/cancel/retry states from S13B/S13C without hiding terminal errors.
+- Add honest loading/progress/cancel/retry states from S13B/S13C/S13D/S13E without hiding terminal
+  errors.
 - Add `inert`, focus movement/restoration, focus trapping where appropriate, `aria-expanded`, live
   progress announcements, and accessible names/status.
 - Add responsive table wrappers, unclipped narrow layouts, touch targets, and tested 390px/desktop
@@ -1144,8 +1218,9 @@ screen reader, touch, and narrow viewports.
 
 **Required tests**
 
-- Browser tests cover Markdown/math/code escaping, long content, progress/cancel/error announcement,
-  off-canvas focus, keyboard-only navigation, touch file flow, and mobile/desktop overflow.
+- Browser tests cover Markdown/math/code escaping, long content, and progress/cancel/error
+  announcement for Ask, Socratic, formalization/proof, and ingestion, plus off-canvas focus,
+  keyboard-only navigation, touch file flow, and mobile/desktop overflow.
 - Axe (or equivalent) reports no serious/critical violations on primary screens.
 - No unexpected remote network request or browser console error occurs during the primary suite.
 - Hostile fixtures include script/event tags, unsafe URLs, SVG/MathML edges, malformed Markdown, and
@@ -1159,9 +1234,10 @@ all zero at desktop and 390px.
 
 **Copy-ready GLM instruction**
 
-> Implement only S16. Add safe rich math/Markdown rendering, truthful async states, offline assets,
-> and keyboard/screen-reader/mobile accessibility. Use Playwright plus axe and hostile rendering
-> fixtures. Do not change backend workflow semantics or replace the visual design system.
+> Implement only S16. Add safe rich math/Markdown rendering, truthful async states for every durable
+> workflow, offline assets, and keyboard/screen-reader/mobile accessibility. Use Playwright plus
+> axe and hostile rendering fixtures. Do not change backend workflow semantics or replace the
+> visual design system.
 
 ## 8. Block F — scale and final release gate
 
@@ -1198,9 +1274,10 @@ all zero at desktop and 390px.
 
 **Copy-ready GLM instruction**
 
-> Implement only S17. Replace full scans/N+1 work with scoped indexed queries, pagination, batched
-> hydration, bounded context, and measurable performance budgets. Preserve retrieval semantics and
-> report before/after evidence; do not change ranking to make benchmarks pass.
+> Implement only S17 after S04+S07+S13C+S13D+S13E+S14B. Replace full scans/N+1 work with scoped
+> indexed queries, pagination, batched hydration, bounded context, and measurable performance
+> budgets. Preserve retrieval semantics and report before/after evidence; do not change ranking to
+> make benchmarks pass.
 
 ## 9. Explicitly deferred
 
@@ -1221,12 +1298,15 @@ The stabilization program is complete only when all of the following are true:
    unauthorized provider payload.
 2. Real Lean execution is available only through the confined backend; host fallback is impossible;
    missing/malformed proof audit evidence is rejected.
-3. Concurrency stress tests produce no SQLite transaction corruption and identical generations
-   execute once.
+3. Concurrency stress tests produce no SQLite transaction corruption; identical concurrent requests
+   for the same project, action, canonical input, and idempotency key execute once without sharing
+   results across retention owners.
 4. Provider attempts, deadlines, queue concurrency, body/PDF sizes, parser/compiler resources, and
    context sizes all have enforced upper bounds.
-5. Cost/consent approval is source-bound, expiring, single-use, and transactionally capped.
+5. Cost/consent approval is source-bound, expiring, single-use, and transactionally capped by a
+   conservative ceiling covering every potentially billable send/retry/iteration.
 6. Browser Host/Origin/CSRF/CSP/offline-asset tests and atomic upload failure-injection tests pass.
+   Untrusted PDFs enter only through the bounded, confined, all-or-nothing ingestion pipeline.
 7. Long work exposes progress/cancel, real conversations persist safely, and primary desktop/mobile/
    keyboard flows pass browser and accessibility tests.
 8. Full suite, mypy, Ruff, dependency audit policy, migration tests, and current-head CI are green.
