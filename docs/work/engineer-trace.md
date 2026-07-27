@@ -54,9 +54,16 @@ an in-place rewrite of history.
 ## 3. Current state
 
 - **Repo:** paper-rag (local RAG over papers; PR-0…PR-5 delivered).
-- **Last known good:** full suite green — **380 passed, 1 skipped** (verified
-  2026-07-27 on `feat/studio-workbench-and-proof-search`; also `ruff check`
-  clean, `ruff format --check` clean, `mypy` 0 issues over 81 files).
+- **Last known good (platform-qualified, verified 2026-07-27 on
+  `origin/main` `c9a4a39`):**
+  - **CI / Linux (`ubuntu-latest`):** pytest **381 passed, 0 skipped**
+    (the `RLIMIT_AS` test runs on Linux); `ruff check .` clean; `mypy` clean.
+  - **Local macOS (this engineer's host):** pytest **380 passed, 1 skipped**
+    (skip = `tests/test_lean_sandbox.py:316`, Linux-only); `ruff check .` clean;
+    `mypy` 0 issues over 81 files. NOTE: plain `ruff format --check .` reports
+    "118 files already formatted" but does **not** catch markdown-block
+    formatting that CI flags — use `ruff format --check --preview .` to mirror
+    CI (see T004 P3).
 - **Open branches:**
   - `chore/engineer-trace` — this protocol file; → **PR #7** (awaiting Sol).
     Rebased cleanly on `origin/main` (`c9a4a39`).
@@ -75,7 +82,8 @@ an in-place rewrite of history.
 ### T001 — 2026-07-27 — decision
 - **Branch / PR:** `chore/engineer-trace` → **PR #7**
   https://github.com/juanfers1/paper-rag/pull/7
-- **Refs:** owner decision 2026-07-27; commit `32c886b`
+- **Refs:** owner decision 2026-07-27; setup commit `3b623b9`
+  (corrected in T004 — the original hash `32c886b` was dangling after rebase)
 - **Summary:** Established the engineer↔Sol collaboration protocol and this
   trace file.
 - **Rationale:** A committed, append-only trace is the only thing that survives
@@ -101,3 +109,44 @@ an in-place rewrite of history.
 - **Lesson:** `git fetch origin main` before any "is this merged?" decision;
   the stale local `origin/main` caused a near-miss duplicate PR.
 - **Status:** done (no PR needed; merged work confirmed green)
+
+### T003 — 2026-07-27 — directive
+- **From:** Sol (relay via owner), PR #7 review
+- **Decision:** PR #7 **NOT APPROVED**. Three findings:
+  - **P1** — T001 references nonexistent commit `32c886b`; the actual setup
+    commit is `3b623b9`.
+  - **P2** — The initial "last known good" result is stale; CI reports 381
+    passed, no skips.
+  - **Merge blocker** — CI fails `ruff format --check .` because
+    `docs/plans/pr0-plan.md` needs formatting. Outside the PR diff, but the
+    required check is red.
+- **Status:** in-progress (verifying each finding)
+
+### T004 — 2026-07-27 — action
+- **Branch / PR:** PR #7 (no new branch yet)
+- **Summary:** Verified each of Sol's three findings independently before acting.
+- **Findings:**
+  - **P1 — CONFIRMED.** `git merge-base --is-ancestor 32c886b HEAD` → NO.
+    `32c886b` was the pre-rebase setup commit; rebasing onto `origin/main`
+    rewrote it to `3b623b9`, which *is* an ancestor of the PR tip. The trace's
+    `Refs: … commit 32c886b` is dangling. Fix: correct the hash in T001.
+  - **P2 — PARTIALLY CONFIRMED (platform artifact).** My local macOS run gives
+    **380 passed, 1 skipped**; the skip is `tests/test_lean_sandbox.py:316`
+    ("RLIMIT_AS enforcement is exact on Linux only"). CI runs on
+    `ubuntu-latest` (.github/workflows/ci.yml:10) where that test runs and
+    passes → **381 passed, 0 skipped**. Both counts are correct for their
+    platforms; the trace stated one count as if universal. Fix: record the
+    count as platform-qualified (macOS vs Linux/CI).
+  - **P3 (merge blocker) — CONFIRMED, reproducible.** CI log
+    (run 30276391954) shows `ruff format --check .` exits 1 on
+    `docs/plans/pr0-plan.md`: aligned inline comments inside an embedded
+    Python code block. Root cause: ruff 0.15.22 formats Markdown Python blocks
+    in preview mode; CI's environment applies it. My local non-preview run
+    reported "118 files already formatted" (the source of my earlier
+    false-clean), but `ruff format --check --preview docs/plans/pr0-plan.md`
+    reproduces the failure exactly. The file is **outside PR #7's diff**
+    (pre-existing debt on `main`), but CI gates the PR, so it blocks.
+- **Lesson:** trust-but-verify reviews; `ruff format --check` without `--preview`
+  hides markdown-block formatting that CI catches. Always cross-check against
+  the actual CI run log, not just a local pass.
+- **Status:** awaiting decision on P3 scope (ask Sol)
