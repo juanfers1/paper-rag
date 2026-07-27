@@ -80,16 +80,17 @@ Signatures are contracts; bodies, private helpers and exact field validation are
 ### 4.1 Config
 ```python
 class AppConfig(BaseModel):
-    providers: dict[str, ProviderConfig]      # type: "anthropic" | "openai-compatible"
-    models: dict[str, ModelConfig]            # capabilities + params + pricing snapshot
-    tasks: dict[str, TaskConfig]              # ordered models, budgets, fallback flags
-    chunking: ChunkingConfig                  # size, overlap
-    retrieval: RetrievalConfig                # top_k
+    providers: dict[str, ProviderConfig]  # type: "anthropic" | "openai-compatible"
+    models: dict[str, ModelConfig]  # capabilities + params + pricing snapshot
+    tasks: dict[str, TaskConfig]  # ordered models, budgets, fallback flags
+    chunking: ChunkingConfig  # size, overlap
+    retrieval: RetrievalConfig  # top_k
     paths: PathsConfig
+
     @classmethod
     def load(cls, path: Path, env: Mapping[str, str]) -> "AppConfig": ...
     @property
-    def config_hash(self) -> str: ...         # sha256, secrets excluded
+    def config_hash(self) -> str: ...  # sha256, secrets excluded
 ```
 ### 4.2 Persistence
 ```python
@@ -106,9 +107,11 @@ Every table the spec marks as provenance-bearing includes: `model_id, provider, 
 class GenerationRequest(BaseModel):
     task: str
     system: str
-    messages: list[Message]                    # role: "user" | "assistant"
+    messages: list[Message]  # role: "user" | "assistant"
     max_tokens: int
-    params: dict[str, Any] = {}                # per-model, from config; may be empty
+    params: dict[str, Any] = {}  # per-model, from config; may be empty
+
+
 class GenerationResult(BaseModel):
     text: str
     model_id: str
@@ -117,7 +120,9 @@ class GenerationResult(BaseModel):
     output_tokens: int
     stop_reason: str
     latency_ms: int
-    record_id: int                             # persisted generation record
+    record_id: int  # persisted generation record
+
+
 class LLMProvider(Protocol):
     def generate(self, model_id: str, request: GenerationRequest) -> GenerationResult: ...
 ```
@@ -125,18 +130,25 @@ Invariants: clients never retry, never fall back, never read task config; they r
 ### 4.4 Policy engine
 ```python
 class RoutingDecision(BaseModel):
-    chain: list[str]                # ordered model_ids; length 1 when fallback disallowed
+    chain: list[str]  # ordered model_ids; length 1 when fallback disallowed
     params_by_model: dict[str, dict]
-    budget: Budget                  # max cost per request / per job
+    budget: Budget  # max cost per request / per job
     fallback_allowed: bool
-    reason: str                     # human-readable, logged
+    reason: str  # human-readable, logged
+
+
 class PolicyEngine:
     def __init__(self, config: AppConfig): ...
     def decide(self, task: str, collection: str | None = None) -> RoutingDecision: ...
+
+
 def generate_with_policy(
-    engine: PolicyEngine, providers: ProviderRegistry,
-    task: str, request: GenerationRequest, collection: str | None = None,
-) -> GenerationResult: ...          # walks the chain, enforces budget, records fallback_used
+    engine: PolicyEngine,
+    providers: ProviderRegistry,
+    task: str,
+    request: GenerationRequest,
+    collection: str | None = None,
+) -> GenerationResult: ...  # walks the chain, enforces budget, records fallback_used
 ```
 Invariants: `collection.allowed_providers` filters the chain *before* anything else; a task with `fallback_disabled` (all `evaluation` tasks) gets a chain of length 1; exhausting the chain raises `PolicyError` — it never silently succeeds.
 ### 4.5 RAG core
