@@ -17,6 +17,7 @@ from typing import Literal
 
 from paper_rag.config import AppConfig
 from paper_rag.core import AskDeps, VectorStore
+from paper_rag.domain.capabilities import assert_real_lean_allowed
 from paper_rag.db import (
     CollectionsRepo,
     CompilerRunsRepo,
@@ -178,6 +179,11 @@ class GuiDeps:
         return CollectionsRepo(self._connection())
 
     def lean_compiler(self) -> LeanCompiler:
+        # S01 containment: real Lean execution is disabled by default until
+        # S02B+S05+S06+S07 pass. This gate precedes the project-dir check so the
+        # stronger refusal is not masked by LeanProjectNotConfigured. Test fakes
+        # bypass deps.lean_compiler() entirely (they inject FakeLeanCompiler).
+        assert_real_lean_allowed(self.config)
         project_dir = self.config.formalization.lean_project_dir
         if project_dir is None:
             raise FormalizationError(

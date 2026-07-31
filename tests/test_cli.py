@@ -113,6 +113,10 @@ chunking: {{size: 220, overlap: 30}}
 retrieval: {{top_k: 5, embedder: test-hash}}
 formalization:
   lean_project_dir: lean-project
+capabilities:
+  remote_rag_generation: true
+  real_lean_execution: true
+  untrusted_pdf_ingestion: true
 paths:
   db: {tmp_path / "data.sqlite3"}
   chroma: {tmp_path / "chroma"}

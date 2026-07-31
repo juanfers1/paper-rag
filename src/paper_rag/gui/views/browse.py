@@ -21,6 +21,8 @@ from fastapi import APIRouter, File, Request, UploadFile
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
 from paper_rag.core import chunk_paper, ingest_pdf
+from paper_rag.domain.capabilities import assert_pdf_ingestion_allowed
+from paper_rag.errors import PaperRagError
 from paper_rag.db import (
     CompilerRunsRepo,
     FormalizationSessionsRepo,
@@ -134,6 +136,16 @@ def upload_paper(request: Request, file: Annotated[UploadFile, File(...)]) -> Re
             request,
             "papers.html",
             _papers_context(deps, error=f"only PDF uploads are supported (got '{file.filename}')"),
+        )
+    # S01 containment: refuse untrusted PDF ingestion before any body buffering
+    # or parser invocation. Runs after the suffix check but before file.file.read().
+    try:
+        assert_pdf_ingestion_allowed(deps.config)
+    except PaperRagError as exc:
+        return templates.TemplateResponse(
+            request,
+            "papers.html",
+            _papers_context(deps, error=str(exc)),
         )
     raw_dir = deps.config.paths.raw_pdfs
     raw_dir.mkdir(parents=True, exist_ok=True)

@@ -120,6 +120,11 @@ paths:
 """
     )
     config = AppConfig.load(config_path, env={})
+    # S01: tests legitimately exercise remote RAG, real Lean (via fakes), and PDF
+    # ingestion; enable all capabilities (test only).
+    from tests._capabilities import enable_all_capabilities
+
+    config = enable_all_capabilities(config)
 
     database = Database(tmp_path / "data.sqlite3", check_same_thread=False)
     database.migrate()
@@ -392,6 +397,9 @@ paths:
 """
     )
     config = AppConfig.load(config_path, env={})
+    from tests._capabilities import enable_all_capabilities
+
+    config = enable_all_capabilities(config)
     database = Database(tmp_path / "data_p.sqlite3", check_same_thread=False)
     database.migrate()
     connection = database.connect()
@@ -689,6 +697,9 @@ paths:
 """
     )
     config = AppConfig.load(config_path, env={})
+    from tests._capabilities import enable_all_capabilities
+
+    config = enable_all_capabilities(config)
     database = Database(tmp_path / "data_f.sqlite3", check_same_thread=False)
     database.migrate()
     connection = database.connect()

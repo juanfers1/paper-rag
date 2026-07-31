@@ -8,6 +8,7 @@ from typing import Literal
 
 from paper_rag.config import idempotency_key, stable_hash
 from paper_rag.core.models import AbstentionAnswer, Answer, SourceRef
+from paper_rag.domain.capabilities import assert_remote_rag_allowed
 from paper_rag.core.retrieval import retrieve
 from paper_rag.core.vectorstore import VectorStore
 from paper_rag.db import JobsRepo
@@ -138,6 +139,11 @@ def _record_gate_abstention(
 
 
 def ask(question: str, *, deps: AskDeps) -> Answer | AbstentionAnswer:
+    # S01 containment: retrieval scope is unproven for every collection (S03 adds
+    # CollectionScope), so remote RAG generation fails closed regardless of the
+    # collection's displayed visibility. Read config through the engine, which is
+    # always present and holds the same AppConfig the policy/routing decisions use.
+    assert_remote_rag_allowed(deps.engine.config)
     if deps.mode == "fusion":
         if deps.fusion is None:
             raise ConfigError("fusion ask requires FusionDeps")

@@ -218,6 +218,31 @@ class GuiConfig(BaseModel):
     csrf_required: bool = True
 
 
+class CapabilitiesConfig(BaseModel):
+    """S01 emergency containment gates (forensic remediation roadmap, card S01).
+
+    Three dangerous capabilities **default to disabled** (fail-closed posture).
+    They are plain ``bool`` (not ``Literal[False]``) so the deterministic test
+    harness can enable them in its own config YAML — S01's required tests must
+    keep "bounded fakes and unaffected local-only paths" working, and the CLI
+    integration tests load config from a path the harness controls. The safety
+    property is preserved by the **default**: production ``config.yaml`` does not
+    set these, so every production deployment is fail-closed. A later card lifts
+    a gate by changing the default after its exit chain passes, in a reviewed PR.
+
+    Re-enable exit chains (no intermediate card may silently lift a gate):
+    - ``remote_rag_generation``: S03 + S04 + S07 + S08 + S09B + S10
+    - ``real_lean_execution``:   S02B + S05 + S06 + S07
+    - ``untrusted_pdf_ingestion``: S11 + S12A + S12B
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    remote_rag_generation: bool = False
+    real_lean_execution: bool = False
+    untrusted_pdf_ingestion: bool = False
+
+
 class AppConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -230,6 +255,7 @@ class AppConfig(BaseModel):
     socratic: SocraticConfig = SocraticConfig()
     formalization: FormalizationConfig = FormalizationConfig()
     gui: GuiConfig = GuiConfig()
+    capabilities: CapabilitiesConfig = CapabilitiesConfig()
     paths: PathsConfig = PathsConfig()
 
     @model_validator(mode="after")
