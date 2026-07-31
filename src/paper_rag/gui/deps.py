@@ -17,7 +17,6 @@ from typing import Literal
 
 from paper_rag.config import AppConfig
 from paper_rag.core import AskDeps, VectorStore
-from paper_rag.domain.capabilities import assert_real_lean_allowed
 from paper_rag.db import (
     CollectionsRepo,
     CompilerRunsRepo,
@@ -29,6 +28,7 @@ from paper_rag.db import (
     SocraticTurnsRepo,
     TechniqueCardsRepo,
 )
+from paper_rag.domain.capabilities import assert_real_lean_allowed
 from paper_rag.errors import ConfigError, FormalizationError
 from paper_rag.formalization import (
     FormalizationDeps,

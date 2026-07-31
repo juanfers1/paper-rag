@@ -8,10 +8,10 @@ from typing import Literal
 
 from paper_rag.config import idempotency_key, stable_hash
 from paper_rag.core.models import AbstentionAnswer, Answer, SourceRef
-from paper_rag.domain.capabilities import assert_remote_rag_allowed
 from paper_rag.core.retrieval import retrieve
 from paper_rag.core.vectorstore import VectorStore
 from paper_rag.db import JobsRepo
+from paper_rag.domain.capabilities import assert_remote_rag_allowed
 from paper_rag.errors import ConfigError
 from paper_rag.policy import PolicyEngine, generate_with_policy
 from paper_rag.providers import GenerationRequest, Message, ProviderRegistry

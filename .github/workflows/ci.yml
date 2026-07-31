@@ -15,7 +15,14 @@ jobs:
           python-version: "3.12"
           cache: pip
       - run: python -m pip install -e ".[dev]"
+      # Full deterministic suite (excludes external by default).
       - run: python -m pytest
+      # S01 required CI groups: security-regression and concurrency regressions run
+      # as named steps so a boundary break cannot hide behind a flaky/optional job.
+      - name: security-regressions
+        run: python -m pytest -m "security_regression"
+      - name: concurrency
+        run: python -m pytest -m "concurrency"
       - run: python -m ruff check .
       - run: python -m ruff format --check .
       - run: python -m mypy

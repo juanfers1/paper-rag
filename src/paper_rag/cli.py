@@ -27,11 +27,6 @@ from paper_rag.core import (
     chunk_paper,
     ingest_pdf,
 )
-from paper_rag.domain.capabilities import (
-    assert_pdf_ingestion_allowed,
-    assert_real_lean_allowed,
-    assert_remote_rag_allowed,
-)
 from paper_rag.db import (
     CollectionsRepo,
     CompilerRunsRepo,
@@ -47,6 +42,10 @@ from paper_rag.db import (
     SourceDocumentsRepo,
     TechniqueCardsRepo,
     ensure_bootstrap,
+)
+from paper_rag.domain.capabilities import (
+    assert_pdf_ingestion_allowed,
+    assert_real_lean_allowed,
 )
 from paper_rag.errors import (
     ConfigError,

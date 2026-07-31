@@ -21,8 +21,6 @@ from fastapi import APIRouter, File, Request, UploadFile
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
 from paper_rag.core import chunk_paper, ingest_pdf
-from paper_rag.domain.capabilities import assert_pdf_ingestion_allowed
-from paper_rag.errors import PaperRagError
 from paper_rag.db import (
     CompilerRunsRepo,
     FormalizationSessionsRepo,
@@ -32,6 +30,8 @@ from paper_rag.db import (
     SocraticTurnsRepo,
     SourceDocumentsRepo,
 )
+from paper_rag.domain.capabilities import assert_pdf_ingestion_allowed
+from paper_rag.errors import PaperRagError
 from paper_rag.formalization import render_formalization_report
 from paper_rag.gui.access import visible_collections
 from paper_rag.gui.deps import GuiDeps

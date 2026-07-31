@@ -48,6 +48,8 @@ where = ["src"]
 addopts = "-q -m 'not external'"
 markers = [
     "external: tests that hit real APIs or download real models (excluded by default)",
+    "security_regression: containment/trust-boundary regressions that must run in required CI (S01)",
+    "concurrency: concurrency/transaction/isolation regressions that must run in required CI (S01)",
 ]
 pythonpath = ["src"]
 testpaths = ["tests"]

@@ -111,6 +111,19 @@ def create_app(deps: GuiDeps) -> FastAPI:
     env_globals["gui_retrieval_mode"] = getattr(retrieval_cfg, "mode", "baseline")
     env_globals["gui_lean_toolchain"] = getattr(formalize_cfg, "lean_toolchain", "")
     env_globals["gui_lean_ready"] = getattr(formalize_cfg, "lean_project_dir", None) is not None
+    # S01 honest UI: can the configured ask chain reach a remote provider? A model
+    # is remote-capable when its provider requires an API key. The label must not
+    # claim "private/local" when a remote egress path exists in the policy.
+    providers_dict = getattr(cfg, "providers", {})
+
+    def _model_is_remote(model_id: str) -> bool:
+        model = models_dict.get(model_id)
+        if model is None:
+            return False
+        provider = providers_dict.get(getattr(model, "provider", ""))
+        return bool(provider and getattr(provider, "requires_api_key", False))
+
+    env_globals["gui_remote_egress_possible"] = any(_model_is_remote(m) for m in ask_models)
     templates.env.filters["lean_highlight"] = _lean_highlight
 
     # ADR-039 + §Q4: per-process CSRF token. Generated once per process, embedded in every

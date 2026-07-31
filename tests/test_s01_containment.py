@@ -3,7 +3,7 @@
 Each test reproduces the defect first (the gate must refuse the path) and proves
 the spy records zero calls/bytes. Fakes and local-only paths are preserved by
 allowing tests to enable a capability through a config fixture that bypasses the
-production `Literal[False]` default.
+production disabled-by-default.
 """
 
 from __future__ import annotations
@@ -19,6 +19,8 @@ from paper_rag.core import ask
 from paper_rag.core.models import Answer
 from paper_rag.errors import PaperRagError
 
+# Module-level marker: every containment test is a required-CI security regression.
+pytestmark = pytest.mark.security_regression
 
 # --- helpers -----------------------------------------------------------------
 
@@ -56,9 +58,7 @@ class _SpyProvider:
         self.calls.append((model_id, request))
         # Return a minimal object ask() consumes; shape doesn't matter — the spy
         # must record zero calls when containment holds.
-        raise AssertionError(
-            "spy provider.generate() was reached — remote RAG containment failed"
-        )
+        raise AssertionError("spy provider.generate() was reached — remote RAG containment failed")
 
 
 # === Boundary A: remote RAG generation ========================================
@@ -197,3 +197,99 @@ def test_cli_add_pdf_refused(tmp_path: Path) -> None:
 
     with pytest.raises(PaperRagError):
         assert_pdf_ingestion_allowed(config)
+
+
+# === Boundary D: truthful local/remote UI language ===========================
+
+
+def _config_with_remote_provider(tmp_path: Path) -> AppConfig:
+    """A config whose ask model reaches a key-requiring (remote) provider."""
+    path = tmp_path / "remote-config.yaml"
+    path.write_text(
+        """
+providers:
+  remote:
+    type: openai-compatible
+    base_url: https://api.example.invalid/v1
+    requires_api_key: true
+models:
+  remote/model: {provider: remote, retention_class: account-dependent}
+tasks:
+  ask: {models: [remote/model]}
+""",
+        encoding="utf-8",
+    )
+    return AppConfig.load(path, env={})
+
+
+def test_remote_egress_flag_true_when_provider_requires_key(tmp_path: Path) -> None:
+    """create_app must expose gui_remote_egress_possible=True for a remote chain."""
+    from paper_rag.gui import create_app
+    from paper_rag.gui.deps import GuiDeps
+
+    config = _config_with_remote_provider(tmp_path)
+    # Build a minimal GuiDeps carrying only config; create_app reads globals from it.
+    deps = GuiDeps(
+        config=config,
+        engine=MagicMock(),
+        provider_factory=lambda *a, **k: MagicMock(),
+        database=MagicMock(),
+        store=MagicMock(),
+        statements_index=MagicMock(),
+        cards_index=MagicMock(),
+        project_id="p",
+    )
+    app = create_app(deps)
+    assert app.state.templates.env.globals["gui_remote_egress_possible"] is True
+
+
+def test_remote_egress_flag_false_for_local_only_provider(tmp_path: Path) -> None:
+    """create_app must expose gui_remote_egress_possible=False for a local chain."""
+    from paper_rag.gui import create_app
+    from paper_rag.gui.deps import GuiDeps
+
+    config = make_config(tmp_path)  # fake provider: requires_api_key=false
+    deps = GuiDeps(
+        config=config,
+        engine=MagicMock(),
+        provider_factory=lambda *a, **k: MagicMock(),
+        database=MagicMock(),
+        store=MagicMock(),
+        statements_index=MagicMock(),
+        cards_index=MagicMock(),
+        project_id="p",
+    )
+    app = create_app(deps)
+    assert app.state.templates.env.globals["gui_remote_egress_possible"] is False
+
+
+def test_ui_does_not_claim_local_only_when_remote_possible(tmp_path: Path) -> None:
+    """The rendered sidebar must not say 'Private to this machine' when remote egress exists."""
+    from fastapi.testclient import TestClient
+
+    from paper_rag.gui import create_app
+    from paper_rag.gui.deps import GuiDeps
+
+    config = _config_with_remote_provider(tmp_path)
+    config = config.model_copy(
+        update={
+            "capabilities": config.capabilities.model_copy(update={"remote_rag_generation": True})
+        }
+    )
+    deps = GuiDeps(
+        config=config,
+        engine=MagicMock(),
+        provider_factory=lambda *a, **k: MagicMock(),
+        database=MagicMock(),
+        store=MagicMock(),
+        statements_index=MagicMock(),
+        cards_index=MagicMock(),
+        project_id="p",
+    )
+    client = TestClient(create_app(deps))
+    response = client.get("/")
+    assert response.status_code == 200
+    body = response.text
+    # Truthful: a remote-capable chain must not claim "Private to this machine".
+    assert "Private to this machine" not in body
+    assert "remote" in body.lower()

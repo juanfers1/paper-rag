@@ -95,7 +95,11 @@
           <span class="profile-dot" aria-hidden="true"></span>
           <span>
             <strong>Local workspace</strong>
+            {% if gui_remote_egress_possible %}
+            <small>May send excerpts to a remote model</small>
+            {% else %}
             <small>Private to this machine</small>
+            {% endif %}
           </span>
         </div>
       </div>

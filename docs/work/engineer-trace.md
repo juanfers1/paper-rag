@@ -586,3 +586,48 @@ None. Q1 was resolved by Sol's approval and the merge of PR #7.
   fixtures); `domain/capabilities.py` gate functions; `CapabilityDisabled`
   domain error rendered by the existing GUI exception handler.
 - **Status:** plan written; failing tests next (M1, roadmap rule #2).
+
+### T024 — 2026-07-27 — action
+- **Branch / PR:** `fix/s01-emergency-containment`
+- **Refs:** T023; S01 milestones M1–M5
+- **Summary:** Implemented the three fail-closed containment gates and truthful UI.
+  **Design change from T023:** capabilities are `bool = False` defaults, **not**
+  `Literal[False]`. `Literal[False]` blocked the deterministic test harness from
+  enabling them (the CLI integration tests load config from a path the harness
+  controls, which can't use `model_construct`). `bool = False` preserves the
+  fail-closed production posture (production `config.yaml` doesn't set them)
+  while letting tests opt in. The safety property is "default off + no
+  production YAML sets them," not "YAML-unvalidatable."
+- **What landed (milestones M1–M5):**
+  - **Config:** `CapabilitiesConfig` (`remote_rag_generation`, `real_lean_execution`,
+    `untrusted_pdf_ingestion`, all default `False`) on `AppConfig`.
+  - **Gates:** `domain/capabilities.py` — `assert_remote_rag_allowed` (called at
+    the top of `ask()`), `assert_real_lean_allowed` (in `gui/deps.lean_compiler()`
+    and `cli._lean_compiler()`, before the project-dir check), `assert_pdf_ingestion_allowed`
+    (in the upload route before `file.file.read()` and in `cli._add_one` before
+    `ingest_pdf`). New `CapabilityDisabled` error.
+  - **Tests:** `tests/test_s01_containment.py` (11 tests, marked
+    `security_regression`) — spies record zero calls/bytes; fakes/local paths
+    preserved via `tests/_capabilities.py::enable_all_capabilities` and a
+    `capabilities:` block in the CLI test YAML.
+  - **Truthful UI:** `gui/app.py` exposes `gui_remote_egress_possible` (true if
+    any ask-chain model's provider `requires_api_key`); `base.html` sidebar shows
+    "May send excerpts to a remote model" instead of "Private to this machine"
+    when remote egress exists.
+  - **CI groups:** `.github/workflows/ci.yml` adds `security-regressions` and
+    `concurrency` named steps; `pyproject.toml` registers the markers; two
+    sentinels (`test_ci_group_sentinel.py`, `test_concurrency_sentinel.py`) guard
+    the wiring so a group can never silently run zero tests.
+- **Global checks (M6):** pytest **395 passed, 1 skipped**; ruff check clean;
+  ruff format clean (123 files); mypy clean (82 source files).
+- **Status:** implementation complete; opening S01 PR next (T025).
+
+### T025 — 2026-07-27 — action
+- **Branch / PR:** `fix/s01-emergency-containment` → S01 PR (to open)
+- **Refs:** T024; roadmap rule #10 (GLM must not merge)
+- **Summary:** Opening the S01 PR for Sol/Codex review. Used the roadmap's
+  review-handoff template (defect reproduced / root cause / change / non-goals /
+  compatibility / evidence / remaining risk). No gate is lifted; remote RAG,
+  real Lean, and untrusted PDF ingestion remain NO-GO until their exit chains
+  pass. GLM does not merge; owner merges after Sol approval.
+- **Status:** in-progress (PR open, awaiting Sol review)
