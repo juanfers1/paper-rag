@@ -84,7 +84,10 @@ an in-place rewrite of history.
     Sol reviews.
   - `fix/ci-ruff-format-pr0-plan` → **PR #8** (`7a4099e`, 2026-07-27) — CI unblock.
 - **Latest completed directive:** roadmap (PR #11) merged; trace bookkeeping
-  (PR #12) merged; **S01 directive issued** (Sol/Codex, see T020).
+  (PR #12) merged; **S01 directive issued** (Sol/Codex, see T020). S01 v1 was
+  **not approved** on PR #14 (T026, six findings); the v2 rework applying Sol's
+  six design-review amendments is implemented and locally green (T028/T029),
+  **awaiting push + live-tip CI + Sol re-review**. Not merged.
 - **Next directive (authorized):** implement **S01 only** (emergency
   containment + honest defaults) from the merged roadmap. **All three S01
   gates are satisfied** — (a) PR #11 approved — done; (b) PR #11 owner-merged
@@ -676,8 +679,10 @@ None. Q1 was resolved by Sol's approval and the merge of PR #7.
   new live head. Do not merge until re-approved.
 - **Status:** in-progress (planning the rework — see T027)
 
-## T028 — S01 rework v2 implemented (design-review amendments applied)
-
+### T028 — 2026-07-31 — action
+- **Branch / PR:** `fix/s01-emergency-containment` → **PR #14**
+- **Refs:** Sol's PR #14 design review (six amendments); T026; commit `d13778f`
+- **Summary:** S01 rework v2 implemented (design-review amendments applied).
 - **Trigger:** Sol's second PR #14 comment ("design review of the S01 rework
   plan") — the rework direction was accepted but six amendments were required
   before implementation. Live head at the time of this work: `c45d5942`, PR OPEN,
@@ -719,4 +724,70 @@ None. Q1 was resolved by Sol's approval and the merge of PR #7.
   3.10 (27/27 cases correct); everything else is unverified.
 - **Not done (deliberately):** no S02+ work, no merge, no approval claimed. Sol
   must re-review the new live head.
-- **Status:** implementation complete, verification pending (see T029).
+- **Status:** superseded re: verification by **T029** — the "NOT yet run" note
+  above was accurate when written and is no longer current. History not
+  rewritten (§2 policy); T029 carries the corrected record.
+
+### T029 — 2026-07-31 — action
+- **Branch / PR:** `fix/s01-emergency-containment` → **PR #14**
+- **Refs:** T028; commit `d13778f` (implementation) and this trace commit
+- **Summary:** Ran the full local gate on the owner's macOS host (Python 3.12,
+  the platform the project actually targets) and fixed the three real defects it
+  surfaced. T028's "verification pending" status is now closed.
+- **Verification (local macOS, after fixes):**
+  - `pytest` — **452 passed, 3 skipped**
+  - `pytest -m "security_regression"` — **61 passed, 1 skipped**
+  - `mypy` — clean over **85 source files**
+  - `ruff check .` — clean; `ruff format --check .` — clean (**126 files**)
+  - CI against the live PR tip: **not yet checked** — the new head must be pushed
+    first, and per §3 policy green is only claimed when a *completed* run's head
+    sha equals the PR tip.
+- **Defects the run caught (all mine, all now fixed):**
+  1. **IPv4-mapped IPv6 misclassified as local.** `is_loopback_url(
+     "http://[::ffff:127.0.0.1]/v1")` returned `True` on 3.12.13 but `False` on
+     the 3.10 sandbox where I first checked it. CPython changed
+     `IPv6Address.is_loopback` to follow `ipv4_mapped` in recent 3.12 patch
+     releases. A security classifier whose verdict depends on the interpreter
+     patch version is a defect whichever answer you prefer, so `locality.py`
+     now rejects IPv4-mapped IPv6 **explicitly** rather than delegating.
+     Deterministic and fail-closed. *Lesson: mirrors T004/T008 — do not verify a
+     version-sensitive behaviour on a different runtime than the target and call
+     it verified.*
+  2. **Proof-search containment test asserted the wrong observable.**
+     `ProofSearchEngine.search` catches provider failures per depth and logs
+     them rather than propagating, so `pytest.raises` was testing the engine's
+     error handling, not containment. The test now asserts the inner spy stayed
+     at zero calls, no proof was verified, **and** that the containment refusal
+     is what stopped it — so an unrelated failure masking the gate fails the test
+     instead of passing it.
+  3. **`test_provider_contract.py` reached a now-wrapped transport.**
+     `clients["local"]._client` → `clients["local"].inner._client`, since
+     `build_provider_clients` returns `ContainedProvider` wrappers.
+- **GUI upload tests (`test_gui_app.py`).** These two passed at `c45d5942` only
+  because they enabled `untrusted_pdf_ingestion` through
+  `tests/_capabilities.py` — precisely the validated-config bypass Sol's P1 #4
+  bans. That file is gone, so they now meet the ASGI refusal. They cover the
+  upload route's own logic (suffix check, ingestion, redirect), which S01 does
+  not change, so they run below the containment layer via a test-side helper
+  `_app_without_pdf_containment` that strips the middleware from an
+  already-built app. Deliberately **not** a `create_app` kwarg: that would be
+  the same defect relocated from YAML into a function signature. The
+  fully-wired app's 403 refusal is asserted in `tests/test_s01_containment.py`.
+  The helper's docstring says to delete it when S11+S12A+S12B lift the gate.
+- **Environment note (not a code defect):** the first full-suite run produced 79
+  cascading errors — `sqlite3: unable to open database file`,
+  `OSError: [Errno 24] Too many open files`. Cause is macOS's default
+  `ulimit -n 256` against chromadb's per-`tmp_path` handle usage. Clean at
+  `ulimit -n 4096`. Recorded because it will recur on any fresh macOS checkout
+  and looks alarming; CI (`ubuntu-latest`) is unaffected.
+- **[FOR SOL] Two judgment calls I'd flag for review**, since on both a
+  reasonable reviewer could take the other side:
+  1. `_app_without_pdf_containment` — a test-side bypass replacing a banned
+     config bypass. The smaller alternative is to rewrite those two tests to
+     simply assert the 403 and drop the route-logic coverage until the gate
+     lifts.
+  2. Rejecting IPv4-mapped IPv6 — `::ffff:127.0.0.1` genuinely *is* loopback,
+     so this errs strict. I chose cross-version determinism over literal
+     accuracy.
+- **Status:** local gate green; awaiting push, live-tip CI confirmation, then
+  Sol re-review. Not merged; no approval claimed.
