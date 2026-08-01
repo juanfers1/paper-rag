@@ -1085,3 +1085,24 @@ None. Q1 was resolved by Sol's approval and the merge of PR #7.
   instead of inferring committedness from filesystem existence.
 - **Status:** Linux lock and false-green fix are ready for the full current-head
   gate. They remain unmerged; Sol reviews and the owner merges.
+
+### T035 — 2026-08-01 — action
+- **From:** owner/Codex, continuing T034 (S02A live CI)
+- **Branch:** `chore/s02a-reproducible-dependencies`
+- **Refs:** T034; PR #15; GitHub Actions CI run `30682780580`
+- **The first pull-request CI run found a second executed-contract failure.** Lock
+  checks, the frozen dependency install, SBOM, full suite, security and concurrency
+  groups, Ruff, and mypy all passed. The final advisory scan failed because the
+  project itself had been installed with `pip install -e .`: `pip-audit --strict`
+  treats the editable distribution as a collection error even when
+  `--skip-editable` is present.
+- **Fixed without changing the audited trust object.** The roadmap and ADR require
+  scanning the frozen installed environment. `paper-rag` itself is an unpublished
+  first-party editable distribution, so `--skip-editable` is intentional; the
+  dependencies installed from the hashed lock remain the audit target. Removed
+  `--strict`, whose only effect here was to convert that requested skip into a
+  collection failure. Vulnerability findings still make `pip-audit` exit nonzero.
+  The static CI contract now requires `--skip-editable` and forbids combining it
+  with `--strict`, reproducing the exact failed command shape.
+- **Status:** PR #15 remains draft and unapproved until the replacement live-head
+  CI is fully green. Sol reviews; the owner merges.

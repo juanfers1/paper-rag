@@ -112,4 +112,4 @@ jobs:
           python -m tools.advisories validate
           IGNORES="$(python -m tools.advisories pip-audit-args)"
           echo "pip-audit ignores: ${IGNORES:-<none>}"
-          python -m pip_audit --strict --skip-editable --progress-spinner off $IGNORES
+          python -m pip_audit --skip-editable --progress-spinner off $IGNORES

@@ -120,6 +120,14 @@ def test_ci_runs_advisory_scanning_with_derived_ignores() -> None:
         "escapes the exception schema entirely: no expiry, no owner, no rationale, "
         "no invariant, and no test asserting any of them."
     )
+    assert "--skip-editable" in run, (
+        "advisory-scan must explicitly skip the unpublished editable paper-rag "
+        f"distribution while auditing its frozen dependencies; got {run!r}"
+    )
+    assert "--strict" not in run, (
+        "pip-audit --strict turns the intentional --skip-editable result into a "
+        "dependency-collection failure before findings are reported"
+    )
 
 
 def test_ci_validates_the_exception_file_before_scanning() -> None:
