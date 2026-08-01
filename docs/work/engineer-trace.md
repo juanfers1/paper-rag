@@ -870,3 +870,59 @@ None. Q1 was resolved by Sol's approval and the merge of PR #7.
   Live-tip CI still to be confirmed on the pushed head before re-review.
 - **Status:** local gate green; awaiting push, live-tip CI, then Sol re-review.
   Not merged; no approval claimed.
+
+### T031 — 2026-08-01 — directive
+- **From:** owner (relay), after PR #14 merge
+- **Branch / PR:** `chore/s02a-reproducible-dependencies` off `main` `cb55fe6`
+- **Refs:** roadmap card S02A; ADR-001; ADR-011; T004/T007/T008 (the observed
+  drift incident this card removes); T030 (S01 evidence corrections)
+- **Entry gate verified independently, not on word alone (§3 policy):**
+  `git fetch origin --prune` then `gh pr view 14` → `state=MERGED`,
+  `mergedAt=2026-08-01T02:18:36Z`, `mergeCommit=cb55fe6`,
+  `headRefOid=97a95bb` (matches T030's commit). `origin/main` advanced
+  `bd865b2..cb55fe6`. Before fetching, the local `origin/main` still read
+  `bd865b2` and I declined to branch on it — T002 records the near-miss duplicate
+  PR that a stale `origin/main` caused previously.
+- **Roadmap check:** S02A's `Depends on` is "plan merged" only; S01 and S02B are
+  listed as *parallel-capable*, not prerequisites. The owner's directive
+  nonetheless gated S02A on PR #14 merging, which is now satisfied, so the
+  stricter of the two conditions holds and no parallel-branch reasoning is needed.
+- **Scope (verbatim constraints):** implement **S02A only**. Plan doc before code.
+  Reproduce drift with deterministic failing tests first. ADR-041 selecting the
+  lock mechanism while preserving pip/setuptools and the no-uv decision unless
+  explicitly superseded with owner-reviewed rationale. One exact frozen dependency
+  graph with hashes where supported. Local bootstrap and CI use the same frozen
+  install. Explicit lock-check and frozen-install commands in CI. Pin Ruff, mypy,
+  pytest and other dev tooling. Dependency advisory scanning. SBOM from the frozen
+  environment. Machine-readable advisory exceptions requiring exact advisory ID,
+  rationale, embedded-only invariant, owner and expiry. CVE-2026-45829 conditional
+  only while Chroma `PersistentClient` is the sole reachable mode. Architecture
+  test prohibiting Chroma server/API startup or imports. Test that changed
+  dependency declarations invalidate the lock. Test expired, wildcard, ownerless
+  and rationale-free exceptions. Run `pip check`, advisory scanning, full pytest,
+  mypy, ruff and formatting. **Do not** inspect or expose the owner's real `.env`,
+  secrets or corpus. **Do not** change paths, permissions, runtime features, or
+  implement S02B+. One ready PR only after CI succeeds on its live head. Do not
+  merge; Sol reviews and the owner merges.
+- **M1 delivered:** `docs/plans/hardening-s02a-reproducible-dependencies.md` and
+  `docs/adr/ADR-041-dependency-locking.md`. ADR-041 **confirms** ADR-001 rather
+  than superseding it (setuptools, pyproject, pip install path, uv/poetry still
+  rejected) and answers ADR-001's "one fewer tool" rationale directly: pip-tools
+  is required only to *regenerate* the lock, while every install site uses stock
+  `pip --require-hashes`, so the tool count at install time is unchanged.
+- **`[FOR SOL]` open question — platform scope of the lock.** `--generate-hashes`
+  resolves per interpreter/platform, and this project ships platform-specific
+  wheels (chromadb, torch via sentence-transformers) with already-documented
+  macOS/Linux divergence. The plan plus ADR-041 propose **two locks generated from
+  the same declarations** (`requirements/linux-py312.txt` authoritative for CI,
+  `requirements/macos-py312.txt` for local bootstrap), with the lock check
+  validating both, so declarations stay single-sourced. The stricter alternative
+  is one Linux-only lock with local development inside a container, which would
+  conflict with ADR-001's documented `python -m venv` bootstrap. Owner/Sol
+  decision requested before M3.
+- **Verification constraint (recorded up front):** `pip-compile` needs Python 3.12
+  with PyPI access; this engineer's sandbox has 3.10 only, so lock generation must
+  run on the owner's host or in CI. Per T029/T030 — two cycles where asserting
+  unexecuted behaviour produced defects — no claim that the lock resolves or
+  installs will be made from inspection alone.
+- **Status:** M1 complete (plan + ADR); M2 (failing drift tests) next.
