@@ -4,6 +4,8 @@ import logging
 import sqlite3
 from pathlib import Path
 
+from paper_rag.storage import create_private_file, ensure_private_dir
+
 logger = logging.getLogger(__name__)
 
 _DEFAULT_MIGRATIONS_DIR = Path(__file__).resolve().parents[3] / "migrations"
@@ -36,7 +38,11 @@ class Database:
 
     def connect(self) -> sqlite3.Connection:
         if self._conn is None:
-            self.path.parent.mkdir(parents=True, exist_ok=True)
+            # S02B: the data directory is owner-only and the DB file is created
+            # 0o600 *before* SQLite opens it, so the mode never races the umask;
+            # the -wal/-shm sidecars inherit the main file's permissions.
+            ensure_private_dir(self.path.parent)
+            create_private_file(self.path)
             conn = sqlite3.connect(self.path, check_same_thread=self._check_same_thread)
             conn.row_factory = sqlite3.Row
             conn.execute("PRAGMA foreign_keys=ON")

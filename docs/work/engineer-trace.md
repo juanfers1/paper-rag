@@ -1106,3 +1106,31 @@ None. Q1 was resolved by Sol's approval and the merge of PR #7.
   with `--strict`, reproducing the exact failed command shape.
 - **Status:** PR #15 remains draft and unapproved until the replacement live-head
   CI is fully green. Sol reviews; the owner merges.
+### T036 — 2026-08-01 — action
+- **From:** owner/Claude (Cowork), starting S02B per the roadmap and
+  `docs/plans/guide-plan-remediation-to-product.md`
+- **Branch:** `fix/s02b-canonical-paths` (from `main` = `cb55fe6`; independent of PR #15)
+- **Refs:** roadmap §3 S02B; `docs/plans/hardening-s02b-canonical-paths.md`
+- **Plan first, then red, then green.** The per-card plan was drafted from code reading and
+  then corrected by implementation: (1) a missing `config.yaml` already fails closed via
+  `ConfigError`, so the headline resolution defect is the *advisory, per-consumer* resolver
+  trio (`Runtime.path`, `gui _resolve_path`, and `browse.py:141`'s raw bypass), not silent
+  bootstrap; (2) `config_hash` covers `model_dump()`, so anchoring lives in a `PrivateAttr`
+  config root + `resolved_paths` property to keep hashes machine-independent — a dedicated
+  test pins this; (3) the startup audit would have blocked `storage migrate-permissions`
+  itself, so the two storage commands explicitly bypass it (`Runtime.skip_storage_audit`).
+- **Change:** new `paper_rag/storage.py` (0700/0600 creation helpers, stat-only audit,
+  dry-runnable tighten); `AppConfig.resolved_paths` as the single resolver; fail-loud default
+  config discovery; `Database.connect` creates the DB 0600 before SQLite opens it (sidecars
+  inherit); GUI `_build_deps` anchors `config_root`; browse upload writes owner-only files;
+  `paper-rag storage audit|migrate-permissions`; runbook
+  `docs/runbooks/s02b-storage-migration.md`; 11 tests in `tests/test_s02b_storage.py`.
+- **Verified here (sandbox, owner-supplied CPython 3.12.13 aarch64, fresh-resolved deps
+  without sentence-transformers/torch — NOT the frozen lock):** the 11 new tests red on
+  `main` (9 failures) via a throwaway worktree, green on the branch; `test_config`,
+  `test_db`, `test_cli`, `test_s01_containment` green; the full suite minus the four
+  e2e files (real embedder required) passes 100% with 2 skips; `mypy src/paper_rag` clean
+  (86 files); repo-wide Ruff check/format clean at pinned 0.15.22. **Not verified here:** the
+  frozen-install gate and the four e2e suites.
+- **Status:** unmerged; owner runs the full local gate on the frozen 3.12 install; Sol
+  reviews; the owner merges.

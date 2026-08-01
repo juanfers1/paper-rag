@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, ValidationError, model_validator
 
 from paper_rag.config.hashing import stable_hash
 from paper_rag.errors import ConfigError
@@ -244,6 +244,11 @@ class CapabilitiesConfig(BaseModel):
 class AppConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
+    # S02B: the directory the config file was loaded from. Private attribute, so
+    # it is excluded from ``model_dump`` and therefore from ``config_hash`` —
+    # hashes must not vary with the machine or checkout location.
+    _config_root: Path | None = PrivateAttr(default=None)
+
     providers: dict[str, ProviderConfig]
     models: dict[str, ModelConfig]
     tasks: dict[str, TaskConfig]
@@ -299,6 +304,38 @@ class AppConfig(BaseModel):
         return self
 
     @property
+    def config_root(self) -> Path | None:
+        """Directory application-owned relative paths anchor to (S02B)."""
+        return self._config_root
+
+    def set_config_root(self, root: Path) -> None:
+        """Anchor relative ``paths`` entries; used by loaders/tests, set once."""
+        self._config_root = root.expanduser().resolve()
+
+    @property
+    def resolved_paths(self) -> PathsConfig:
+        """``paths`` with every relative entry joined to :meth:`config_root`.
+
+        The stored model keeps paths exactly as written (stable ``config_hash``);
+        consumers must use this property, never ``config.paths`` directly, so
+        resolution can never depend on the process working directory.
+        """
+        root = self._config_root
+        if root is None:
+            raise ConfigError(
+                "config paths accessed before a config root was set; load the config "
+                "with AppConfig.load(path, env) or call set_config_root() first"
+            )
+        updates = {
+            name: root / value
+            for name, value in (
+                (name, getattr(self.paths, name)) for name in PathsConfig.model_fields
+            )
+            if not value.is_absolute()
+        }
+        return self.paths.model_copy(update=updates)
+
+    @property
     def config_hash(self) -> str:
         """sha256 over the canonical JSON dump of the validated non-secret config."""
         return stable_hash(self.model_dump(mode="json"))
@@ -323,9 +360,11 @@ class AppConfig(BaseModel):
         if not isinstance(raw, dict):
             raise ConfigError(f"config file {path} must contain a YAML mapping at top level")
         try:
-            return cls.model_validate(raw)
+            config = cls.model_validate(raw)
         except ValidationError as exc:
             raise ConfigError(f"invalid config {path}: {exc}") from exc
+        config.set_config_root(path.expanduser().resolve().parent)
+        return config
 
 
 def missing_provider_secrets(config: AppConfig, env: Mapping[str, str]) -> list[str]:

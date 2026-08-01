@@ -541,10 +541,6 @@ class CsrfMiddleware:
         await send({"type": "http.response.body", "body": body})
 
 
-def _resolve_path(configured: Path, project_dir: Path) -> Path:
-    return configured if configured.is_absolute() else (project_dir / configured)
-
-
 def _make_embedder(model_name: str) -> Embedder:
     return SentenceTransformerEmbedder(model_name)
 
@@ -564,8 +560,13 @@ def _build_deps(
     ``env`` supplies the API-key values used for redaction parity with the CLI
     (``secret_values`` in ``ProviderRegistry``); it is never logged or persisted.
     """
-    db_path = _resolve_path(config.paths.db, project_dir)
-    chroma_path = _resolve_path(config.paths.chroma, project_dir)
+    # S02B: one resolver for the whole app. Tests that build an AppConfig
+    # directly (no file load) are anchored to the supplied project_dir here.
+    if config.config_root is None:
+        config.set_config_root(project_dir)
+    resolved = config.resolved_paths
+    db_path = resolved.db
+    chroma_path = resolved.chroma
     # check_same_thread=False: FastAPI serves requests in a worker thread. Safe under
     # single-user loopback with WAL mode and serialized writes; not built for concurrency.
     database = Database(db_path, check_same_thread=False)

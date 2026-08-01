@@ -15,6 +15,7 @@ import yaml
 from rich.console import Console
 from rich.table import Table
 
+from paper_rag import storage
 from paper_rag.cards import CARD_PROMPT_VERSION, CardDeps, extract_cards
 from paper_rag.config import AppConfig, load_env, missing_provider_secrets
 from paper_rag.core import (
@@ -131,6 +132,7 @@ golden_app = typer.Typer(no_args_is_help=True, help="Golden-set migration tools.
 index_app = typer.Typer(no_args_is_help=True, help="Derived retrieval index maintenance.")
 socratic_app = typer.Typer(no_args_is_help=True, help="Grounded N1-N4 Socratic tutoring.")
 formalize_app = typer.Typer(no_args_is_help=True, help="Lean statement formalization.")
+storage_app = typer.Typer(no_args_is_help=True, help="Local storage permissions (S02B).")
 app.add_typer(db_app, name="db")
 app.add_typer(config_app, name="config")
 app.add_typer(providers_app, name="providers")
@@ -141,7 +143,10 @@ app.add_typer(golden_app, name="golden")
 app.add_typer(index_app, name="index")
 app.add_typer(socratic_app, name="socratic")
 app.add_typer(formalize_app, name="formalize")
+app.add_typer(storage_app, name="storage")
 console = Console()
+# S02B storage warnings go to stderr so they never disturb parseable stdout.
+err_console = Console(stderr=True)
 
 
 def cli_errors[F: Callable[..., Any]](function: F) -> F:
@@ -161,6 +166,9 @@ def cli_errors[F: Callable[..., Any]](function: F) -> F:
 @dataclass
 class Runtime:
     config_path: Path
+    # S02B: the storage commands themselves must run against unsafe storage
+    # (they are the remediation), so they may bypass the startup audit.
+    skip_storage_audit: bool = field(default=False, init=False)
     _config: AppConfig | None = field(default=None, init=False)
     _env: dict[str, str] | None = field(default=None, init=False)
     _database: Database | None = field(default=None, init=False)
@@ -174,8 +182,29 @@ class Runtime:
     @property
     def config(self) -> AppConfig:
         if self._config is None:
-            self._config = AppConfig.load(self.config_path, self.env)
+            loaded = AppConfig.load(self.config_path, self.env)
+            if not self.skip_storage_audit:
+                self._audit_storage(loaded)
+            self._config = loaded
         return self._config
+
+    def _audit_storage(self, config: AppConfig) -> None:
+        """S02B: refuse unsafe local storage; warn (stderr, once) on loose modes."""
+        resolved = config.resolved_paths
+        candidates = [
+            self.config_path.parent / ".env",
+            resolved.db,
+            resolved.db.parent / (resolved.db.name + "-wal"),
+            resolved.db.parent / (resolved.db.name + "-shm"),
+            resolved.chroma,
+            resolved.raw_pdfs,
+        ]
+        findings = storage.audit(candidates)
+        refusals = [f.render() for f in findings if f.severity == "refuse"]
+        if refusals:
+            raise ConfigError("unsafe local storage: " + "; ".join(refusals))
+        for finding in findings:
+            err_console.print(f"[yellow]storage warning:[/yellow] {finding.render()}")
 
     @property
     def env(self) -> dict[str, str]:
@@ -189,7 +218,7 @@ class Runtime:
     @property
     def database(self) -> Database:
         if self._database is None:
-            self._database = Database(self.path(self.config.paths.db))
+            self._database = Database(self.config.resolved_paths.db)
             self._applied_migrations = self._database.migrate()
         return self._database
 
@@ -214,7 +243,7 @@ class Runtime:
     def store(self) -> VectorStore:
         if self._store is None:
             self._store = VectorStore(
-                self.path(self.config.paths.chroma),
+                self.config.resolved_paths.chroma,
                 self.embedder,
                 fts=ChunkFtsIndex(self.database.connect()),
             )
@@ -224,7 +253,7 @@ class Runtime:
     def statements_index(self) -> EmbeddingIndex:
         if self._statements_index is None:
             self._statements_index = EmbeddingIndex(
-                self.path(self.config.paths.chroma),
+                self.config.resolved_paths.chroma,
                 self.embedder,
                 STATEMENTS_COLLECTION,
             )
@@ -234,7 +263,7 @@ class Runtime:
     def cards_index(self) -> EmbeddingIndex:
         if self._cards_index is None:
             self._cards_index = EmbeddingIndex(
-                self.path(self.config.paths.chroma),
+                self.config.resolved_paths.chroma,
                 self.embedder,
                 TECHNIQUE_CARDS_COLLECTION,
             )
@@ -282,7 +311,16 @@ def main(
         typer.Option("--config", help="Path to the non-secret YAML configuration."),
     ] = Path("config.yaml"),
 ) -> None:
-    ctx.obj = Runtime(config_path.expanduser().resolve())
+    resolved = config_path.expanduser().resolve()
+    if not resolved.exists():
+        # S02B: the default is CWD-relative; a missing config must fail loudly
+        # here instead of any command lazily bootstrapping a fresh data tree.
+        err_console.print(
+            f"[red]Error:[/red] config file not found: {resolved} "
+            "(pass --config /path/to/config.yaml)"
+        )
+        raise typer.Exit(code=2)
+    ctx.obj = Runtime(resolved)
 
 
 @db_app.command("migrate")
@@ -296,6 +334,52 @@ def db_migrate(ctx: typer.Context) -> None:
     else:
         console.print("Database is up to date.")
     console.print(f"Database: {runtime.database.path}")
+
+
+def _storage_entries(runtime: Runtime) -> tuple[list[Path], list[Path]]:
+    resolved = runtime.config.resolved_paths
+    return storage.app_owned_entries(
+        runtime.config_path.parent,
+        db=resolved.db,
+        chroma=resolved.chroma,
+        raw_pdfs=resolved.raw_pdfs,
+        env_file=runtime.config_path.parent / ".env",
+    )
+
+
+@storage_app.command("audit")
+@cli_errors
+def storage_audit(ctx: typer.Context) -> None:
+    """Report unsafe modes/ownership on app-owned storage (stat only)."""
+    runtime = _runtime(ctx)
+    runtime.skip_storage_audit = True
+    dirs, files = _storage_entries(runtime)
+    findings = storage.audit(dirs + files)
+    for finding in findings:
+        console.print(f"{finding.severity}: {finding.render()}")
+    if not findings:
+        console.print("storage audit clean")
+    if any(f.severity == "refuse" for f in findings):
+        raise typer.Exit(code=1)
+
+
+@storage_app.command("migrate-permissions")
+@cli_errors
+def storage_migrate_permissions(
+    ctx: typer.Context,
+    dry_run: Annotated[
+        bool, typer.Option("--dry-run", help="Report without changing modes.")
+    ] = False,
+) -> None:
+    """Tighten app-owned dirs to 0700 and files to 0600; external paths untouched."""
+    runtime = _runtime(ctx)
+    runtime.skip_storage_audit = True
+    dirs, files = _storage_entries(runtime)
+    report = storage.tighten(dirs, files, dry_run=dry_run)
+    for line in report:
+        console.print(line)
+    if not report:
+        console.print("storage permissions already private")
 
 
 @config_app.command("validate")
@@ -378,7 +462,7 @@ def add_pdfs_dir(
     collection: Annotated[str, typer.Option("--collection")] = "default",
 ) -> None:
     runtime = _runtime(ctx)
-    root = directory or runtime.path(runtime.config.paths.raw_pdfs)
+    root = directory or runtime.config.resolved_paths.raw_pdfs
     if not root.is_dir():
         raise ConfigError(f"PDF directory not found: {root}")
     paths = sorted(path for path in root.iterdir() if path.suffix.lower() == ".pdf")
