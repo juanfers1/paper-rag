@@ -138,9 +138,17 @@ def migrate_golden_to_proof_ids(
             )
         )
 
-    write_private_text(out_path, "".join(f"{line}\n" for line in migrated))
+    write_private_text(
+        out_path,
+        "".join(f"{line}\n" for line in migrated),
+        private_parent=False,
+    )
     annotation_path = out_path.with_name("needs-annotation.jsonl")
-    write_private_text(annotation_path, "".join(f"{line}\n" for line in annotations))
+    write_private_text(
+        annotation_path,
+        "".join(f"{line}\n" for line in annotations),
+        private_parent=False,
+    )
     return MigrationReport(
         mapped=mapped,
         needs_annotation=len(annotations),

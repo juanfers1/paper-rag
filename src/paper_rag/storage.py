@@ -62,14 +62,21 @@ def ensure_private_dir(path: Path) -> None:
         path.chmod(PRIVATE_DIR_MODE)
 
 
-def create_private_file(path: Path) -> None:
+def create_private_file(path: Path, *, private_parent: bool = True) -> None:
     """Create an empty ``0o600`` file atomically with its mode (umask-proof).
 
     Existing files are left untouched; ``migrate-permissions`` tightens those.
+    ``private_parent=False`` may create a missing operator-selected parent but
+    never changes an existing external parent's mode.
     """
     if path.exists():
         return
-    ensure_private_dir(path.parent)
+    if private_parent:
+        ensure_private_dir(path.parent)
+    else:
+        # Explicit operator destinations may be created, but existing external
+        # parent directories retain their owner-selected permissions.
+        path.parent.mkdir(parents=True, exist_ok=True)
     flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY
     try:
         fd = os.open(str(path), flags, PRIVATE_FILE_MODE)
@@ -78,15 +85,21 @@ def create_private_file(path: Path) -> None:
     os.close(fd)
 
 
-def write_private_bytes(path: Path, data: bytes) -> None:
+def write_private_bytes(path: Path, data: bytes, *, private_parent: bool = True) -> None:
     """Write ``data`` so the final file at ``path`` is a regular ``0o600`` file.
 
     The bytes land in a same-directory ``0o600`` temp file which then atomically
     replaces ``path``. An existing loose file therefore *ends* private, and an
     existing symlink is replaced as a link — its target is never written
-    through or chmodded.
+    through or chmodded. ``private_parent=False`` preserves existing external
+    parent modes.
     """
-    ensure_private_dir(path.parent)
+    if private_parent:
+        ensure_private_dir(path.parent)
+    else:
+        # Explicit operator destinations may be created, but existing external
+        # parent directories retain their owner-selected permissions.
+        path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
     tmp = Path(tmp_name)
     try:
@@ -100,9 +113,15 @@ def write_private_bytes(path: Path, data: bytes) -> None:
         raise
 
 
-def write_private_text(path: Path, text: str, *, encoding: str = "utf-8") -> None:
+def write_private_text(
+    path: Path,
+    text: str,
+    *,
+    encoding: str = "utf-8",
+    private_parent: bool = True,
+) -> None:
     """:func:`write_private_bytes` for text content."""
-    write_private_bytes(path, text.encode(encoding))
+    write_private_bytes(path, text.encode(encoding), private_parent=private_parent)
 
 
 @dataclass(frozen=True)
@@ -151,7 +170,14 @@ def audit(paths: list[Path]) -> list[StorageFinding]:
 
 
 def app_owned_entries(
-    root: Path, *, db: Path, chroma: Path, raw_pdfs: Path, env_file: Path
+    root: Path,
+    *,
+    db: Path | None,
+    chroma: Path | None,
+    raw_pdfs: Path | None,
+    golden: Path | None,
+    reports: Path | None,
+    env_file: Path,
 ) -> tuple[list[Path], list[Path]]:
     """(directories, files) that S02B owns: existing entries under ``root`` only.
 
@@ -175,15 +201,18 @@ def app_owned_entries(
 
     dirs: list[Path] = []
     files: list[Path] = []
-    for sidecar in ("", "-wal", "-shm"):
-        candidate = db.parent / (db.name + sidecar)
-        if owned(candidate):
-            files.append(candidate)
-    if owned(db.parent):
-        dirs.append(db.parent)
+    if db is not None:
+        for sidecar in ("", "-wal", "-shm"):
+            candidate = db.parent / (db.name + sidecar)
+            if owned(candidate):
+                files.append(candidate)
+        if owned(db.parent):
+            dirs.append(db.parent)
     if owned(env_file):
         files.append(env_file)
-    for tree in (chroma, raw_pdfs):
+    for tree in (chroma, raw_pdfs, golden, reports):
+        if tree is None:
+            continue
         if not owned(tree):
             continue
         dirs.append(tree)

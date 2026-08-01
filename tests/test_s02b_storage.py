@@ -173,7 +173,8 @@ def test_runtime_refuses_group_writable_env(tmp_path: Path) -> None:
     result = runner.invoke(cli.app, ["--config", str(config), "db", "migrate"])
     assert result.exit_code == 1
     assert "TOPSECRET" not in result.output  # never any contents; belt & braces
-    assert "writable by group/other" in result.output
+    assert "writable by" in result.output
+    assert "group/other" in result.output
 
 
 # --- 4. migration ------------------------------------------------------------
@@ -267,7 +268,8 @@ def test_migrate_never_follows_symlinks(tmp_path: Path) -> None:
     (data / "raw_pdfs").symlink_to(target_dir)
 
     result = runner.invoke(cli.app, ["--config", str(config), "storage", "migrate-permissions"])
-    assert result.exit_code == 0, result.output
+    assert result.exit_code == 1
+    assert "escapes config root" in result.output
     assert _mode(target_dir) == 0o755
     assert _mode(target_file) == 0o644
 
@@ -360,3 +362,123 @@ def test_write_private_text_owner_only(tmp_path: Path) -> None:
         os.umask(previous)
     assert target.read_text() == "# ok\n"
     assert _mode(target) == 0o600
+
+
+# --- 6. external creation boundary + complete migration (Sol re-review 2) ----
+
+
+@posix_only
+def test_relative_db_escape_refused_before_mutation(tmp_path: Path) -> None:
+    """Relative app-owned storage may not escape the canonical config root."""
+    project = tmp_path / "proj"
+    external = tmp_path / "external"
+    external.mkdir()
+    external.chmod(0o755)
+    config = _write_config(project, extra="paths: {db: ../external/escaped.sqlite3}\n")
+
+    result = runner.invoke(cli.app, ["--config", str(config), "db", "migrate"])
+
+    assert result.exit_code == 1
+    assert "escapes config root" in result.output
+    assert not (external / "escaped.sqlite3").exists()
+    assert _mode(external) == 0o755
+
+
+@posix_only
+def test_absolute_external_db_parent_mode_untouched(tmp_path: Path) -> None:
+    """An absolute DB path may create its DB, but never chmod its external parent."""
+    project = tmp_path / "proj"
+    external = tmp_path / "external"
+    external.mkdir()
+    external.chmod(0o755)
+    db_path = external / "external.sqlite3"
+    config = _write_config(project, extra=f"paths: {{db: {db_path}}}\n")
+
+    result = runner.invoke(cli.app, ["--config", str(config), "db", "migrate"])
+
+    assert result.exit_code == 0, result.output
+    assert _mode(external) == 0o755
+    assert _mode(db_path) == 0o600
+
+
+@posix_only
+def test_operator_output_parent_mode_untouched(tmp_path: Path) -> None:
+    """Explicit report destinations are external; only the new file becomes private."""
+    project = tmp_path / "proj"
+    config = _write_config(project)
+    external = tmp_path / "shared-reports"
+    external.mkdir()
+    external.chmod(0o755)
+    report = external / "socratic.md"
+
+    result = runner.invoke(
+        cli.app,
+        ["--config", str(config), "socratic", "report", "--output", str(report)],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert _mode(external) == 0o755
+    assert _mode(report) == 0o600
+
+
+@posix_only
+def test_migrate_includes_relative_golden_and_report_trees(tmp_path: Path) -> None:
+    """Existing configured app-owned artifacts are audited and tightened recursively."""
+    project = tmp_path / "proj"
+    config = _write_config(project)
+    golden = project / "data" / "golden" / "old.jsonl"
+    report = project / "reports" / "old.md"
+    golden.parent.mkdir(parents=True)
+    report.parent.mkdir()
+    golden.write_text("golden-secret\n")
+    report.write_text("report-secret\n")
+    for path in (golden.parent, report.parent):
+        path.chmod(0o755)
+    for path in (golden, report):
+        path.chmod(0o644)
+    contents = {path: path.read_bytes() for path in (golden, report)}
+
+    audit = runner.invoke(cli.app, ["--config", str(config), "storage", "audit"])
+    assert audit.exit_code == 0, audit.output
+    assert "old.jsonl" in audit.output
+    assert "old.md" in audit.output
+
+    result = runner.invoke(cli.app, ["--config", str(config), "storage", "migrate-permissions"])
+
+    assert result.exit_code == 0, result.output
+    for path in (golden.parent, report.parent):
+        assert _mode(path) == 0o700
+    for path in (golden, report):
+        assert _mode(path) == 0o600
+        assert path.read_bytes() == contents[path]
+
+
+@posix_only
+def test_migrate_excludes_absolute_golden_and_report_trees(tmp_path: Path) -> None:
+    """Absolute YAML paths stay external even when they happen to be below config_root."""
+    project = tmp_path / "proj"
+    project.mkdir()
+    external_golden = project / "owner-external-golden"
+    external_reports = project / "owner-external-reports"
+    external_golden.mkdir()
+    external_reports.mkdir()
+    golden = external_golden / "keep.jsonl"
+    report = external_reports / "keep.md"
+    golden.write_text("golden\n")
+    report.write_text("report\n")
+    for path in (external_golden, external_reports):
+        path.chmod(0o755)
+    for path in (golden, report):
+        path.chmod(0o644)
+    config = _write_config(
+        project,
+        extra=(f"paths:\n  golden: {external_golden}\n  reports: {external_reports}\n"),
+    )
+
+    result = runner.invoke(cli.app, ["--config", str(config), "storage", "migrate-permissions"])
+
+    assert result.exit_code == 0, result.output
+    for path in (external_golden, external_reports):
+        assert _mode(path) == 0o755
+    for path in (golden, report):
+        assert _mode(path) == 0o644

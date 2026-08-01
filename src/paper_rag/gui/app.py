@@ -569,7 +569,11 @@ def _build_deps(
     chroma_path = resolved.chroma
     # check_same_thread=False: FastAPI serves requests in a worker thread. Safe under
     # single-user loopback with WAL mode and serialized writes; not built for concurrency.
-    database = Database(db_path, check_same_thread=False)
+    database = Database(
+        db_path,
+        check_same_thread=False,
+        private_parent=not config.path_is_external("db"),
+    )
     database.migrate()
     connection = database.connect()
     ids = ensure_bootstrap(connection, config)

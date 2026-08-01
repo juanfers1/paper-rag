@@ -34,7 +34,7 @@ from paper_rag.formalization import render_formalization_report
 from paper_rag.gui.access import visible_collections
 from paper_rag.gui.deps import GuiDeps
 from paper_rag.socratic import render_socratic_report
-from paper_rag.storage import ensure_private_dir, write_private_bytes
+from paper_rag.storage import write_private_bytes
 
 router = APIRouter()
 
@@ -141,9 +141,12 @@ def upload_paper(request: Request, file: Annotated[UploadFile, File(...)]) -> Re
     # lived here ran after FastAPI had already consumed the multipart body.
     # S02B: resolved (CWD-independent) path; the stored PDF is owner-only.
     raw_dir = deps.config.resolved_paths.raw_pdfs
-    ensure_private_dir(raw_dir)
     target = raw_dir / filename
-    write_private_bytes(target, file.file.read())
+    write_private_bytes(
+        target,
+        file.file.read(),
+        private_parent=not deps.config.path_is_external("raw_pdfs"),
+    )
     try:
         paper = ingest_pdf(target)
         chunks = chunk_paper(paper, deps.config.chunking)

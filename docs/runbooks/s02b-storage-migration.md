@@ -5,10 +5,11 @@ files are created private automatically; this runbook only tightens what already
 
 ## What it changes
 
-Application-owned entries under the config root only: the SQLite DB and `-wal`/`-shm`
-sidecars, the chroma tree, the raw-PDF tree, and `.env` — directories to `0700`, files to
-`0600`. Paths configured absolute outside the config root (e.g. an external raw-PDF folder or
-Lean project) are reported as external and **never** chmodded. File contents are never read or
+Application-owned entries configured with relative YAML paths under the config root: the SQLite
+DB and `-wal`/`-shm` sidecars, chroma, raw-PDF, golden, and report trees, plus `.env` — directories
+to `0700`, files to `0600`. Absolute YAML paths are operator-owned external storage and are
+**never** audited or chmodded, even if they happen to be located beneath the config root. Relative
+paths that escape the root are refused with a configuration error. File contents are never read or
 printed by any storage command.
 
 ## Procedure

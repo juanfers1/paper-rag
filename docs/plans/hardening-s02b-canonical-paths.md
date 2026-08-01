@@ -50,14 +50,14 @@ formalization engines, or migrations.
 
 ### 1. Resolve once, at config load
 
-`AppConfig.load` gains a mandatory anchor: the resolved config file's parent directory. It
-returns a config whose `paths.*` are **already absolute** (relative entries joined to the
-anchor; absolute entries honored as owner-supplied external paths). `PathsConfig` keeps
-accepting relative values in YAML — resolution happens in the loader, so no config file changes.
-`Runtime.path` becomes a thin assert-absolute passthrough retained for compatibility;
-`browse.py:141` switches to the resolved value. A regression test walks `src/` and asserts no
-module joins `config.paths` values to CWD (the S02A workflow-contract style: structural, not
-behavioral).
+`AppConfig.load` records a mandatory private anchor: the resolved config file's parent directory.
+The serialized model keeps paths exactly as written so `config_hash` remains portable;
+`resolved_paths` and `resolved_lean_project_dir` are the only filesystem-facing views. Relative
+entries are canonicalized under the anchor and refused if `..` or a symlink ancestor escapes it.
+Absolute entries pass through as operator-owned external paths. `path_is_external` preserves that
+ownership distinction for creation/audit consumers, and `Runtime.path` is removed. A regression
+test walks `src/` and asserts no module joins `config.paths` values itself (the S02A
+workflow-contract style: structural, not behavioral).
 
 ### 2. Config discovery fails closed
 
@@ -68,18 +68,23 @@ predictable failure over clever discovery.
 
 ### 3. Private creation modes
 
-New `config/storage.py` helpers, used at every creation site of application-owned files:
+New `paper_rag/storage.py` helpers, used at every creation site of sensitive files:
 
 - `ensure_private_dir(p)` — `mkdir(mode=0o700)`; if pre-existing, owned by us, and looser,
   tighten to 0o700.
-- `open_private(p)` — `os.open(..., 0o600)`-backed creation so the mode is atomic with
-  creation (umask-proof), used for the DB before SQLite first connects (sidecars inherit the
-  DB's mode), golden/review exports, and report files.
+- `create_private_file(p)` / `write_private_{bytes,text}(p, ...)` — `os.open`/same-directory
+  tempfile creation at `0o600` so the mode is atomic and umask-proof. DB creation, GUI uploads,
+  golden/review exports, and report files use these helpers.
 
-External paths are never touched: anything absolute in YAML (e.g.
-`formalization.lean_project_dir`, an absolute `paths.raw_pdfs`) is recorded as external and
-exempt from chmod/tightening — matching the card's "do not silently chmod an external Lean
-project or operator-supplied source PDF".
+Parent management is explicit. Relative configured storage may create/tighten app-owned parents;
+absolute YAML paths and explicit CLI output destinations may create the requested file but never
+chmod an existing external parent directory.
+
+External paths are never chmodded: anything absolute in YAML (e.g.
+`formalization.lean_project_dir`, an absolute `paths.raw_pdfs`/`paths.db`) is classified as
+external and exempt from audit/migration/parent tightening — matching the card's "do not silently
+chmod an external Lean project or operator-supplied source PDF". Relative escapes are refused;
+operators must use an explicit absolute value when they intentionally select external storage.
 
 ### 3b. Audit bypass for the remediation commands (added during implementation)
 
@@ -89,8 +94,9 @@ therefore set `Runtime.skip_storage_audit` and are the only paths that may bypas
 
 ### 4. Audit: warn vs refuse
 
-At `Runtime`/GUI startup, audit `.env`, the DB, and the data dirs (stat only — contents are
-never read for auditing and never printed):
+At `Runtime`/GUI startup, audit `.env`, the DB/sidecars, and every existing relative-config
+chroma/raw-PDF/golden/report tree (stat only — contents are never read for auditing and never
+printed):
 
 - **Refuse** (fail closed, named path + observed mode only): foreign ownership, or
   world/group-**writable** sensitive file.
@@ -131,6 +137,10 @@ files end 0600, symlink targets untouched); ``resolved_lean_project_dir`` as the
 resolver for CLI and GUI (``Runtime.path`` deleted); per-ancestor 0700 creation and private
 writes for reports, review exports, and golden migration outputs.
 
+The second re-review closed the remaining creation boundary: relative configured paths are
+contained before any filesystem mutation; absolute YAML paths and explicit CLI output parents are
+never chmodded; and audit/migration now recursively cover existing relative golden/report trees.
+
 ## Non-goals
 
 Dependency policy (S02A), container mounts and Lean confinement (S06), upload staging (S12A),
@@ -155,11 +165,8 @@ occurs outside the explicit, dry-runnable `migrate-permissions`.
 
 ## Verification constraint (recorded honestly)
 
-Implemented and executed in the Cowork sandbox on Python 3.12.13 (owner-supplied
-standalone build, aarch64) with a fresh-resolved dependency set — **not** the frozen lock, and
-without `sentence-transformers`/torch (lazily imported; not needed by these tests). Evidence so
-far: the 11 S02B tests are red on `main` (9 failures; 2 pass because missing-config already
-failed closed and the new helper module is self-consistent) and green on the branch;
-`test_config`, `test_db`, `test_cli`, `test_s01_containment` pass; repo-wide Ruff
-check/format clean at the pinned 0.15.22. The owner must still run the full gate — complete
-pytest suite, mypy, Ruff — on the frozen 3.12 install before review, per roadmap §1 rule 7.
+Initial implementation evidence is recorded in T036–T037. Final current-head evidence after the
+second review is recorded in T038: 24/24 S02B tests and the complete 551-test frozen Python 3.12
+suite pass locally (3 documented skips), along with the named security/concurrency groups, mypy,
+Ruff, `pip check`, the macOS lock verification, and the advisory scan. Live-head GitHub checks
+remain the final merge gate.

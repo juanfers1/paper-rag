@@ -56,7 +56,11 @@ def export_blind(
             )
         rows.append(row)
     output.parent.mkdir(parents=True, exist_ok=True)
-    write_private_text(output, "".join(canonical_json(row) + "\n" for row in rows))
+    write_private_text(
+        output,
+        "".join(canonical_json(row) + "\n" for row in rows),
+        private_parent=False,
+    )
     return len(rows)
 
 

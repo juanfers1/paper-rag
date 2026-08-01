@@ -1162,3 +1162,25 @@ None. Q1 was resolved by Sol's approval and the merge of PR #7.
 - **Status:** unmerged; rebased onto post-PR#15 `main` (`6da2a6f`), trace
   conflict resolved by keeping T031–T035 then T036–T037; owner runs the frozen
   gate; Sol re-reviews.
+
+### T038 — 2026-08-01 — action
+- **From:** owner/Codex, closing Sol's second review of PR #16
+- **Branch:** `fix/s02b-canonical-paths`
+- **Refs:** PR #16; T036–T037; `docs/plans/hardening-s02b-canonical-paths.md`
+- **The remaining creation boundary was reproduced before the fix.** Four new checks failed on
+  the T037 head: a relative DB path escaped through `..` and created/chmodded external storage;
+  an absolute external DB path chmodded its parent; explicit report output chmodded its operator
+  directory; and permission migration omitted existing golden/report trees. A fifth test pinned
+  the already-safe external absolute golden/report case.
+- **Ownership is now explicit end to end.** Relative configured paths are canonicalized and must
+  remain under `config_root`; absolute YAML values are classified as operator-owned external
+  paths. DB creation, GUI uploads, and report/export writes create sensitive files at 0600 without
+  chmodding external parents. Audit and migration recursively include relative-config DB,
+  chroma, raw-PDF, golden, and report trees while excluding every absolute-config tree even when
+  it happens to lie beneath the config root.
+- **Verified locally on the owner's frozen Python 3.12 environment:** 24/24 S02B tests; full suite
+  551 collected / 548 passed / 3 documented skips; security-regression group green; concurrency
+  group green; mypy clean (86 source files); Ruff check and format clean (136 files); `pip check`;
+  macOS lock verification (159 pinned, hashed requirements); advisory exceptions valid and
+  `pip-audit` clean with one reviewed exception.
+- **Status:** ready to push; live-head CI and dependency-lock checks remain the merge gate.

@@ -82,7 +82,11 @@ def export_review(out: Path, *, deps: ReviewDeps) -> int:
             )
         )
     out.parent.mkdir(parents=True, exist_ok=True)
-    write_private_text(out, "".join(f"{payload}\n" for payload in payloads))
+    write_private_text(
+        out,
+        "".join(f"{payload}\n" for payload in payloads),
+        private_parent=False,
+    )
     return len(payloads)
 
 

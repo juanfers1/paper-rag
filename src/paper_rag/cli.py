@@ -149,6 +149,23 @@ console = Console()
 err_console = Console(stderr=True)
 
 
+def _app_owned_storage_entries(
+    config: AppConfig,
+    config_root: Path,
+) -> tuple[list[Path], list[Path]]:
+    """Existing relative-config storage entries; absolute YAML paths are external."""
+    resolved = config.resolved_paths
+    return storage.app_owned_entries(
+        config_root,
+        db=resolved.db if not config.path_is_external("db") else None,
+        chroma=resolved.chroma if not config.path_is_external("chroma") else None,
+        raw_pdfs=resolved.raw_pdfs if not config.path_is_external("raw_pdfs") else None,
+        golden=resolved.golden if not config.path_is_external("golden") else None,
+        reports=resolved.reports if not config.path_is_external("reports") else None,
+        env_file=config_root / ".env",
+    )
+
+
 def cli_errors[F: Callable[..., Any]](function: F) -> F:
     """Render domain errors without tracebacks; unexpected exceptions still surface."""
 
@@ -190,16 +207,8 @@ class Runtime:
 
     def _audit_storage(self, config: AppConfig) -> None:
         """S02B: refuse unsafe local storage; warn (stderr, once) on loose modes."""
-        resolved = config.resolved_paths
-        candidates = [
-            self.config_path.parent / ".env",
-            resolved.db,
-            resolved.db.parent / (resolved.db.name + "-wal"),
-            resolved.db.parent / (resolved.db.name + "-shm"),
-            resolved.chroma,
-            resolved.raw_pdfs,
-        ]
-        findings = storage.audit(candidates)
+        dirs, files = _app_owned_storage_entries(config, self.config_path.parent)
+        findings = storage.audit(dirs + files)
         refusals = [f.render() for f in findings if f.severity == "refuse"]
         if refusals:
             raise ConfigError("unsafe local storage: " + "; ".join(refusals))
@@ -215,7 +224,10 @@ class Runtime:
     @property
     def database(self) -> Database:
         if self._database is None:
-            self._database = Database(self.config.resolved_paths.db)
+            self._database = Database(
+                self.config.resolved_paths.db,
+                private_parent=not self.config.path_is_external("db"),
+            )
             self._applied_migrations = self._database.migrate()
         return self._database
 
@@ -334,14 +346,7 @@ def db_migrate(ctx: typer.Context) -> None:
 
 
 def _storage_entries(runtime: Runtime) -> tuple[list[Path], list[Path]]:
-    resolved = runtime.config.resolved_paths
-    return storage.app_owned_entries(
-        runtime.config_path.parent,
-        db=resolved.db,
-        chroma=resolved.chroma,
-        raw_pdfs=resolved.raw_pdfs,
-        env_file=runtime.config_path.parent / ".env",
-    )
+    return _app_owned_storage_entries(runtime.config, runtime.config_path.parent)
 
 
 @storage_app.command("audit")
@@ -841,7 +846,7 @@ def socratic_report(
     )
     if output is not None:
         output.parent.mkdir(parents=True, exist_ok=True)
-        storage.write_private_text(output, report)
+        storage.write_private_text(output, report, private_parent=False)
         console.print(f"Wrote Socratic report: {output}")
     console.print(report)
 
@@ -1062,7 +1067,7 @@ def formalize_report(
     )
     if output is not None:
         output.parent.mkdir(parents=True, exist_ok=True)
-        storage.write_private_text(output, report)
+        storage.write_private_text(output, report, private_parent=False)
         console.print(f"Wrote formalization report: {output}")
     console.print(report)
 
@@ -1378,7 +1383,7 @@ def eval_report(
     report = render_report(run_id, runs_repo=runs)
     if output is not None:
         output.parent.mkdir(parents=True, exist_ok=True)
-        storage.write_private_text(output, report)
+        storage.write_private_text(output, report, private_parent=False)
         console.print(f"Wrote report: {output}")
     console.print(report)
 
@@ -1395,7 +1400,7 @@ def eval_compare(
     report = render_comparison(run_ids, runs_repo=runs)
     if output is not None:
         output.parent.mkdir(parents=True, exist_ok=True)
-        storage.write_private_text(output, report)
+        storage.write_private_text(output, report, private_parent=False)
         console.print(f"Wrote comparison: {output}")
     console.print(report)
 
@@ -1412,7 +1417,7 @@ def eval_calibrate_gate(
     report = render_gate_calibration(run_id, runs_repo=runs)
     if output is not None:
         output.parent.mkdir(parents=True, exist_ok=True)
-        storage.write_private_text(output, report)
+        storage.write_private_text(output, report, private_parent=False)
         console.print(f"Wrote gate calibration: {output}")
     console.print(report)
 

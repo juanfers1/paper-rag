@@ -201,6 +201,9 @@ class PathsConfig(BaseModel):
     reports: Path = Path("reports")
 
 
+PathName = Literal["db", "chroma", "raw_pdfs", "golden", "reports"]
+
+
 class GuiConfig(BaseModel):
     """Thin web GUI settings (PR-5 ADR-036). Loopback-only, single-user, no auth.
 
@@ -312,6 +315,31 @@ class AppConfig(BaseModel):
         """Anchor relative ``paths`` entries; used by loaders/tests, set once."""
         self._config_root = root.expanduser().resolve()
 
+    def path_is_external(self, name: PathName) -> bool:
+        """Whether ``paths.<name>`` was absolute in YAML and is operator-owned."""
+        return getattr(self.paths, name).is_absolute()
+
+    def _resolve_app_owned_path(self, configured: Path, *, field: str) -> Path:
+        """Resolve one relative app-owned path and refuse root escapes.
+
+        Absolute YAML values are handled by their callers as operator-owned
+        external paths. Relative values are application-owned and therefore may
+        not use ``..`` or an existing symlink ancestor to leave ``config_root``.
+        """
+        root = self._config_root
+        if root is None:
+            raise ConfigError(
+                f"{field} is relative but no config root is set; load the config "
+                "with AppConfig.load(path, env) or call set_config_root()"
+            )
+        resolved = (root / configured).resolve(strict=False)
+        if not resolved.is_relative_to(root):
+            raise ConfigError(
+                f"{field} escapes config root {root}; use a contained relative path "
+                "or an explicit absolute path for operator-owned external storage"
+            )
+        return resolved
+
     @property
     def resolved_paths(self) -> PathsConfig:
         """``paths`` with every relative entry joined to :meth:`config_root`.
@@ -320,14 +348,8 @@ class AppConfig(BaseModel):
         consumers must use this property, never ``config.paths`` directly, so
         resolution can never depend on the process working directory.
         """
-        root = self._config_root
-        if root is None:
-            raise ConfigError(
-                "config paths accessed before a config root was set; load the config "
-                "with AppConfig.load(path, env) or call set_config_root() first"
-            )
         updates = {
-            name: root / value
+            name: self._resolve_app_owned_path(value, field=f"paths.{name}")
             for name, value in (
                 (name, getattr(self.paths, name)) for name in PathsConfig.model_fields
             )
@@ -346,13 +368,10 @@ class AppConfig(BaseModel):
         configured = self.formalization.lean_project_dir
         if configured is None or configured.is_absolute():
             return configured
-        root = self._config_root
-        if root is None:
-            raise ConfigError(
-                "formalization.lean_project_dir is relative but no config root is set; "
-                "load the config with AppConfig.load(path, env) or call set_config_root()"
-            )
-        return root / configured
+        return self._resolve_app_owned_path(
+            configured,
+            field="formalization.lean_project_dir",
+        )
 
     @property
     def config_hash(self) -> str:

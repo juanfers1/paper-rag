@@ -28,6 +28,7 @@ class Database:
         migrations_dir: Path | None = None,
         *,
         check_same_thread: bool = True,
+        private_parent: bool = True,
     ):
         self.path = path
         self.migrations_dir = (
@@ -35,14 +36,16 @@ class Database:
         )
         self._conn: sqlite3.Connection | None = None
         self._check_same_thread = check_same_thread
+        self._private_parent = private_parent
 
     def connect(self) -> sqlite3.Connection:
         if self._conn is None:
             # S02B: the data directory is owner-only and the DB file is created
             # 0o600 *before* SQLite opens it, so the mode never races the umask;
             # the -wal/-shm sidecars inherit the main file's permissions.
-            ensure_private_dir(self.path.parent)
-            create_private_file(self.path)
+            if self._private_parent:
+                ensure_private_dir(self.path.parent)
+            create_private_file(self.path, private_parent=False)
             conn = sqlite3.connect(self.path, check_same_thread=self._check_same_thread)
             conn.row_factory = sqlite3.Row
             conn.execute("PRAGMA foreign_keys=ON")
