@@ -210,8 +210,12 @@ def test_lock_workflow_resolves_and_gates_on_the_committed_lock() -> None:
         "lockfile.yml must actually re-resolve the graph; the offline fingerprint "
         "cannot see a new transitive dependency or a yanked release"
     )
+    assert "git ls-files --error-unmatch" in scripts and LOCK_REQUIREMENTS in scripts, (
+        "lockfile.yml must first prove the generated lock is tracked; git diff ignores "
+        "untracked files and otherwise lets a missing committed lock pass"
+    )
     assert "git diff" in scripts and LOCK_REQUIREMENTS in scripts, (
-        "lockfile.yml must fail when the committed lock differs from a fresh "
+        "lockfile.yml must fail when a tracked committed lock differs from a fresh "
         "resolution; without that comparison the re-resolution proves nothing"
     )
     assert "--require-hashes" in scripts, (

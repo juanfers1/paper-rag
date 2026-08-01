@@ -24,6 +24,7 @@ plus live check, the same two-part shape S01 established for the CI groups.
 from __future__ import annotations
 
 import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -56,6 +57,19 @@ def test_lock_file_is_committed(lock_id: str) -> None:
         f"no committed lock at {lock.relative_to(lock.parents[1])}; dependency "
         "resolution is unreviewed and local/CI installs can diverge (see PR #7, "
         "trace T004/T007/T008)"
+    )
+    repo_root = Path(__file__).resolve().parents[1]
+    relative = lock.relative_to(repo_root)
+    tracked = subprocess.run(
+        ["git", "ls-files", "--error-unmatch", relative.as_posix()],
+        cwd=repo_root,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert tracked.returncode == 0, (
+        f"{relative} exists only as an untracked generated file; dependency locks "
+        "must be committed. `git diff` does not report untracked files."
     )
 
 

@@ -127,6 +127,14 @@ jobs:
       # which is the whole defect S02A exists to remove.
       - name: Committed lock matches this resolution
         run: |
+          # `git diff` ignores untracked files. Without this explicit tracked-file
+          # assertion, the bootstrap run falsely passed after generating a lock
+          # that did not exist in the commit.
+          if ! git ls-files --error-unmatch requirements/linux-py312.txt >/dev/null 2>&1; then
+            echo "::error::requirements/linux-py312.txt is generated but not committed."
+            echo "Download the 'linux-py312-lock' artifact from this run and commit it."
+            exit 1
+          fi
           if ! git diff --exit-code -- requirements/linux-py312.txt; then
             echo "::error::requirements/linux-py312.txt is stale or missing." \
                  "Download the 'linux-py312-lock' artifact from this run and commit it."

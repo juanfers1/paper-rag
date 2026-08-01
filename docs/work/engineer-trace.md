@@ -1058,3 +1058,30 @@ None. Q1 was resolved by Sol's approval and the merge of PR #7.
 - **Status:** M4–M7 code complete. Outstanding: owner runs the full local gate on
   3.12; push; `lockfile.yml` produces `requirements/linux-py312.txt`; commit it;
   then open one PR once CI is green on the live head. Not merged; Sol reviews.
+
+### T034 — 2026-08-01 — action
+- **From:** owner/Codex, continuing T033 (S02A Linux-lock bootstrap)
+- **Branch:** `chore/s02a-reproducible-dependencies`
+- **Refs:** T033; GitHub Actions run `30682412926`
+- **Pre-bootstrap gate verified on Python 3.12.13.** The full suite failed in
+  exactly the four expected `linux-py312` cases because the lock did not yet
+  exist; mypy, Ruff check/format, advisory validation, and the committed macOS
+  lock verification were green.
+- **The Linux resolver ran in its consuming environment.** The path-filtered
+  `lockfile.yml` workflow completed successfully on Ubuntu/Python 3.12, uploaded
+  `linux-py312-lock`, and its frozen-install and `pip check` stages passed. The
+  downloaded `requirements/linux-py312.txt` independently verifies as 178 pinned,
+  hashed requirements.
+- **A live false-green was found in the final workflow gate.** The workflow used
+  `git diff --exit-code -- requirements/linux-py312.txt` to require the generated
+  lock to match the committed lock. On the bootstrap run the generated lock was
+  untracked, and `git diff` ignores untracked files, so the supposedly
+  load-bearing final gate passed despite no Linux lock existing in the commit.
+- **The gate is now structural.** The workflow first requires
+  `git ls-files --error-unmatch requirements/linux-py312.txt`, then compares the
+  tracked file with the fresh resolution. The static workflow-contract test
+  requires both operations, and the dependency-lock test executes the tracked-file
+  assertion for every platform. This reproduces the defect at the Git boundary
+  instead of inferring committedness from filesystem existence.
+- **Status:** Linux lock and false-green fix are ready for the full current-head
+  gate. They remain unmerged; Sol reviews and the owner merges.
