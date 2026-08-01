@@ -926,3 +926,66 @@ None. Q1 was resolved by Sol's approval and the merge of PR #7.
   unexecuted behaviour produced defects — no claim that the lock resolves or
   installs will be made from inspection alone.
 - **Status:** M1 complete (plan + ADR); M2 (failing drift tests) next.
+
+### T032 — 2026-08-01 — action
+- **From:** engineer, continuing T031 (S02A)
+- **Branch:** `chore/s02a-reproducible-dependencies`
+- **Refs:** T031 (directive, entry gate); ADR-041; T004/T007/T008 (the drift
+  incident); T029/T030 (the "do not assert unexecuted behaviour" policy this
+  entry applies twice)
+- **M2 delivered — red first, as required.** `tools/lockfile.py` (offline
+  fingerprint/parse helpers) and `tests/test_dependency_lock.py` (16 tests).
+  Executed on the owner's host: **14 failed, 2 passed**, matching the prediction
+  exactly. The two passes are the pure-helper cases that do not depend on a lock
+  existing (`..._rejects_a_missing_fingerprint`,
+  `..._changed_declaration_invalidates_the_lock`); everything asserting a
+  committed lock failed for want of one. Committed red at `af7e3a2`.
+- **`[FOR SOL]` platform-scope question from T031 answered by the owner:** two
+  locks, one declaration set. Proceeding on that basis.
+- **M3 — defect found by reading output rather than assuming it.** The first
+  generated lock silently resolved **anthropic 0.117.0 → 0.120.2, openai
+  2.46.0 → 2.52.0, fastapi 0.139.2 → 0.141.1, uvicorn 0.51.0 → 0.52.0,
+  sentence-transformers 5.6.0 → 5.6.1**. This was not a pip-compile fault: the
+  declarations carried open lower bounds, and the resolver correctly takes the
+  newest satisfying release. Freezing that graph would have shipped a
+  provider-SDK and web-stack upgrade *inside* the reproducibility card — the
+  "opportunistic upgrades without compatibility evidence" S02A explicitly
+  excludes — buried in a ~300k-line diff of hashes where review would not catch
+  it. **Fix:** every runtime dependency is now pinned `==` to the version this
+  repository's green suite was actually verified against, with the reasoning
+  recorded inline in `pyproject.toml`. Upgrades become deliberate acts that carry
+  their own verification pass.
+- **Second M3 defect: the lock was not installable.** pip-tools excludes
+  pip/setuptools from its output by default, but `pip --require-hashes` *rejects*
+  an install whose build requirements are unpinned. The lock would therefore have
+  passed every offline invariant while being unusable at the one moment it
+  matters. **Fix:** `--allow-unsafe` in `PIP_COMPILE_FLAGS`, so pip==26.2 and
+  setuptools==83.0.0 are pinned and hashed like everything else. The
+  lock-generation workflow now also *proves* installability rather than asserting
+  it (below) — the general lesson from T029/T030, applied before a reviewer had
+  to find it.
+- **`requirements/macos-py312.txt` generated and independently verified:**
+  fingerprint header matches `declarations_fingerprint()`; **159** pinned
+  requirements; **zero** unhashed entries; **zero** declared-but-absent
+  dependencies; all five drifted runtime pins held at their verified versions;
+  pip and setuptools present and hashed. Verified by re-deriving the fingerprint
+  and re-parsing the lock in a separate interpreter, not by re-reading the
+  generator's own output.
+- **`.github/workflows/lockfile.yml` added for `linux-py312`.** `pip-compile`
+  resolves for the platform it runs on, and this engineer's sandbox is Python
+  3.10 with no container runtime (T031 recorded this constraint up front), so the
+  Linux lock is generated on `ubuntu-latest`/py3.12 — *the same image the required
+  job installs it on*. Chosen over a local Docker one-liner because it makes the
+  lock's provenance the environment that consumes it, and makes regeneration
+  repeatable rather than dependent on one laptop's toolchain. Manual
+  (`workflow_dispatch`) only: a job that writes a dependency graph must never be
+  an implicit side effect of a push. The job verifies the artefact offline and
+  then installs it into a clean venv with `--require-hashes` plus `pip check`
+  before uploading it.
+- **Housekeeping:** `.pr*-comments.md`, `.pr*-rereview.md` and `.zcode/` added to
+  `.gitignore`. These are local scratch copies of PR review output; the PR is the
+  source of truth and the copies must never be committed as if they were.
+- **Status:** M3 partially complete — macOS lock committed and verified; Linux
+  lock awaits one `workflow_dispatch` run. M5–M7 (advisory scanning, SBOM,
+  exceptions, Chroma architecture test, CI gates) outstanding. No claim is made
+  that the Linux graph resolves until that run has executed.
