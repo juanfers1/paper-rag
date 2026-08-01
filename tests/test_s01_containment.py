@@ -38,6 +38,7 @@ import pytest
 from paper_rag.config import AppConfig
 from paper_rag.domain.capabilities import CapabilityDisabled
 from paper_rag.domain.locality import is_loopback_url, model_is_local, provider_is_local
+from paper_rag.errors import PaperRagError
 from paper_rag.providers import ContainedProvider, GenerationRequest, build_provider_clients
 
 # Module-level marker: every containment test is a required-CI security regression.
@@ -45,14 +46,51 @@ pytestmark = pytest.mark.security_regression
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
-COLLECTION_VISIBILITIES = (None, "default", "project-x", "private-y", "public-papers")
+# The four visibilities S01 must sweep. ``None`` is the default (no collection
+# policy); the rest are configured in _config_yaml with no model restrictions, so
+# policy admits every one of them and containment is provably what refuses.
+COLLECTION_VISIBILITIES = (None, "private-notes", "project-notes", "public-papers")
 
 
 # --- helpers -----------------------------------------------------------------
 
 
-def _config_yaml(tmp_path: Path, *, base_url: str, requires_api_key: bool = False) -> str:
-    """Config with a single provider whose locality is the variable under test."""
+DEFAULT_RETRIEVAL_BLOCK = "retrieval: {top_k: 5, embedder: test-hash}"
+
+
+def _fusion_retrieval_block(*, min_fused_score: float = 0.0) -> str:
+    """Fusion retrieval config with one wired signal.
+
+    Abstention is driven by ``min_fused_score``, not ``min_signals``: config
+    validation rejects ``min_signals`` greater than the number of configured
+    signals, so that lever cannot express "gate abstains" at all. A single RRF
+    signal at rank 1 with ``k=60`` scores ~0.0164, so any threshold comfortably
+    above that abstains and ``0.0`` admits.
+    """
+    return f"""retrieval:
+  top_k: 5
+  embedder: test-hash
+  mode: fusion
+  fusion: {{k: 60, signals: [lexical]}}
+  gate: {{min_fused_score: {min_fused_score}, min_signals: 1, enabled: true}}"""
+
+
+def _config_yaml(
+    tmp_path: Path,
+    *,
+    base_url: str,
+    requires_api_key: bool = False,
+    retrieval_block: str = DEFAULT_RETRIEVAL_BLOCK,
+) -> str:
+    """Config with a single provider whose locality is the variable under test.
+
+    The three named collections cover the visibilities S01 must sweep and carry
+    **no** ``allowed_models``/``allowed_retention_classes`` restrictions. That is
+    deliberate: a restricted or unknown collection is rejected by
+    ``PolicyEngine.decide`` *before* the transport is reached, which would leave
+    the spy at zero calls for the wrong reason and reproduce exactly the
+    false-positive class this suite exists to prevent.
+    """
     key_flag = str(requires_api_key).lower()
     return f"""
 providers:
@@ -67,8 +105,9 @@ tasks:
 collections:
   public-papers: {{visibility: public}}
   private-notes: {{visibility: private}}
+  project-notes: {{visibility: project}}
 chunking: {{size: 220, overlap: 30}}
-retrieval: {{top_k: 5, embedder: test-hash}}
+{retrieval_block}
 paths:
   db: {tmp_path / "data.sqlite3"}
   chroma: {tmp_path / "chroma"}
@@ -78,10 +117,21 @@ paths:
 """
 
 
-def make_config(tmp_path: Path, *, base_url: str, requires_api_key: bool = False) -> AppConfig:
+def make_config(
+    tmp_path: Path,
+    *,
+    base_url: str,
+    requires_api_key: bool = False,
+    retrieval_block: str = DEFAULT_RETRIEVAL_BLOCK,
+) -> AppConfig:
     path = tmp_path / "config.yaml"
     path.write_text(
-        _config_yaml(tmp_path, base_url=base_url, requires_api_key=requires_api_key),
+        _config_yaml(
+            tmp_path,
+            base_url=base_url,
+            requires_api_key=requires_api_key,
+            retrieval_block=retrieval_block,
+        ),
         encoding="utf-8",
     )
     return AppConfig.load(path, env={"FAKE_API_KEY": "x"})
@@ -262,38 +312,370 @@ def test_local_loopback_provider_still_reaches_its_inner_transport() -> None:
     assert len(calls) == 1, "a verified loopback endpoint must not be contained"
 
 
-@pytest.mark.parametrize("collection", COLLECTION_VISIBILITIES)
-def test_registry_transport_refuses_for_every_collection_visibility(
-    tmp_path: Path, collection: str | None
-) -> None:
-    """The shared registry call path must not reach a remote inner transport.
+def _database(tmp_path: Path, config: AppConfig) -> tuple[Any, Any, str]:
+    """Real migrated SQLite + bootstrap. Returns (database, connection, project_id)."""
+    from paper_rag.db import Database, ensure_bootstrap
 
-    The registry is the production seam every caller funnels through, so a spy
-    installed inside the wrapper here covers baseline ask, fusion ask, Socratic
-    guidance, and formalization alike.
-    """
-    from paper_rag.db import Database, JobsRepo, ProviderCallsRepo, ensure_bootstrap
-    from paper_rag.providers import ProviderRegistry
-    from paper_rag.providers.retry import RetryPolicy
-
-    config = make_config(tmp_path, base_url="https://api.example.com/v1")
     database = Database(tmp_path / "data.sqlite3", check_same_thread=False)
     database.migrate()
     connection = database.connect()
     ids = ensure_bootstrap(connection, config)
+    return database, connection, str(ids["project_id"])
 
-    spy = SpyTransport()
-    registry = ProviderRegistry(
+
+def _contained_registry(
+    config: AppConfig,
+    connection: Any,
+    project_id: str,
+    client: Any,
+    *,
+    prompt_version: str = "v1",
+) -> Any:
+    """A real ``ProviderRegistry`` whose only client is a ``ContainedProvider``.
+
+    Production consumers receive *this* object, so anything they route through it
+    must pass the wrapper to reach a transport. ``prompt_version`` matters for the
+    Socratic path, which refuses a registry whose version disagrees with
+    ``SocraticDeps.prompt_version`` before it ever reaches generation.
+    """
+    from paper_rag.db import JobsRepo, ProviderCallsRepo
+    from paper_rag.providers import ProviderRegistry
+    from paper_rag.providers.retry import RetryPolicy
+
+    return ProviderRegistry(
         config,
         JobsRepo(connection),
         ProviderCallsRepo(connection),
-        {"fake": remote_contained(spy)},
-        project_id=str(ids["project_id"]),
+        {"fake": client},
+        project_id=project_id,
+        prompt_version=prompt_version,
         retry=RetryPolicy(max_attempts=1),
     )
-    with pytest.raises(Exception):  # noqa: B017 - registry wraps transport errors
-        registry.generate("fake/model", a_request())
+
+
+class _StaticStore:
+    """Minimal ``VectorStore`` stand-in returning one hit.
+
+    Retrieval is not the boundary under test; the point is that ``ask()`` reaches
+    its send boundary with real excerpt content in the request. ``queries``
+    records calls so a test can prove retrieval actually ran — otherwise a spy at
+    zero could mean "ask() never got that far".
+    """
+
+    def __init__(self) -> None:
+        self.queries: list[str] = []
+
+    def query(self, question: str, top_k: int) -> list[Any]:
+        from paper_rag.core.models import Hit
+
+        self.queries.append(question)
+        return [
+            Hit(
+                chunk_id="chunk-1",
+                paper_id="paper-1",
+                title="Universal Properties",
+                authors=["A. Author"],
+                chunk_index=0,
+                score=0.9,
+                text="A limit is a terminal object in the category of cones.",
+            )
+        ]
+
+    def list_papers(self) -> list[Any]:
+        """Used by the fusion context builder to title each candidate."""
+        from paper_rag.core.models import PaperSummary
+
+        return [
+            PaperSummary(
+                paper_id="paper-1",
+                title="Universal Properties",
+                authors=["A. Author"],
+                chunks=1,
+            )
+        ]
+
+
+class _StaticSignal:
+    """Deterministic local retrieval signal (no provider involvement)."""
+
+    def __init__(self, name: str = "lexical") -> None:
+        self.name = name
+
+    def retrieve(self, query: str, top_k: int) -> list[Any]:
+        from paper_rag.config import PARSER_VERSION
+        from paper_rag.retrieval import SignalHit
+
+        return [
+            SignalHit(
+                signal=self.name,  # type: ignore[arg-type]
+                rank=1,
+                score=1.0,
+                paper_id="paper-1",
+                chunk_id="chunk-1",
+                text=query,
+                start_index=0,
+                parser_version=PARSER_VERSION,
+            )
+        ]
+
+
+class _LocalTransport:
+    """Records calls and returns a valid result — the loopback positive control."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, Any]] = []
+
+    def generate(self, model_id: str, request: Any) -> Any:
+        from paper_rag.providers import GenerationResult
+
+        self.calls.append((model_id, request))
+        return GenerationResult(
+            text="(local answer)",
+            model_id=model_id,
+            requested_model_id=model_id,
+            provider="fake",
+            input_tokens=1,
+            output_tokens=1,
+            stop_reason="stop",
+            latency_ms=1,
+            record_id=0,
+        )
+
+
+def _assert_containment_refused(excinfo: Any, context: str) -> None:
+    """The refusal must be *containment*, not policy, config, or a broken fixture.
+
+    Without this, a spy at zero calls proves nothing: an unknown collection, a
+    restricted model, or a missing repo would also produce an exception with an
+    untouched transport. That is precisely the false-positive class Sol rejected
+    twice, so every path assertion routes through here.
+    """
+    message = str(excinfo.value)
+    assert "containment-disabled" in message, (
+        f"{context} failed for a reason other than S01 containment: {excinfo.value!r}. "
+        "The zero-call assertion below would then be meaningless."
+    )
+
+
+# --- baseline ask(), swept across collection visibility ----------------------
+
+
+@pytest.mark.parametrize("collection", COLLECTION_VISIBILITIES)
+def test_baseline_ask_refuses_remote_transport_for_every_collection(
+    tmp_path: Path, collection: str | None
+) -> None:
+    """Real ``core.ask.ask()`` per visibility, with the collection actually wired.
+
+    The previous version of this test parameterized ``collection`` and never used
+    the value, so all four cases executed an identical bare ``registry.generate()``
+    — Sol's re-review finding. Here the value reaches ``AskDeps`` and therefore
+    ``PolicyEngine.decide``, so collection-specific control flow is genuinely
+    exercised.
+    """
+    from paper_rag.core.ask import AskDeps, ask
+    from paper_rag.db import JobsRepo
+    from paper_rag.policy import PolicyEngine
+
+    config = make_config(tmp_path, base_url="https://api.example.com/v1")
+    _db, connection, project_id = _database(tmp_path, config)
+    spy = SpyTransport()
+    store = _StaticStore()
+    deps = AskDeps(
+        store=store,
+        engine=PolicyEngine(config),
+        providers=_contained_registry(config, connection, project_id, remote_contained(spy)),
+        collection=collection,
+        top_k=3,
+        jobs=JobsRepo(connection),
+        project_id=project_id,
+    )
+
+    with pytest.raises(PaperRagError) as excinfo:
+        ask("what is a limit?", deps=deps)
+
+    _assert_containment_refused(excinfo, f"baseline ask(collection={collection!r})")
     assert spy.calls == [], f"remote transport reached for collection={collection!r}"
+    assert store.queries, "retrieval never ran; ask() did not reach its send boundary"
+
+
+# --- fusion: both the admitting and the abstaining gate ----------------------
+
+
+def test_fusion_ask_refuses_remote_transport_when_the_gate_admits(tmp_path: Path) -> None:
+    """Non-abstaining fusion reaches the send boundary and is refused there."""
+    from paper_rag.core.ask import AskDeps, ask
+    from paper_rag.db import JobsRepo, ProofUnitsRepo
+    from paper_rag.policy import PolicyEngine
+    from paper_rag.retrieval import FusionDeps
+
+    config = make_config(
+        tmp_path,
+        base_url="https://api.example.com/v1",
+        retrieval_block=_fusion_retrieval_block(),
+    )
+    _db, connection, project_id = _database(tmp_path, config)
+    spy = SpyTransport()
+    deps = AskDeps(
+        store=_StaticStore(),
+        engine=PolicyEngine(config),
+        providers=_contained_registry(config, connection, project_id, remote_contained(spy)),
+        collection="public-papers",
+        mode="fusion",
+        fusion=FusionDeps(
+            config=config.retrieval,
+            signals={"lexical": _StaticSignal()},
+            proof_units=ProofUnitsRepo(connection),
+        ),
+        jobs=JobsRepo(connection),
+        project_id=project_id,
+    )
+
+    with pytest.raises(PaperRagError) as excinfo:
+        ask("what is a limit?", deps=deps)
+
+    _assert_containment_refused(excinfo, "fusion ask (gate admitting)")
+    assert spy.calls == []
+
+
+def test_fusion_abstention_still_works_and_sends_nothing(tmp_path: Path) -> None:
+    """Amendment 6: abstentions are unaffected because no transport send occurs.
+
+    A ``min_fused_score`` far above the single signal's achievable RRF score makes
+    the gate abstain. This must return a normal ``AbstentionAnswer`` — *not* a
+    containment error — proving S01 did not break the no-send path.
+    """
+    from paper_rag.core.ask import AskDeps, ask
+    from paper_rag.core.models import AbstentionAnswer
+    from paper_rag.db import JobsRepo, ProofUnitsRepo
+    from paper_rag.policy import PolicyEngine
+    from paper_rag.retrieval import FusionDeps
+
+    config = make_config(
+        tmp_path,
+        base_url="https://api.example.com/v1",
+        retrieval_block=_fusion_retrieval_block(min_fused_score=0.9),
+    )
+    _db, connection, project_id = _database(tmp_path, config)
+    spy = SpyTransport()
+    deps = AskDeps(
+        store=_StaticStore(),
+        engine=PolicyEngine(config),
+        providers=_contained_registry(config, connection, project_id, remote_contained(spy)),
+        collection="private-notes",
+        mode="fusion",
+        fusion=FusionDeps(
+            config=config.retrieval,
+            signals={"lexical": _StaticSignal()},
+            proof_units=ProofUnitsRepo(connection),
+        ),
+        jobs=JobsRepo(connection),
+        project_id=project_id,
+    )
+
+    answer = ask("what is a limit?", deps=deps)
+
+    assert isinstance(answer, AbstentionAnswer), (
+        "the gate did not abstain, so this test is not covering the abstention path"
+    )
+    assert spy.calls == []
+
+
+# --- Socratic ----------------------------------------------------------------
+
+
+def test_socratic_hint_refuses_remote_transport(tmp_path: Path) -> None:
+    """Sol P1 #2: Socratic guidance loads context and generates — gate it too."""
+    from paper_rag.db import (
+        JobsRepo,
+        ProofUnitsRepo,
+        SocraticSessionsRepo,
+        SocraticTurnsRepo,
+        TechniqueCardsRepo,
+    )
+    from paper_rag.policy import PolicyEngine
+    from paper_rag.retrieval import FusionDeps
+    from paper_rag.socratic.contracts import HINT_PROMPT_VERSION
+    from paper_rag.socratic.engine import SocraticDeps, start_session
+
+    config = make_config(
+        tmp_path,
+        base_url="https://api.example.com/v1",
+        retrieval_block=_fusion_retrieval_block(),
+    )
+    _db, connection, project_id = _database(tmp_path, config)
+    spy = SpyTransport()
+    # The Socratic path validates the registry's prompt version before generating;
+    # a mismatch aborts early and the zero-call assertion would prove nothing.
+    registry = _contained_registry(
+        config,
+        connection,
+        project_id,
+        remote_contained(spy),
+        prompt_version=HINT_PROMPT_VERSION,
+    )
+    deps = SocraticDeps(
+        config=config,
+        engine=PolicyEngine(config),
+        provider_factory=lambda: registry,
+        fusion=FusionDeps(
+            config=config.retrieval,
+            signals={"lexical": _StaticSignal()},
+            proof_units=ProofUnitsRepo(connection),
+        ),
+        jobs=JobsRepo(connection),
+        sessions=SocraticSessionsRepo(connection),
+        turns=SocraticTurnsRepo(connection),
+        proof_units=ProofUnitsRepo(connection),
+        cards=TechniqueCardsRepo(connection),
+        project_id=project_id,
+        collection="private-notes",
+    )
+
+    with pytest.raises(PaperRagError) as excinfo:
+        start_session(
+            "Every finite subgroup of the multiplicative group of a field is cyclic.",
+            "I tried induction and got stuck.",
+            deps=deps,
+        )
+
+    _assert_containment_refused(excinfo, "Socratic start_session")
+    assert spy.calls == []
+
+
+# --- loopback positive control through the same consumer ---------------------
+
+
+def test_loopback_provider_reaches_transport_through_baseline_ask(tmp_path: Path) -> None:
+    """A verified-loopback endpoint must still work through the real consumer.
+
+    Containment blocks non-loopback sends; it must not disable local inference.
+    Running this through ``ask()`` — not a bare wrapper call — is what proves the
+    refusal above is about locality rather than the consumer being broken.
+    """
+    from paper_rag.core.ask import AskDeps, ask
+    from paper_rag.db import JobsRepo
+    from paper_rag.policy import PolicyEngine
+
+    config = make_config(tmp_path, base_url="http://127.0.0.1:11434/v1")
+    _db, connection, project_id = _database(tmp_path, config)
+    inner = _LocalTransport()
+    local = ContainedProvider(
+        inner, provider_name="fake", is_local=True, remote_sends_allowed=False
+    )
+    deps = AskDeps(
+        store=_StaticStore(),
+        engine=PolicyEngine(config),
+        providers=_contained_registry(config, connection, project_id, local),
+        collection="public-papers",
+        top_k=3,
+        jobs=JobsRepo(connection),
+        project_id=project_id,
+    )
+
+    answer = ask("what is a limit?", deps=deps)
+
+    assert answer.text == "(local answer)"
+    assert len(inner.calls) == 1, "the loopback transport was not reached through ask()"
 
 
 def test_proof_search_cannot_escape_through_a_raw_provider(
@@ -539,6 +921,55 @@ def test_gui_lean_compiler_refuses_before_constructing_a_subprocess_compiler(
     assert launches == [], "a host process was launched despite the gate"
 
 
+def test_cli_lean_compiler_refuses_before_constructing_a_subprocess_compiler(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The **CLI** construction site, distinct from ``GuiDeps.lean_compiler()``.
+
+    ``gui/deps.py`` and ``cli.py`` are the two production sites that build a real
+    ``SubprocessLeanCompiler``; the previous suite covered only the first.
+    ``lean_project_dir`` is set so the refusal cannot be the pre-existing
+    "project dir not configured" error masquerading as containment.
+    """
+    from paper_rag import cli
+
+    lean_dir = tmp_path / "lean-project"
+    lean_dir.mkdir()
+    config = make_config(tmp_path, base_url="http://127.0.0.1:1/v1")
+    config = config.model_copy(
+        update={
+            "formalization": config.formalization.model_copy(update={"lean_project_dir": lean_dir})
+        }
+    )
+    assert config.formalization.lean_project_dir is not None, (
+        "lean_project_dir must be set, or this test cannot distinguish the S01 gate "
+        "from LeanProjectNotConfigured"
+    )
+
+    constructions: list[Any] = []
+
+    class SpyCompiler:
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            constructions.append(args)
+
+    monkeypatch.setattr(cli, "SubprocessLeanCompiler", SpyCompiler)
+
+    launches: list[Any] = []
+
+    def spy_launch(*args: Any, **kwargs: Any) -> Any:
+        launches.append(args)
+        return MagicMock()
+
+    monkeypatch.setattr("subprocess.Popen", spy_launch)
+    monkeypatch.setattr("subprocess.run", spy_launch)
+
+    with pytest.raises(CapabilityDisabled):
+        cli._lean_compiler(config)
+
+    assert constructions == [], "cli._lean_compiler constructed a SubprocessLeanCompiler"
+    assert launches == [], "cli._lean_compiler launched a host process"
+
+
 def test_fake_lean_compiler_remains_available() -> None:
     """The gate must not break deterministic fakes (S01 compatibility requirement)."""
     from paper_rag.formalization import FakeLeanCompiler
@@ -601,6 +1032,75 @@ paths:
         "the label ignored a remote non-ask task chain (Sol P1 #5)"
     )
     assert "ask" not in globals_["gui_remote_egress_tasks"]
+
+
+def test_ui_egress_language_covers_segmentation_and_technique_cards(tmp_path: Path) -> None:
+    """The omission Sol found on re-review: non-conversational chains still egress.
+
+    With ask/proof_guidance/formalization all loopback but ``segmentation`` and
+    ``technique_cards`` pointed at a public endpoint, the old hand-written task
+    tuple rendered "Private to this machine" while paper text could leave the
+    machine. The label is now derived from every configured chain.
+    """
+    from paper_rag.gui import create_app
+
+    path = tmp_path / "config.yaml"
+    path.write_text(
+        f"""
+providers:
+  near: {{type: openai-compatible, base_url: http://127.0.0.1:11434/v1, requires_api_key: false}}
+  far: {{type: openai-compatible, base_url: https://api.example.com/v1, requires_api_key: false}}
+models:
+  near/model: {{provider: near, retention_class: local-only}}
+  far/model: {{provider: far, retention_class: local-only}}
+tasks:
+  ask: {{models: [near/model]}}
+  proof_guidance: {{models: [near/model]}}
+  formalization: {{models: [near/model], require_tool_execution: false}}
+  segmentation: {{models: [far/model]}}
+  technique_cards: {{models: [far/model]}}
+  evaluation: {{fallback_disabled: true}}
+chunking: {{size: 220, overlap: 30}}
+retrieval: {{top_k: 5, embedder: test-hash}}
+paths:
+  db: {tmp_path / "d.sqlite3"}
+  chroma: {tmp_path / "chroma"}
+  raw_pdfs: {tmp_path / "raw"}
+  golden: {tmp_path / "golden"}
+  reports: {tmp_path / "reports"}
+""",
+        encoding="utf-8",
+    )
+    deps = MagicMock()
+    deps.config = AppConfig.load(path, env={})
+    app = create_app(deps)
+    globals_ = app.state.templates.env.globals
+
+    assert globals_["gui_remote_egress_possible"] is True, (
+        "remote segmentation/technique_cards chains were ignored, so the sidebar "
+        "would falsely claim the workspace is private"
+    )
+    assert set(globals_["gui_remote_egress_tasks"]) == {"segmentation", "technique_cards"}
+
+
+def test_ui_egress_label_considers_every_configured_task(tmp_path: Path) -> None:
+    """Guard against the allowlist regressing: the check must be config-derived.
+
+    Any task carrying a routable model chain must be considered. Pinning this
+    stops a future edit from reintroducing a hand-maintained subset.
+    """
+    from paper_rag.gui import create_app
+
+    config = make_config(tmp_path, base_url="https://api.example.com/v1")
+    deps = MagicMock()
+    deps.config = config
+    app = create_app(deps)
+    considered = set(app.state.templates.env.globals["gui_remote_egress_tasks"])
+    routable = {name for name, task in config.tasks.items() if list(task.models)}
+    assert considered == routable, (
+        f"tasks with model chains {sorted(routable)} but only {sorted(considered)} were "
+        "reported remote; the label is not derived from the full task set"
+    )
 
 
 def test_ui_claims_private_only_when_every_chain_is_loopback(tmp_path: Path) -> None:

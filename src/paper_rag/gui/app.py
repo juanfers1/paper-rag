@@ -65,11 +65,6 @@ _STATIC_DIR = _PACKAGE_DIR / "static"
 
 _LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
 
-# Task chains reachable from the rendered UI that can carry retrieved excerpts to a
-# provider. Sol P1 #5: computing egress language from ``ask`` alone let
-# ``proof_guidance`` egress while the sidebar claimed the session was private.
-EXCERPT_SENDING_TASKS = ("ask", "proof_guidance", "formalization")
-
 
 def _lean_highlight(source: str) -> Markup:
     """Escape Lean source, then tag ``sorry`` for the workbench code-block styling.
@@ -128,10 +123,17 @@ def create_app(deps: GuiDeps) -> FastAPI:
     # classifier ``ContainedProvider`` enforces with, so the text and the transport
     # can never disagree — across every excerpt-sending task chain reachable from
     # the displayed UI.
-    task_chains: dict[str, list[str]] = {}
-    for task_name in EXCERPT_SENDING_TASKS:
-        task_cfg = tasks_dict.get(task_name)
-        task_chains[task_name] = list(getattr(task_cfg, "models", []) or [])
+    # Derived from config, never hand-listed. A hand-maintained tuple was the
+    # defect Sol found on the second review: it named ask/proof_guidance/
+    # formalization and silently omitted ``segmentation`` and ``technique_cards``,
+    # so a config routing those to a remote endpoint still rendered "Private to
+    # this machine". Any task with a routable model chain can carry corpus text to
+    # a provider, and enumerating them from config cannot drift when a task is
+    # added — a list can, and did.
+    task_chains: dict[str, list[str]] = {
+        task_name: list(getattr(task_cfg, "models", []) or [])
+        for task_name, task_cfg in (tasks_dict or {}).items()
+    }
 
     remote_tasks = sorted(
         task_name

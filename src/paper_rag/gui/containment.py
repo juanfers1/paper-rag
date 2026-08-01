@@ -134,7 +134,12 @@ class PdfContainmentMiddleware:
             body = _page_refusal_html(message).encode("utf-8")
             headers = [(b"content-type", b"text/html; charset=utf-8")]
         headers.append((b"content-length", str(len(body)).encode("ascii")))
-        # 403: the request is well-formed and authenticated; the capability is
-        # refused. Not 500 — this is the designed outcome, not a failure.
+        # 403 Forbidden: the capability is refused, and that is the designed
+        # outcome rather than a failure, so not 500.
+        #
+        # Deliberately *not* a claim that the request is authenticated or
+        # CSRF-valid: this layer runs above CsrfMiddleware and before any body is
+        # read, so neither check has executed when this response is written. The
+        # refusal is decided purely by method + path + capability state.
         await send({"type": "http.response.start", "status": 403, "headers": headers})
         await send({"type": "http.response.body", "body": body, "more_body": False})

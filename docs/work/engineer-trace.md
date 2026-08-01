@@ -86,8 +86,10 @@ an in-place rewrite of history.
 - **Latest completed directive:** roadmap (PR #11) merged; trace bookkeeping
   (PR #12) merged; **S01 directive issued** (Sol/Codex, see T020). S01 v1 was
   **not approved** on PR #14 (T026, six findings); the v2 rework applying Sol's
-  six design-review amendments is implemented and locally green (T028/T029),
-  **awaiting push + live-tip CI + Sol re-review**. Not merged.
+  six design-review amendments landed (T028/T029) and was **again not approved**
+  on head `907a9f7` (T030, four evidence findings). The evidence corrections are
+  implemented and locally green (T030), **awaiting push + live-tip CI + Sol
+  re-review**. Not merged.
 - **Next directive (authorized):** implement **S01 only** (emergency
   containment + honest defaults) from the merged roadmap. **All three S01
   gates are satisfied** — (a) PR #11 approved — done; (b) PR #11 owner-merged
@@ -791,3 +793,80 @@ None. Q1 was resolved by Sol's approval and the merge of PR #7.
      accuracy.
 - **Status:** local gate green; awaiting push, live-tip CI confirmation, then
   Sol re-review. Not merged; no approval claimed.
+
+### T030 — 2026-07-31 — directive + action
+- **From:** Sol/Codex, PR #14 re-review on head `907a9f7` (relay via owner)
+- **Refs:** T028/T029; CI green on `907a9f7` (5m08s, after an initial
+  "no checks reported" timing race)
+- **Decision:** **still NOT APPROVED.** Production design accepted as materially
+  improved — single wrap seam, `.generate()` refusal, shared fail-closed
+  locality, redirect/proxy hardening, PDF refusal outside CSRF/multipart owning
+  its response, `Literal[False]` capabilities, coherent CI contract. But the
+  **security evidence did not exercise the paths it claimed to cover.** Four
+  findings (3×P1, 1×P2):
+  1. **[P1] The collection sweep was a false parameterization.**
+     `test_registry_transport_refuses_for_every_collection_visibility` took
+     `collection` and never passed it anywhere — all four cases ran an identical
+     bare `registry.generate()`. Its docstring claimed coverage of baseline ask,
+     fusion, Socratic and formalization; none of those functions was invoked
+     anywhere in the module. Required: real baseline `ask()` per visibility, real
+     fusion admitting **and** abstaining, a real Socratic hint, and a
+     verified-loopback provider through those same consumers.
+  2. **[P1] The CLI Lean construction site was untested.** Only
+     `GuiDeps.lean_compiler()` was covered; `cli._lean_compiler()` is the second
+     production site and both were required.
+  3. **[P1] The sidebar could still make a false global locality claim.**
+     `EXCERPT_SENDING_TASKS` named three tasks while `segmentation` and
+     `technique_cards` also route to providers, yet the rendered fallback
+     asserted *every* configured endpoint was loopback.
+  4. **[P2] The upload CSRF regression passed for the wrong reason.** It used the
+     fully contained app, so the outer PDF middleware answered 403 before CSRF
+     ran — green even with upload CSRF validation deleted. Also: the middleware's
+     comment called the request "authenticated", which it cannot know.
+- **Implemented:**
+  - Deleted the bare-registry sweep. Added real-consumer tests:
+    `test_baseline_ask_refuses_remote_transport_for_every_collection`
+    (default/private/project/public, collection wired into `AskDeps` and thus
+    `PolicyEngine.decide`), `test_fusion_ask_refuses_remote_transport_when_the_gate_admits`,
+    `test_fusion_abstention_still_works_and_sends_nothing`,
+    `test_socratic_hint_refuses_remote_transport`, and
+    `test_loopback_provider_reaches_transport_through_baseline_ask` as the
+    positive control through the same consumer.
+  - **Two structural guards against re-committing this defect class.** The test
+    collections are declared with no model/retention restrictions, because an
+    unknown or restricted collection is refused by policy *before* the transport
+    and would zero the spy for the wrong reason. And every path routes its
+    exception through `_assert_containment_refused`, which fails unless the
+    message is the containment refusal.
+  - `test_cli_lean_compiler_refuses_before_constructing_a_subprocess_compiler`,
+    with `lean_project_dir` set so the refusal cannot be `LeanProjectNotConfigured`.
+  - Root-caused the UI finding instead of extending the list: `EXCERPT_SENDING_TASKS`
+    is **deleted** and the label is derived from every configured task chain. A
+    hand-maintained allowlist drifts whenever a task is added — which is exactly
+    how `segmentation`/`technique_cards` went missing. Two tests: the adversarial
+    local-conversational/remote-segmentation config, and one pinning that the
+    considered set equals all routable chains.
+  - CSRF test moved to `_app_without_pdf_containment` and now asserts the refusal
+    is the CSRF one (`"CSRF" in text`, `"containment-disabled" not in text`).
+    Middleware comment corrected to state it runs above CSRF and before any body
+    read, and makes no authentication claim.
+- **Defects my own guard caught during this cycle** (all fixed):
+  1. `_StaticStore` lacked `list_papers`, which `_fusion_context` needs.
+  2. `min_signals=2` is **un-constructible** — config validation rejects a value
+     above the configured signal count, so that lever cannot express abstention
+     at all. Abstention now uses `min_fused_score=0.9` against the ~0.0164 a
+     single rank-1 RRF signal scores at `k=60`.
+  3. The Socratic path validates the registry's `prompt_version` against
+     `SocraticDeps.prompt_version` before generating. Mine defaulted to `"v1"`
+     against `"hint_v1"`, so the test aborted **before** the transport — meaning
+     `spy.calls == []` was trivially true. Under the previous pattern this would
+     have gone green as a Socratic containment test that never exercised
+     containment. `_assert_containment_refused` converted it into a failure
+     naming the real cause. The guard worked on precisely the defect class it
+     was written for.
+- **Verification (local macOS, Python 3.12):** `pytest` **458 passed, 3 skipped**;
+  `pytest -m "security_regression"` **67 passed, 1 skipped**; `mypy` clean over
+  **85 source files**; `ruff check .` and `ruff format --check .` clean.
+  Live-tip CI still to be confirmed on the pushed head before re-review.
+- **Status:** local gate green; awaiting push, live-tip CI, then Sol re-review.
+  Not merged; no approval claimed.

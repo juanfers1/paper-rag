@@ -1119,14 +1119,26 @@ def test_upload_paper_rejects_non_pdf(gui_deps: GuiDeps) -> None:
 
 
 def test_upload_paper_requires_csrf_token(gui_deps: GuiDeps) -> None:
-    """F7 §Q4: the multipart upload is rejected without a CSRF token."""
-    client = TestClient(create_app(gui_deps))
+    """F7 §Q4: the multipart upload is rejected without a CSRF token.
+
+    Runs below the S01 containment layer on purpose. Against the fully-wired app
+    this test passed for the wrong reason: ``PdfContainmentMiddleware`` returns
+    403 before CSRF ever executes, so it stayed green even with upload CSRF
+    validation deleted. The assertion below therefore checks *which* refusal this
+    is, not merely the status code.
+    """
+    client = TestClient(_app_without_pdf_containment(gui_deps))
     pdf_bytes = (FIXTURES / "category-theory.pdf").read_bytes()
     response = client.post(
         "/papers/upload",
         files={"file": ("category-theory.pdf", pdf_bytes, "application/pdf")},
     )
     assert response.status_code == 403
+    assert "CSRF" in response.text, (
+        "expected the CSRF refusal; got a different 403. If this is the containment "
+        "card, the test is no longer exercising CSRF validation at all."
+    )
+    assert "containment-disabled" not in response.text
 
 
 def test_formalize_lean_block_renders_sorry_highlight(gui_deps: GuiDeps) -> None:

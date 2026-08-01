@@ -114,7 +114,8 @@
               ({{ gui_remote_egress_tasks|join(', ') }})</small>
               {% endif %}
             {% else %}
-            <small>Private to this machine — every configured model endpoint is loopback</small>
+            <small>Private to this machine — every configured task chain resolves to a
+            verified loopback endpoint</small>
             {% endif %}
           </span>
         </div>
