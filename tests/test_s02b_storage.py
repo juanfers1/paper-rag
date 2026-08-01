@@ -440,8 +440,9 @@ def test_migrate_includes_relative_golden_and_report_trees(tmp_path: Path) -> No
 
     audit = runner.invoke(cli.app, ["--config", str(config), "storage", "audit"])
     assert audit.exit_code == 0, audit.output
-    assert "old.jsonl" in audit.output
-    assert "old.md" in audit.output
+    compact_audit = "".join(audit.output.split())
+    assert "old.jsonl" in compact_audit
+    assert "old.md" in compact_audit
 
     result = runner.invoke(cli.app, ["--config", str(config), "storage", "migrate-permissions"])
 
