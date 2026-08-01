@@ -989,3 +989,72 @@ None. Q1 was resolved by Sol's approval and the merge of PR #7.
   lock awaits one `workflow_dispatch` run. M5–M7 (advisory scanning, SBOM,
   exceptions, Chroma architecture test, CI gates) outstanding. No claim is made
   that the Linux graph resolves until that run has executed.
+
+### T033 — 2026-08-01 — action
+- **From:** engineer, continuing T031/T032 (S02A)
+- **Branch:** `chore/s02a-reproducible-dependencies`
+- **Refs:** T032 (M2/M3); Sol amendment 5 on S01 (static contract + runtime
+  sentinel), whose reasoning is reused here
+- **M5 delivered.** `security/advisory-exceptions.yaml`, `tools/advisories.py`,
+  `tests/test_advisory_exceptions.py` (21 tests, green). An exception is rejected
+  unless it carries an exact advisory id, a substantive rationale, a named
+  code-enforced invariant, an accountable owner, and a bounded future expiry.
+  Beyond the four rejections the card required (expired, wildcard, ownerless,
+  rationale-free) the schema also rejects: expiry *today* (exclusive boundary —
+  an off-by-one would grant a silent extra day of suppression), duplicate
+  entries, unknown invariants, malformed ids, placeholder owners/rationales, and
+  expiries further than 365 days out, which are permanent exceptions wearing a
+  date. Each rejection test asserts the *specific* reason, so a validator that
+  rejected everything for the wrong cause would still fail.
+- **The ignore list is derived, not duplicated.** CI computes pip-audit's
+  `--ignore-vuln` flags from the YAML via `tools.advisories pip-audit-args`, and
+  the static CI contract forbids a hardcoded `--ignore-vuln` in the workflow. A
+  suppression written in the workflow would escape the schema entirely: no
+  expiry, no owner, no rationale, no invariant, no test. Expired entries emit no
+  flag, so a lapsed exception makes its finding reappear the day it lapses.
+- **M6 delivered — and the first version of it was wrong.**
+  `tests/test_chroma_embedded_only.py` enforces the invariant CVE-2026-45829's
+  acceptance rests on. The first draft matched only `chromadb.<Factory>(...)` on
+  the literal module name. Driving it over synthetic violations showed that
+  `import chromadb as db; db.HttpClient()` and
+  `from chromadb import HttpClient` both slipped past **while the test stayed
+  green** — a guard that reported success without checking. Rewritten to resolve
+  import aliases, and 12 parametrised cases now drive the detector over both
+  alias forms plus compliant and unrelated code, so the detector's own
+  sensitivity is under test rather than assumed. This is the same class of defect
+  as T029/T030 and the `::ffff:` misclassification: behaviour asserted from
+  reading rather than from running.
+- **M7 (CI) wired.** `ci.yml` gains `lock-check` (offline, first, before any
+  install so a stale lock fails in seconds), `frozen-install`
+  (`--require-hashes` from the platform lock, then the project alone with
+  `--no-deps --no-build-isolation`), `pip-check`, `sbom`
+  (cyclonedx-py against the installed environment, uploaded with `if: always()`),
+  and `advisory-scan` (last, so an overnight upstream advisory cannot mask the
+  author's own test failures). `tests/test_s02a_ci_contract.py` (14 tests) is the
+  static half, extending Sol's amendment-5 pattern: the load-bearing assertion is
+  the negative one — **no step may perform an unfrozen `pip install`** — because
+  reintroducing `pip install -e ".[dev]"` is the most natural way to "fix" a red
+  lock-check and would silently undo the whole card.
+- **Tool invocations verified against the real binaries, not from memory.**
+  `cyclonedx-py environment --of JSON --output-reproducible -o …` and
+  `pip-audit --strict --skip-editable --ignore-vuln …` were each run locally to
+  confirm the flag spellings before being written into CI; the SBOM produced
+  CycloneDX 1.6 with 190 components and `paper-rag` as root. Guessing flag names
+  into a workflow is a red-CI-on-push waiting to happen.
+- **`lockfile.yml` push trigger widened from `main` to any branch** (still
+  path-filtered). The Linux lock must be producible *before* a pull request
+  exists, otherwise bootstrapping it would require opening the very PR the
+  missing lock would fail.
+- **README bootstrap updated** to the frozen install, in Spanish to match. Only
+  the live instruction was changed; the runbooks, delivery notes and handoffs
+  that record `pip install -e ".[dev]"` are historical records of what was
+  actually done at the time and are left intact, per the §2 append-only policy.
+- **Verified here:** repo-wide `ruff check .` and `ruff format --check .` clean
+  (134 files); 47 of the new tests green on the sandbox's 3.10. **Not verified
+  here:** the three `test_chroma_embedded_only` tests that parse `src/` (the
+  sandbox's 3.10 `ast` cannot parse the PEP 695 generics in `cli.py`), the full
+  suite, and mypy. Those need the owner's 3.12 host — recorded as an explicit gap
+  rather than glossed.
+- **Status:** M4–M7 code complete. Outstanding: owner runs the full local gate on
+  3.12; push; `lockfile.yml` produces `requirements/linux-py312.txt`; commit it;
+  then open one PR once CI is green on the live head. Not merged; Sol reviews.

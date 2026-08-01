@@ -164,3 +164,64 @@ def lock_is_current(lock: Path, pyproject: Path = PYPROJECT) -> bool:
     """True when ``lock`` carries the fingerprint of the current declarations."""
     recorded = lock_fingerprint(lock)
     return recorded is not None and recorded == declarations_fingerprint(pyproject)
+
+
+def verify(platform_id: str) -> list[str]:
+    """Offline invariants for one committed lock. Empty list means valid.
+
+    Deliberately cheap and dependency-free: this is the check CI can afford to run
+    on *every* push, before anything is installed, so a stale lock fails in seconds
+    rather than after a multi-minute resolution.
+    """
+    lock = LOCK_FILES.get(platform_id)
+    if lock is None:
+        return [f"unknown platform id {platform_id!r}; expected one of {sorted(LOCK_FILES)}"]
+    if not lock.is_file():
+        return [f"{lock} does not exist; nothing pins this platform's dependency graph"]
+
+    problems: list[str] = []
+    recorded, expected = lock_fingerprint(lock), declarations_fingerprint()
+    if recorded is None:
+        problems.append(
+            f"{lock.name} has no {FINGERPRINT_HEADER!r} header, so staleness is undetectable"
+        )
+    elif recorded != expected:
+        problems.append(
+            f"{lock.name} was generated from different declarations than pyproject.toml "
+            f"now contains ({recorded} != {expected}); regenerate it"
+        )
+
+    entries = parse_lock(lock)
+    if not entries:
+        problems.append(f"{lock.name} parsed to zero pinned requirements")
+    unhashed = sorted(name for name, entry in entries.items() if not entry.hashes)
+    if unhashed:
+        problems.append(f"{lock.name} has entries without hashes: {unhashed}")
+    missing = sorted(name for name in read_declarations().names() if name not in entries)
+    if missing:
+        problems.append(f"declared but absent from {lock.name}: {missing}")
+
+    return problems
+
+
+def main(argv: list[str] | None = None) -> int:  # pragma: no cover - thin CLI
+    import argparse
+
+    parser = argparse.ArgumentParser(description="Verify a committed dependency lock (offline).")
+    parser.add_argument("action", choices=("verify",))
+    parser.add_argument("--platform-id", required=True, help=f"one of {sorted(LOCK_FILES)}")
+    args = parser.parse_args(argv)
+
+    problems = verify(args.platform_id)
+    if problems:
+        print(f"lock verification FAILED for {args.platform_id}:")
+        for problem in problems:
+            print(f"  - {problem}")
+        return 1
+    entries = parse_lock(LOCK_FILES[args.platform_id])
+    print(f"lock OK: {args.platform_id}, {len(entries)} pinned requirements, all hashed")
+    return 0
+
+
+if __name__ == "__main__":  # pragma: no cover
+    raise SystemExit(main())

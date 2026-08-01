@@ -1,0 +1,33 @@
+# Advisory exceptions — S02A / ADR-041.
+#
+# Validated by tests/test_advisory_exceptions.py and consumed by CI, which derives
+# pip-audit's --ignore-vuln flags from THIS FILE (tools/advisories.py). The ignore
+# list cannot drift from the reviewed reasoning, because there is only one copy.
+#
+# Every entry must carry all five of: an exact advisory id (no wildcards), a
+# substantive rationale, a named code-enforced invariant, an accountable owner,
+# and a future expiry. Expired entries stop suppressing their finding — the
+# scanner reports it again the day the exception lapses.
+#
+# An exception is a loan against a risk, not a decision to stop caring about it.
+
+version: 1
+
+exceptions:
+  - id: CVE-2026-45829
+    package: chromadb
+    affected: "1.5.9"
+    rationale: >-
+      The advisory concerns Chroma's server/HTTP API surface. This project never
+      starts that surface: Chroma is used only as an embedded library through
+      chromadb.PersistentClient against a local on-disk path, with no listener
+      bound, no chromadb.server or chromadb.app import anywhere in src/ or
+      tools/, and no HttpClient construction. The vulnerable code path is present
+      in the installed distribution but is not reachable in this deployment, so
+      the residual risk is upgrade timing rather than exposure. Upstream has not
+      published a fixed release for the 1.5.x line; pinning forward would mean an
+      unevidenced major-ish bump inside a reproducibility change, which S02A
+      excludes. Revisit at expiry, or immediately if the invariant below breaks.
+    invariant: chroma-embedded-only
+    owner: juanfers1
+    expires: 2027-01-31

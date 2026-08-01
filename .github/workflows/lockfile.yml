@@ -1,39 +1,56 @@
 name: Dependency lock
 
-# S02A / ADR-041: regenerate a platform lock in the environment that will install it.
+# S02A / ADR-041: regenerate the Linux lock in the environment that installs it.
 #
 # `pip-compile` resolves for the interpreter and platform it runs on. It cannot
 # faithfully produce a Linux lock from macOS, because platform-specific wheels
 # (chromadb's Rust bindings, torch via sentence-transformers) differ. The Linux
 # lock is therefore generated *here*, on the same ubuntu-latest/py3.12 image the
-# required CI job installs it on, rather than on a developer laptop. That closes
-# the gap between "the lock resolves" and "the lock resolves where it is used".
+# required CI job installs it on. That closes the gap between "the lock resolves"
+# and "the lock resolves where it is used".
 #
-# Manual trigger only. This job WRITES a dependency graph, so it must never be an
-# implicit side effect of a push: regeneration is a deliberate act, reviewed as a
-# diff like any other change (roadmap rule #2).
+# This is the **live half** of the two-part guard described in `tools/lockfile.py`.
+# The static half — the declaration fingerprint — runs offline in pytest in
+# milliseconds and catches "declarations changed, lock not regenerated". It cannot
+# see a new transitive dependency, a yanked release, or a changed resolution for
+# unchanged declarations. Only a real re-resolution can, which is what runs below.
 #
-# Usage:
-#   gh workflow run lockfile.yml -f platform_id=linux-py312
+# Why not on every push: a hashed resolution downloads and hashes every candidate
+# artefact, and sentence-transformers pulls torch — gigabytes of wheels, minutes of
+# runtime. The paths filter confines that cost to changes that can actually alter
+# the graph, so the guard stays affordable enough to remain switched on. A guard
+# that gets disabled for being slow protects nothing.
+#
+# The freshly resolved lock is uploaded as an artifact on every run, including
+# failures. That is deliberate: when this job fails, the artifact *is* the fix.
 #   gh run download <run-id> -n linux-py312-lock -D requirements/
-#   git add requirements/linux-py312.txt && git commit
 
 on:
   workflow_dispatch:
-    inputs:
-      platform_id:
-        description: "Which lock to regenerate"
-        required: true
-        default: linux-py312
-        type: choice
-        options:
-          - linux-py312
+  pull_request:
+    paths:
+      - pyproject.toml
+      - requirements/**
+      - tools/lockfile.py
+      - tools/regen_lock.py
+      - .github/workflows/lockfile.yml
+  # Any branch, not just main. The Linux lock has to be producible *before* a pull
+  # request exists, or bootstrapping it would require opening the very PR that the
+  # missing lock would fail. The paths filter keeps this from firing on ordinary
+  # pushes.
+  push:
+    paths:
+      - pyproject.toml
+      - requirements/**
+      - tools/lockfile.py
+      - tools/regen_lock.py
+      - .github/workflows/lockfile.yml
 
 permissions:
   contents: read
 
 jobs:
-  generate:
+  linux-lock:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -42,18 +59,29 @@ jobs:
           python-version: "3.12"
 
       # Only the resolver is installed, deliberately unfrozen: this job exists to
-      # PRODUCE the frozen graph, so it cannot depend on that graph already being
-      # correct. pip-tools itself is pinned so the resolver is not a drift source.
+      # PRODUCE the frozen graph, so it cannot presuppose that graph is already
+      # correct. pip-tools is itself pinned so the resolver is not a drift source.
       - name: Install the resolver (pinned)
         run: python -m pip install pip-tools==7.6.0
 
-      - name: Regenerate lock
-        run: python -m tools.regen_lock generate --platform-id "${{ inputs.platform_id }}"
+      - name: Resolve linux-py312
+        run: python -m tools.regen_lock generate --platform-id linux-py312
+
+      - name: Upload the resolved lock
+        # Runs even when a later step fails: on a stale-lock failure this artifact
+        # is exactly the file the author needs to commit.
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-py312-lock
+          path: requirements/linux-py312.txt
+          if-no-files-found: error
+          retention-days: 14
 
       # Verify the artefact before anyone is invited to commit it. A lock that is
       # unhashed, unfingerprinted, or missing a declared dependency is worse than
-      # no lock: it looks authoritative while guaranteeing nothing.
-      - name: Verify the generated lock
+      # no lock: it reads as authoritative while guaranteeing nothing.
+      - name: Verify the resolved lock
         run: |
           python - <<'PY'
           import sys
@@ -62,25 +90,21 @@ jobs:
               parse_lock, read_declarations,
           )
 
-          lock = LOCK_FILES["${{ inputs.platform_id }}"]
-          problems = []
-
+          lock = LOCK_FILES["linux-py312"]
           if not lock.is_file():
               sys.exit(f"FAIL: {lock} was not written")
 
-          recorded = lock_fingerprint(lock)
-          expected = declarations_fingerprint()
+          problems = []
+          recorded, expected = lock_fingerprint(lock), declarations_fingerprint()
           if recorded != expected:
               problems.append(f"fingerprint {recorded!r} != declarations {expected!r}")
 
           entries = parse_lock(lock)
           if not entries:
               problems.append("parsed to zero pinned requirements")
-          unhashed = sorted(n for n, e in entries.items() if not e.hashes)
-          if unhashed:
+          if unhashed := sorted(n for n, e in entries.items() if not e.hashes):
               problems.append(f"entries without hashes: {unhashed}")
-          missing = sorted(n for n in read_declarations().names() if n not in entries)
-          if missing:
+          if missing := sorted(n for n in read_declarations().names() if n not in entries):
               problems.append(f"declared but absent from the lock: {missing}")
 
           if problems:
@@ -88,20 +112,23 @@ jobs:
           print(f"OK: {lock.name}, {len(entries)} pinned requirements, all hashed")
           PY
 
-      # Prove the lock is installable the way CI will install it: stock pip,
-      # --require-hashes, no resolver. This is the step that would have caught the
-      # unpinned pip/setuptools problem (pip REJECTS a hashed install whose build
-      # requirements are unpinned) before the lock reached a reviewer.
+      # Prove the lock is installable the way every install site will install it:
+      # stock pip, --require-hashes, no resolver. This is the step that catches an
+      # unpinned build requirement — pip REJECTS a hashed install whose build
+      # requirements are unpinned, which a purely static check cannot see.
       - name: Prove the lock installs frozen
         run: |
           python -m venv /tmp/frozen
-          /tmp/frozen/bin/python -m pip install --require-hashes \
-            -r "requirements/${{ inputs.platform_id }}.txt"
+          /tmp/frozen/bin/python -m pip install --require-hashes -r requirements/linux-py312.txt
           /tmp/frozen/bin/python -m pip check
 
-      - uses: actions/upload-artifact@v4
-        with:
-          name: ${{ inputs.platform_id }}-lock
-          path: requirements/${{ inputs.platform_id }}.txt
-          if-no-files-found: error
-          retention-days: 14
+      # The gate. A committed lock that differs from a fresh resolution is stale,
+      # and a stale lock is indistinguishable from a current one at install time —
+      # which is the whole defect S02A exists to remove.
+      - name: Committed lock matches this resolution
+        run: |
+          if ! git diff --exit-code -- requirements/linux-py312.txt; then
+            echo "::error::requirements/linux-py312.txt is stale or missing." \
+                 "Download the 'linux-py312-lock' artifact from this run and commit it."
+            exit 1
+          fi
