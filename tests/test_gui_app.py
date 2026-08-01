@@ -16,6 +16,7 @@ from paper_rag.core import (
 from paper_rag.db import Database, JobsRepo, ProviderCallsRepo, ensure_bootstrap
 from paper_rag.formalization import FakeLeanCompiler
 from paper_rag.gui import GuiDeps, create_app
+from paper_rag.gui.containment import PdfContainmentMiddleware
 from paper_rag.policy import PolicyEngine
 from paper_rag.providers import (
     GenerationRequest,
@@ -120,11 +121,6 @@ paths:
 """
     )
     config = AppConfig.load(config_path, env={})
-    # S01: tests legitimately exercise remote RAG, real Lean (via fakes), and PDF
-    # ingestion; enable all capabilities (test only).
-    from tests._capabilities import enable_all_capabilities
-
-    config = enable_all_capabilities(config)
 
     database = Database(tmp_path / "data.sqlite3", check_same_thread=False)
     database.migrate()
@@ -397,9 +393,6 @@ paths:
 """
     )
     config = AppConfig.load(config_path, env={})
-    from tests._capabilities import enable_all_capabilities
-
-    config = enable_all_capabilities(config)
     database = Database(tmp_path / "data_p.sqlite3", check_same_thread=False)
     database.migrate()
     connection = database.connect()
@@ -697,9 +690,6 @@ paths:
 """
     )
     config = AppConfig.load(config_path, env={})
-    from tests._capabilities import enable_all_capabilities
-
-    config = enable_all_capabilities(config)
     database = Database(tmp_path / "data_f.sqlite3", check_same_thread=False)
     database.migrate()
     connection = database.connect()
@@ -1062,9 +1052,41 @@ def test_conversation_routes_prefill_prompts_from_home(gui_deps: GuiDeps) -> Non
     assert "Every finite subgroup is cyclic." in formalize.text
 
 
+def _app_without_pdf_containment(deps: GuiDeps):  # type: ignore[no-untyped-def]
+    """Build the real app, then drop the S01 PDF containment layer (test construction).
+
+    These two tests cover the *upload route's own logic* — suffix validation,
+    ingestion, redirect — which S01 does not change. During S01 that route is
+    unreachable in production: ``PdfContainmentMiddleware`` refuses it with a 403
+    before the body is read, and ``tests/test_s01_containment.py`` asserts exactly
+    that against the fully-wired app.
+
+    The bypass is deliberately test-side surgery on an already-built app, not a
+    production hook or a config flag. Sol's P1 #4 requires that no validated
+    configuration can lift a containment gate, so the previous approach here
+    (``tests/_capabilities.py`` flipping ``untrusted_pdf_ingestion`` to ``True``)
+    is no longer available and must not be reintroduced. Adding a ``create_app``
+    kwarg to skip the middleware would be the same defect wearing a different hat.
+
+    When S11 + S12A + S12B lift the gate, delete this helper and let these tests
+    run against the real stack again.
+    """
+    app = create_app(deps)
+    app.user_middleware = [
+        middleware
+        for middleware in app.user_middleware
+        if middleware.cls is not PdfContainmentMiddleware
+    ]
+    app.middleware_stack = app.build_middleware_stack()
+    return app
+
+
 def test_upload_paper_indexes_pdf_and_redirects(gui_deps: GuiDeps) -> None:
-    """POST /papers/upload ingests a PDF like the CLI add-pdf command, then redirects."""
-    client = TestClient(create_app(gui_deps))
+    """POST /papers/upload ingests a PDF like the CLI add-pdf command, then redirects.
+
+    Runs below the S01 containment layer; see ``_app_without_pdf_containment``.
+    """
+    client = TestClient(_app_without_pdf_containment(gui_deps))
     token = _csrf(client)
     pdf_bytes = (FIXTURES / "category-theory.pdf").read_bytes()
     response = client.post(
@@ -1081,8 +1103,11 @@ def test_upload_paper_indexes_pdf_and_redirects(gui_deps: GuiDeps) -> None:
 
 
 def test_upload_paper_rejects_non_pdf(gui_deps: GuiDeps) -> None:
-    """Non-PDF uploads re-render the papers page with an error banner (no redirect)."""
-    client = TestClient(create_app(gui_deps))
+    """Non-PDF uploads re-render the papers page with an error banner (no redirect).
+
+    Runs below the S01 containment layer; see ``_app_without_pdf_containment``.
+    """
+    client = TestClient(_app_without_pdf_containment(gui_deps))
     token = _csrf(client)
     response = client.post(
         f"/papers/upload?csrf_token={token}",

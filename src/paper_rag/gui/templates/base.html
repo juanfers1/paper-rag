@@ -95,10 +95,26 @@
           <span class="profile-dot" aria-hidden="true"></span>
           <span>
             <strong>Local workspace</strong>
+            {#
+              S01 honest UI (Sol P1 #5 + amendment 6). "Private to this machine" is
+              claimed only when every excerpt-sending task chain is a verified
+              loopback endpoint, per domain.locality — the same classifier
+              ContainedProvider enforces with. When a remote endpoint is configured
+              we name the affected chains instead of implying the claim covers ask
+              alone, and we state the containment posture plainly: during S01 every
+              non-loopback provider send is blocked, not merely those known to carry
+              excerpts.
+            #}
             {% if gui_remote_egress_possible %}
-            <small>May send excerpts to a remote model</small>
+              {% if gui_s01_blocks_all_remote_sends %}
+              <small>Remote model configured for {{ gui_remote_egress_tasks|join(', ') }} —
+              all non-loopback sends are blocked during S01 containment</small>
+              {% else %}
+              <small>May send excerpts to a remote model
+              ({{ gui_remote_egress_tasks|join(', ') }})</small>
+              {% endif %}
             {% else %}
-            <small>Private to this machine</small>
+            <small>Private to this machine — every configured model endpoint is loopback</small>
             {% endif %}
           </span>
         </div>

@@ -631,3 +631,92 @@ None. Q1 was resolved by Sol's approval and the merge of PR #7.
   real Lean, and untrusted PDF ingestion remain NO-GO until their exit chains
   pass. GLM does not merge; owner merges after Sol approval.
 - **Status:** in-progress (PR open, awaiting Sol review)
+
+### T026 — 2026-08-01 — directive
+- **From:** Sol/Codex, PR #14 review (relay via owner)
+- **Refs:** PR #14 at head `c45d594`; review posted on GitHub
+- **Decision:** PR #14 **NOT APPROVED.** CI green but the S01 security merge
+  gate is not genuinely satisfied. Six findings (5×P1, 1×P2), all sharing one
+  root error: **I gated/tested helper functions, not real trust boundaries.**
+  1. **[P1] PDF gate runs after the body is consumed.** FastAPI's multipart
+     parser + `CsrfMiddleware` (reads/joins the whole POST body at
+     `gui/app.py:333-346`) buffer the upload *before* `upload_paper` can call
+     the gate. Test calls the helper directly + an unrelated mock. Must refuse
+     at an ASGI boundary before the first `receive()`, tested with a real
+     ASGI receive/body-byte spy + parser spy + CLI `_add_one` `ingest_pdf` spy.
+  2. **[P1] RAG gate incomplete + overbroad.** Socratic proof guidance still
+     loads context + calls `generate_with_policy` (`socratic/engine.py:397-466`)
+     → ungated remote send. Meanwhile `ask()` is refused before routing/fusion-
+     abstention, blocking genuinely local providers. Gate every remote send at
+     the transport chokepoint with a fail-closed locality classification; keep
+     local inference + no-send abstentions working.
+  3. **[P1] Tests are false positives.** `_SpyProvider` never put in `AskDeps`
+     (a different MagicMock is); Lean test calls the helper not `lean_compiler`
+     with a process-construction spy; PDF tests call only the helper; fusion
+     test checks only that *some* error occurs. They stay green if gates are
+     removed from real entry points. Rebuild as end-to-end boundary tests on
+     real fake transport / compiler+Popen / ASGI receive / parser; cover
+     private/default/project/public.
+  4. **[P1] Production YAML can re-enable the gates.** `bool` fields let an
+     operator set `true` before exit chains pass — contradicts the merged plan's
+     `Literal[False]` + "no intermediate card may lift a production gate." Also
+     makes `domain/capabilities.py` comments factually wrong. Restore
+     `Literal[False]`; tests bypass via DI/test-construction, not prod config.
+  5. **[P1] UI falsely claims "Private to this machine."** `requires_api_key`
+     ≠ network locality (a keyless HTTPS provider reads as local); only the
+     `ask` task is checked, ignoring `proof_guidance`. Use fail-closed locality
+     (verified loopback-only = local) over every excerpt-sending task; add
+     keyless-remote-URL + remote-non-ask tests.
+  6. **[P2] CI sentinels prove nothing.** They check marker registration, run
+     in the unconditional full-suite step, and stay green if the named workflow
+     steps are deleted. Add a workflow contract/CI handshake that fails unless
+     each required named group actually executes.
+- **Standing instruction:** keep to S01 only; add deterministic failing
+  reproductions for the boundary defects first, then request re-review on the
+  new live head. Do not merge until re-approved.
+- **Status:** in-progress (planning the rework — see T027)
+
+## T028 — S01 rework v2 implemented (design-review amendments applied)
+
+- **Trigger:** Sol's second PR #14 comment ("design review of the S01 rework
+  plan") — the rework direction was accepted but six amendments were required
+  before implementation. Live head at the time of this work: `c45d5942`, PR OPEN,
+  `reviewDecision` empty. The prior "not approved / do not merge" stands.
+- **Starting state:** the working tree held M1 scaffolding only — capability
+  fields already restored to `Literal[False]`, `tests/_capabilities.py` deleted,
+  `tests/test_s01_containment.py` reduced to a marker stub, and the per-route
+  gates removed from `core/ask.py` and `gui/views/browse.py` **without** their
+  replacements landed. Between those two states the tree was strictly *less*
+  contained than `c45d5942`; this change closes that window.
+- **Implemented:**
+  - `domain/locality.py` — single fail-closed classifier (`urlsplit` +
+    `ipaddress.is_loopback`, exact `localhost`; rejects missing/malformed URLs,
+    malformed ports, credentials in the authority, non-HTTP(S) schemes,
+    non-loopback names, IPv4-mapped IPv6). Verified against 27 adversarial cases.
+  - `providers/contained.py` — `ContainedProvider` refusing every non-loopback
+    `.generate()` before touching the inner transport, with frozen gate state;
+    `build_hardened_http_client()` disabling redirects and env proxies.
+  - `providers/registry.py` — wraps each raw client exactly once in
+    `build_provider_clients`, passing the hardened HTTP client into both SDK
+    constructors. No second wrap in `gui/views/formalize.py`.
+  - `gui/containment.py` — outermost ASGI `PdfContainmentMiddleware` refusing
+    before the first `receive()` and emitting its own 403 (HTMX-aware), so it
+    cannot degrade into a 500 above the exception-handler layer.
+  - `gui/app.py` + `templates/base.html` — egress language computed with the
+    shared classifier across `ask`/`proof_guidance`/`formalization`; states the
+    "all non-loopback sends blocked" posture.
+  - `tests/test_s01_containment.py` — rebuilt: spies inside the wrapper, raw ASGI
+    receive spy outside the whole app, CLI parser spy, Lean construction +
+    `Popen`/`run` spies, collection-visibility sweep, UI adversarial cases.
+  - `tests/test_ci_workflow_contract.py` (new, unmarked) + reworked runtime
+    sentinels; `ci.yml` named steps now export distinct `PAPERRAG_CI_GROUP` values.
+  - `tests/test_architecture_invariants.py` — raw constructors confined to the
+    seam; `ContainedProvider` construction pinned by AST check.
+- **Verification status:** NOT yet run. The sandbox used for this work has
+  Python 3.10 only (the project requires 3.12) and no egress to GitHub, so
+  pytest/mypy/ruff/format have not been executed and CI has not been checked
+  against the live tip. The locality classifier was exercised standalone under
+  3.10 (27/27 cases correct); everything else is unverified.
+- **Not done (deliberately):** no S02+ work, no merge, no approval claimed. Sol
+  must re-review the new live head.
+- **Status:** implementation complete, verification pending (see T029).

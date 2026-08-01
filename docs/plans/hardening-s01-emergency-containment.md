@@ -94,3 +94,117 @@ No intermediate card may silently lift a production gate; re-enabling requires w
 - **Schema:** no migration. New config section is additive with safe disabled defaults; `AppConfig.config_hash` changes (feeds job idempotency) but no existing job is invalidated incorrectly — disabled capabilities produce no jobs.
 - **Backward compat:** operators who relied on `ask()`/Lean/upload working out of the box will see `CapabilityDisabled` errors. This is **intended** containment (release posture is NO-GO). The error card links the exit-chain docs.
 - **Rollback:** revert the S01 commit; capabilities return to their pre-containment behavior. No data migration to undo.
+
+---
+
+## Rework v2 — amendments required by Sol's design review (live head `c45d5942`)
+
+Sol reviewed the first S01 implementation and the proposed rework plan, and did
+not approve either. The prior "not approved / do not merge" decision remains in
+force until a re-review on a **new** live head. The design below supersedes the
+milestone descriptions above wherever they conflict.
+
+### Containment posture (amendment 6) — stated plainly
+
+The owner-selected transport design blocks **all non-loopback provider sends**
+during S01. It does **not** block only calls already known to carry retrieved
+excerpts. This is deliberate: a task-name-based rule lets any caller escape by
+being mislabelled "non-RAG", and the label is set by the caller being contained.
+The refusal is decided by the *endpoint's* locality.
+
+Abstentions are unaffected, because an abstention performs no transport send at
+all. Local inference against a verified loopback endpoint also remains fully
+usable — that is the compatibility half of Sol's P1 #2, and the reason the gate
+moved off the top of `core.ask.ask()`.
+
+### 1. One wrap, at the raw-client construction seam (amendment 1)
+
+`providers.registry.build_provider_clients()` is the single production seam that
+constructs both SDK transport families. Each raw client is wrapped there in
+`providers.contained.ContainedProvider`. `Runtime.registry()` and the GUI's
+injected `client_factory` both route through it, and proof search's direct
+`ProviderRegistry.generate()` resolves to the wrapped client — so no production
+path reaches an unwrapped transport.
+
+There is deliberately **no** second wrapper around the `ProviderRegistry` in
+`gui/views/formalize.py`: that object is a registry, not a raw SDK transport, and
+wrapping it would double-gate while misdescribing it.
+
+`ContainedProvider` receives its gate state (`remote_sends_allowed`) as a frozen
+constructor argument rather than calling `assert_remote_rag_allowed(config)` — a
+wrapper holding only `inner` and `is_local` has no config to consult, and freezing
+the value stops a later config mutation from re-opening an already-built client.
+
+`tests/test_architecture_invariants.py` pins both halves: raw provider
+constructors appear nowhere outside `registry.py` and their own defining modules,
+and `ContainedProvider` is *constructed* (AST check, not substring) only at the
+seam.
+
+### 2. Containment tests put the spy inside the wrapper (amendment 2)
+
+A remote-boundary test installs its recording fake as the **inner transport** of a
+remote `ContainedProvider` and asserts that inner spy stays at zero calls. An
+unwrapped injected fake cannot prove containment; it is acceptable only in
+unrelated deterministic unit tests whose explicit purpose is to bypass production
+transport construction.
+
+The proof-search adversarial test receives `ContainedProvider(remote, inner=spy)`
+directly, not a raw spy.
+
+### 3. The PDF middleware owns its refusal response (amendment 3)
+
+`gui/containment.py::PdfContainmentMiddleware` is added **last** in `create_app`,
+so Starlette places it outermost — above `CsrfMiddleware` (which buffers the whole
+POST body) and above FastAPI's multipart parsing. Both were reasons the old
+per-route gate could not meet "zero body bytes before refusal".
+
+An outer user middleware sits above Starlette's exception-handler layer, so
+raising `CapabilityDisabled` there would surface as a 500. The middleware
+therefore catches the disabled result itself and writes a 403 with the correct
+HTMX fragment or full-page card, without awaiting `receive()` or the inner app.
+Config is injected into the constructor, not read from `app.state`.
+
+The adversarial test instruments the raw ASGI `receive` callable **outside the
+whole app** and proves exactly zero invocations and zero bytes, plus zero route
+and parser activity. The real CLI `_add_one` parser spy is retained separately.
+
+### 4. Locality constrains real network behaviour (amendment 4)
+
+`domain/locality.py` is the single classifier, reused by enforcement and by the
+UI. It uses `urlsplit` plus `ipaddress.ip_address(hostname).is_loopback` (covering
+127.0.0.0/8 and `::1`), with exact `localhost` retained. It rejects missing and
+malformed URLs, malformed ports, credentials in the authority, non-HTTP(S)
+schemes, and every non-loopback name. IPv4-mapped IPv6 loopback is treated as
+remote — fail-closed beats a false permit.
+
+Addressing alone is insufficient, so `providers.contained.build_hardened_http_client()`
+gives every constructed client `follow_redirects=False` and `trust_env=False`: a
+loopback endpoint cannot 302 the request to a public host, and
+`HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY` cannot become the real peer.
+
+### 5. CI guard is static contract + runtime sentinels (amendment 5)
+
+A sentinel that unconditionally requires `PAPERRAG_CI_GROUP` fails in the
+full-suite step where the variable is intentionally unset; one that only asserts
+when selected by `-m` never runs if its step is deleted, so it cannot detect its
+own absence. The guard is therefore two-part:
+
+- `tests/test_ci_workflow_contract.py` statically parses `.github/workflows/ci.yml`
+  and asserts both required named steps exist with their exact marker selections
+  and **distinct** `PAPERRAG_CI_GROUP` values. It carries no marker, so it runs in
+  the unconditional full-suite step and still fails when a named step is deleted.
+- `tests/test_ci_group_sentinel.py` and `tests/test_concurrency_sentinel.py`
+  assert, when selected under a named step, that step's exact environment value —
+  proving the step really invoked the group rather than the workflow merely
+  describing it.
+
+Neither half claims to dynamically detect a deleted execution step on its own.
+
+### 6. UI egress language (P1 #5)
+
+`gui/app.py` no longer treats `requires_api_key` as the definition of "remote" —
+authentication requirements are not a locality fact. The label is computed with
+`domain.locality` across every excerpt-sending task chain reachable from the
+rendered UI (`ask`, `proof_guidance`, `formalization`), and names the offending
+chains rather than implying the claim covers `ask` alone. When containment is
+active the sidebar states the posture from amendment 6 directly.

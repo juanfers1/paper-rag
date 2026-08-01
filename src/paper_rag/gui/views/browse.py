@@ -30,8 +30,6 @@ from paper_rag.db import (
     SocraticTurnsRepo,
     SourceDocumentsRepo,
 )
-from paper_rag.domain.capabilities import assert_pdf_ingestion_allowed
-from paper_rag.errors import PaperRagError
 from paper_rag.formalization import render_formalization_report
 from paper_rag.gui.access import visible_collections
 from paper_rag.gui.deps import GuiDeps
@@ -137,16 +135,9 @@ def upload_paper(request: Request, file: Annotated[UploadFile, File(...)]) -> Re
             "papers.html",
             _papers_context(deps, error=f"only PDF uploads are supported (got '{file.filename}')"),
         )
-    # S01 containment: refuse untrusted PDF ingestion before any body buffering
-    # or parser invocation. Runs after the suffix check but before file.file.read().
-    try:
-        assert_pdf_ingestion_allowed(deps.config)
-    except PaperRagError as exc:
-        return templates.TemplateResponse(
-            request,
-            "papers.html",
-            _papers_context(deps, error=str(exc)),
-        )
+    # S01 PDF containment is enforced by PdfContainmentMiddleware (an ASGI layer
+    # that refuses before any body bytes are buffered). The per-route gate that
+    # lived here ran after FastAPI had already consumed the multipart body.
     raw_dir = deps.config.paths.raw_pdfs
     raw_dir.mkdir(parents=True, exist_ok=True)
     target = raw_dir / filename

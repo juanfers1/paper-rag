@@ -55,10 +55,7 @@ tasks:
   ask: {models: [fake/model]}
 """
     )
-    # S01: tests legitimately exercise remote RAG; enable it (test only).
-    from tests._capabilities import enable_all_capabilities
-
-    return enable_all_capabilities(AppConfig.load(path, env={}))
+    return AppConfig.load(path, env={})
 
 
 @pytest.fixture

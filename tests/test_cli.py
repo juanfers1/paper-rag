@@ -113,10 +113,6 @@ chunking: {{size: 220, overlap: 30}}
 retrieval: {{top_k: 5, embedder: test-hash}}
 formalization:
   lean_project_dir: lean-project
-capabilities:
-  remote_rag_generation: true
-  real_lean_execution: true
-  untrusted_pdf_ingestion: true
 paths:
   db: {tmp_path / "data.sqlite3"}
   chroma: {tmp_path / "chroma"}
@@ -127,6 +123,12 @@ paths:
     )
     monkeypatch.setattr(cli, "_make_embedder", lambda _: DeterministicHashEmbedder())
     monkeypatch.setattr(cli, "_lean_compiler", lambda _: FakeLeanCompiler())
+    # S01: the deterministic CLI harness legitimately exercises PDF ingestion;
+    # the capability gate is Literal[False] in production, so bypass it here via
+    # the same monkey-patch seam used for the embedder/compiler. The containment
+    # behavior is proven by tests/test_s01_containment.py at the real boundary.
+    monkeypatch.setattr(cli, "assert_pdf_ingestion_allowed", lambda *_a, **_k: None)
+    monkeypatch.setattr(cli, "assert_real_lean_allowed", lambda *_a, **_k: None)
 
     def registry(
         runtime: cli.Runtime,

@@ -221,14 +221,12 @@ class GuiConfig(BaseModel):
 class CapabilitiesConfig(BaseModel):
     """S01 emergency containment gates (forensic remediation roadmap, card S01).
 
-    Three dangerous capabilities **default to disabled** (fail-closed posture).
-    They are plain ``bool`` (not ``Literal[False]``) so the deterministic test
-    harness can enable them in its own config YAML — S01's required tests must
-    keep "bounded fakes and unaffected local-only paths" working, and the CLI
-    integration tests load config from a path the harness controls. The safety
-    property is preserved by the **default**: production ``config.yaml`` does not
-    set these, so every production deployment is fail-closed. A later card lifts
-    a gate by changing the default after its exit chain passes, in a reviewed PR.
+    Three dangerous capabilities are pinned to ``Literal[False]`` so an "enabled"
+    value is **un-validatable in production YAML** — exactly the pattern used by
+    ``FormalizationConfig.network_disabled`` / ``refuse_if_toolchain_absent`` and
+    required by the merged S01 plan. Production cannot lift a gate; tests bypass
+    the gate via dependency injection (a containment wrapper around a recording
+    fake, ``FakeLeanCompiler`` injection), never via production config.
 
     Re-enable exit chains (no intermediate card may silently lift a gate):
     - ``remote_rag_generation``: S03 + S04 + S07 + S08 + S09B + S10
@@ -238,9 +236,9 @@ class CapabilitiesConfig(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    remote_rag_generation: bool = False
-    real_lean_execution: bool = False
-    untrusted_pdf_ingestion: bool = False
+    remote_rag_generation: Literal[False] = False
+    real_lean_execution: Literal[False] = False
+    untrusted_pdf_ingestion: Literal[False] = False
 
 
 class AppConfig(BaseModel):
