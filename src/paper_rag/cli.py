@@ -154,16 +154,7 @@ def _app_owned_storage_entries(
     config_root: Path,
 ) -> tuple[list[Path], list[Path]]:
     """Existing relative-config storage entries; absolute YAML paths are external."""
-    resolved = config.resolved_paths
-    return storage.app_owned_entries(
-        config_root,
-        db=resolved.db if not config.path_is_external("db") else None,
-        chroma=resolved.chroma if not config.path_is_external("chroma") else None,
-        raw_pdfs=resolved.raw_pdfs if not config.path_is_external("raw_pdfs") else None,
-        golden=resolved.golden if not config.path_is_external("golden") else None,
-        reports=resolved.reports if not config.path_is_external("reports") else None,
-        env_file=config_root / ".env",
-    )
+    return storage.configured_app_owned_entries(config, config_root)
 
 
 def cli_errors[F: Callable[..., Any]](function: F) -> F:
@@ -255,6 +246,7 @@ class Runtime:
                 self.config.resolved_paths.chroma,
                 self.embedder,
                 fts=ChunkFtsIndex(self.database.connect()),
+                private_parent=not self.config.path_is_external("chroma"),
             )
         return self._store
 
@@ -265,6 +257,7 @@ class Runtime:
                 self.config.resolved_paths.chroma,
                 self.embedder,
                 STATEMENTS_COLLECTION,
+                private_parent=not self.config.path_is_external("chroma"),
             )
         return self._statements_index
 
@@ -275,6 +268,7 @@ class Runtime:
                 self.config.resolved_paths.chroma,
                 self.embedder,
                 TECHNIQUE_CARDS_COLLECTION,
+                private_parent=not self.config.path_is_external("chroma"),
             )
         return self._cards_index
 

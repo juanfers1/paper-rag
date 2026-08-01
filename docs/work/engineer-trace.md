@@ -1184,3 +1184,49 @@ None. Q1 was resolved by Sol's approval and the merge of PR #7.
   macOS lock verification (159 pinned, hashed requirements); advisory exceptions valid and
   `pip-audit` clean with one reviewed exception.
 - **Status:** ready to push; live-head CI and dependency-lock checks remain the merge gate.
+
+### T039 — 2026-08-01 — security incident closure
+- **From:** owner/Codex, closing the temporary credential exposure identified during the
+  S02A review
+- **Credential:** fine-grained GitHub PAT named `claude-temp-token`; the token value is not
+  recorded here.
+- **Repository investigation:** no token was found in any branch tip, reachable historical
+  diff, `.git/config`, scratch review file, or `.env`. The exposure vector therefore remains
+  unknown outside the repository (possible terminal scrollback or agent transcript), rather
+  than being asserted without evidence.
+- **Account evidence and remediation:** GitHub displayed the token as **Never used**; the owner
+  permanently deleted it on 2026-08-01. The account then showed no remaining classic or
+  fine-grained PATs. A live GitHub API check found zero repository Actions secrets and zero
+  configured environments, so no repository/environment secret copy remains.
+- **PR #15 evidence correction:** its successful review evidence was bound to PR head
+  `c8095bf` before the later merge, rather than to the moving branch narrative. No unauthorized
+  token use was observed; the incident is closed.
+
+### T040 — 2026-08-01 — corrective action
+- **From:** owner/Codex, post-merge forensic review of S02B
+- **Branch:** `fix/s02b-corrective`, from merged `main`
+- **Refs:** PR #16 immutable review head
+  `aac819fdf31c230aba6920c232f0e9e7055de05a`; merge commit
+  `8de06417cd0144f8359d0e4b3729c5c1d88f479c`; T036–T038
+- **Frozen audit of the merged PR head:** macOS/Python 3.12 hashed install and `pip check`
+  passed; 551 tests collected / 548 passed / 3 documented skips; the 120-test security group
+  and 2-test concurrency group passed; mypy was clean across 86 source files; Ruff check and
+  format were clean across 136 files; lock verification and the reviewed advisory scan passed.
+- **Two omitted trust boundaries were reproduced red-first:** both real Chroma constructors
+  created their storage directory as `0755` under umask `022`; direct GUI dependency building
+  accepted and opened a group/other-writable (`0666`) database without the CLI startup audit.
+- **Correction:** `VectorStore` and `EmbeddingIndex` now use `ensure_private_dir`; existing
+  absolute/operator-owned Chroma directories remain untouched; configured app-owned entry
+  selection is shared in `storage.py`; both CLI and GUI call that policy; GUI
+  refuses unsafe writable/foreign-owned entries before database construction and logs
+  disclosure-class warnings without reading contents. Executable regressions cover both real
+  Chroma constructor boundaries plus GUI refusal and warning behavior.
+- **Documentation:** the S02B plan status now records the merged implementation and this
+  post-merge corrective follow-up instead of claiming it is a draft verified only by reading.
+- **Verification on the corrective head:** a fresh hashed macOS/Python 3.12 install and
+  `pip check` passed; 557 tests collected / 554 passed / 3 documented skips; the 120-test
+  security group and 2-test concurrency group passed; mypy remained clean across 86 source
+  files; Ruff check and format were clean across 136 files; lock verification, exception
+  validation, and the derived-ignore advisory scan passed (zero findings, one reviewed ignore).
+- **Scope/status:** no S03 or Phase 0a work is included. Live-head CI remains required before
+  Sol re-review. The agent does not merge; the owner merges after approval.

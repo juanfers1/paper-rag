@@ -17,6 +17,7 @@ import chromadb
 from pydantic import BaseModel, ConfigDict, Field
 
 from paper_rag.db.repos import ProofUnitsRepo, TechniqueCardsRepo
+from paper_rag.storage import ensure_private_dir
 
 if TYPE_CHECKING:
     from paper_rag.core.embeddings import Embedder
@@ -165,8 +166,15 @@ class EmbeddingIndex:
     no-op on an unchanged second run.
     """
 
-    def __init__(self, path: Path, embedder: Embedder, collection_name: str):
-        path.mkdir(parents=True, exist_ok=True)
+    def __init__(
+        self,
+        path: Path,
+        embedder: Embedder,
+        collection_name: str,
+        *,
+        private_parent: bool = True,
+    ):
+        ensure_private_dir(path, private_parent=private_parent)
         self._embedder = embedder
         self._client = chromadb.PersistentClient(path=str(path))
         self._collection = self._client.get_or_create_collection(

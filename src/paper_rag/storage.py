@@ -21,6 +21,10 @@ import stat
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from paper_rag.config.schema import AppConfig
 
 PRIVATE_DIR_MODE = 0o700
 PRIVATE_FILE_MODE = 0o600
@@ -35,14 +39,31 @@ def _posix() -> bool:
     return os.name == "posix"
 
 
-def ensure_private_dir(path: Path) -> None:
+def ensure_private_dir(path: Path, *, private_parent: bool = True) -> None:
     """Create ``path`` (and any missing parents) owner-only, ``0o700`` each.
 
     Every directory *created here* — including intermediate parents — gets
     ``0o700`` explicitly (``mkdir(parents=True)`` would leave parents at the
     umask default). A pre-existing final directory we own is tightened; symlinks
-    are never chmodded through; foreign-owned dirs are left for the audit.
+    are never chmodded through; foreign-owned dirs are left for the audit. With
+    ``private_parent=False``, a missing final directory is still created private,
+    but an existing operator-owned directory and its parents are never chmodded.
     """
+    if not private_parent:
+        # An absolute, operator-selected tree is external. Create a missing final
+        # application data directory privately, but never chmod a pre-existing
+        # operator directory or any of its parents.
+        if path.exists():
+            return
+        path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            path.mkdir(mode=PRIVATE_DIR_MODE)
+        except FileExistsError:  # lost a creation race; ownership is not ours to assume
+            return
+        if _posix():
+            path.chmod(PRIVATE_DIR_MODE)
+        return
+
     missing: list[Path] = []
     current = path
     while not current.exists():
@@ -225,6 +246,28 @@ def app_owned_entries(
                 if owned(base / name):
                     files.append(base / name)
     return dirs, files
+
+
+def configured_app_owned_entries(
+    config: AppConfig,
+    config_root: Path,
+) -> tuple[list[Path], list[Path]]:
+    """Return app-owned entries selected by one loaded configuration.
+
+    Relative configured paths are application-owned. Absolute configured paths
+    are operator-owned and must never be audited or chmodded by paper-rag, even
+    when they happen to sit lexically below ``config_root``.
+    """
+    resolved = config.resolved_paths
+    return app_owned_entries(
+        config_root,
+        db=resolved.db if not config.path_is_external("db") else None,
+        chroma=resolved.chroma if not config.path_is_external("chroma") else None,
+        raw_pdfs=(resolved.raw_pdfs if not config.path_is_external("raw_pdfs") else None),
+        golden=resolved.golden if not config.path_is_external("golden") else None,
+        reports=resolved.reports if not config.path_is_external("reports") else None,
+        env_file=config_root / ".env",
+    )
 
 
 def tighten(dirs: list[Path], files: list[Path], *, dry_run: bool) -> list[str]:

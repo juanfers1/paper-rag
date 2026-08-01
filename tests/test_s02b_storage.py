@@ -7,10 +7,14 @@ without content exposure, and a dry-runnable migration that never touches
 external paths.
 """
 
+import logging
 import os
 import sqlite3
 import stat
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any
+from unittest.mock import MagicMock, patch
 
 import pytest
 import yaml
@@ -18,8 +22,11 @@ from typer.testing import CliRunner
 
 from paper_rag import cli, storage
 from paper_rag.config import AppConfig
+from paper_rag.core.vectorstore import VectorStore
 from paper_rag.db.database import Database
 from paper_rag.errors import ConfigError
+from paper_rag.gui.app import _build_deps
+from paper_rag.retrieval.signals import EmbeddingIndex
 
 runner = CliRunner()
 
@@ -135,6 +142,67 @@ def test_write_private_bytes_is_owner_only(tmp_path: Path) -> None:
     assert _mode(target.parent) == 0o700
 
 
+@posix_only
+@pytest.mark.parametrize(
+    ("client_patch", "constructor"),
+    [
+        (
+            "paper_rag.core.vectorstore.chromadb.PersistentClient",
+            lambda path, embedder: VectorStore(path, embedder),
+        ),
+        (
+            "paper_rag.retrieval.signals.chromadb.PersistentClient",
+            lambda path, embedder: EmbeddingIndex(path, embedder, "test"),
+        ),
+    ],
+)
+def test_chroma_directory_owner_only_under_open_umask(
+    tmp_path: Path,
+    client_patch: str,
+    constructor: Callable[[Path, Any], object],
+) -> None:
+    """The real Chroma constructors must create their data directory as 0700."""
+    path = tmp_path / "chroma"
+    embedder = MagicMock()
+    previous = os.umask(0o022)
+    try:
+        with patch(client_patch) as client:
+            client.return_value.get_or_create_collection.return_value = MagicMock()
+            constructor(path, embedder)
+    finally:
+        os.umask(previous)
+    assert _mode(path) == 0o700
+
+
+@posix_only
+@pytest.mark.parametrize(
+    ("client_patch", "constructor"),
+    [
+        (
+            "paper_rag.core.vectorstore.chromadb.PersistentClient",
+            lambda path, embedder: VectorStore(path, embedder, private_parent=False),
+        ),
+        (
+            "paper_rag.retrieval.signals.chromadb.PersistentClient",
+            lambda path, embedder: EmbeddingIndex(path, embedder, "test", private_parent=False),
+        ),
+    ],
+)
+def test_chroma_constructor_does_not_chmod_existing_external_directory(
+    tmp_path: Path,
+    client_patch: str,
+    constructor: Callable[[Path, Any], object],
+) -> None:
+    """An absolute/operator-owned Chroma directory retains its selected mode."""
+    path = tmp_path / "external-chroma"
+    path.mkdir()
+    path.chmod(0o755)
+    with patch(client_patch) as client:
+        client.return_value.get_or_create_collection.return_value = MagicMock()
+        constructor(path, MagicMock())
+    assert _mode(path) == 0o755
+
+
 # --- 3. audit ----------------------------------------------------------------
 
 
@@ -175,6 +243,56 @@ def test_runtime_refuses_group_writable_env(tmp_path: Path) -> None:
     assert "TOPSECRET" not in result.output  # never any contents; belt & braces
     assert "writable by" in result.output
     assert "group/other" in result.output
+
+
+@posix_only
+def test_gui_build_refuses_group_writable_db_before_open(tmp_path: Path) -> None:
+    """The direct GUI operator boundary must audit before constructing Database."""
+    config_path = _write_config(tmp_path)
+    db_path = tmp_path / "data" / "paper_rag.sqlite3"
+    db_path.parent.mkdir()
+    db_path.touch()
+    db_path.chmod(0o666)
+    config = AppConfig.load(config_path, env={})
+
+    with patch("paper_rag.gui.app.Database") as database:
+        with pytest.raises(ConfigError, match="unsafe local storage.*writable by group/other"):
+            _build_deps(
+                config,
+                project_dir=tmp_path,
+                client_factory=lambda selected: {},
+                env={},
+                embedder=MagicMock(),
+            )
+        database.assert_not_called()
+
+
+@posix_only
+def test_gui_build_warns_for_group_readable_db_before_open(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The direct GUI boundary reports disclosure-class modes without secrets."""
+    config_path = _write_config(tmp_path)
+    db_path = tmp_path / "data" / "paper_rag.sqlite3"
+    db_path.parent.mkdir()
+    db_path.touch()
+    db_path.chmod(0o644)
+    config = AppConfig.load(config_path, env={})
+
+    with (
+        caplog.at_level(logging.WARNING, logger="paper_rag.gui.app"),
+        patch("paper_rag.gui.app.Database", side_effect=RuntimeError("after audit")),
+        pytest.raises(RuntimeError, match="after audit"),
+    ):
+        _build_deps(
+            config,
+            project_dir=tmp_path,
+            client_factory=lambda selected: {},
+            env={},
+            embedder=MagicMock(),
+        )
+    assert "storage warning" in caplog.text
+    assert str(db_path) in caplog.text
 
 
 # --- 4. migration ------------------------------------------------------------
