@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, ValidationError, model_validator
 
 from paper_rag.config.hashing import stable_hash
 from paper_rag.errors import ConfigError
@@ -201,6 +201,9 @@ class PathsConfig(BaseModel):
     reports: Path = Path("reports")
 
 
+PathName = Literal["db", "chroma", "raw_pdfs", "golden", "reports"]
+
+
 class GuiConfig(BaseModel):
     """Thin web GUI settings (PR-5 ADR-036). Loopback-only, single-user, no auth.
 
@@ -243,6 +246,11 @@ class CapabilitiesConfig(BaseModel):
 
 class AppConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
+
+    # S02B: the directory the config file was loaded from. Private attribute, so
+    # it is excluded from ``model_dump`` and therefore from ``config_hash`` —
+    # hashes must not vary with the machine or checkout location.
+    _config_root: Path | None = PrivateAttr(default=None)
 
     providers: dict[str, ProviderConfig]
     models: dict[str, ModelConfig]
@@ -299,6 +307,73 @@ class AppConfig(BaseModel):
         return self
 
     @property
+    def config_root(self) -> Path | None:
+        """Directory application-owned relative paths anchor to (S02B)."""
+        return self._config_root
+
+    def set_config_root(self, root: Path) -> None:
+        """Anchor relative ``paths`` entries; used by loaders/tests, set once."""
+        self._config_root = root.expanduser().resolve()
+
+    def path_is_external(self, name: PathName) -> bool:
+        """Whether ``paths.<name>`` was absolute in YAML and is operator-owned."""
+        return getattr(self.paths, name).is_absolute()
+
+    def _resolve_app_owned_path(self, configured: Path, *, field: str) -> Path:
+        """Resolve one relative app-owned path and refuse root escapes.
+
+        Absolute YAML values are handled by their callers as operator-owned
+        external paths. Relative values are application-owned and therefore may
+        not use ``..`` or an existing symlink ancestor to leave ``config_root``.
+        """
+        root = self._config_root
+        if root is None:
+            raise ConfigError(
+                f"{field} is relative but no config root is set; load the config "
+                "with AppConfig.load(path, env) or call set_config_root()"
+            )
+        resolved = (root / configured).resolve(strict=False)
+        if not resolved.is_relative_to(root):
+            raise ConfigError(
+                f"{field} escapes config root {root}; use a contained relative path "
+                "or an explicit absolute path for operator-owned external storage"
+            )
+        return resolved
+
+    @property
+    def resolved_paths(self) -> PathsConfig:
+        """``paths`` with every relative entry joined to :meth:`config_root`.
+
+        The stored model keeps paths exactly as written (stable ``config_hash``);
+        consumers must use this property, never ``config.paths`` directly, so
+        resolution can never depend on the process working directory.
+        """
+        updates = {
+            name: self._resolve_app_owned_path(value, field=f"paths.{name}")
+            for name, value in (
+                (name, getattr(self.paths, name)) for name in PathsConfig.model_fields
+            )
+            if not value.is_absolute()
+        }
+        return self.paths.model_copy(update=updates)
+
+    @property
+    def resolved_lean_project_dir(self) -> Path | None:
+        """``formalization.lean_project_dir`` anchored like :meth:`resolved_paths`.
+
+        ``None`` and absolute values pass through untouched (absolute paths are
+        owner-supplied external projects and need no root); only a relative
+        value requires a config root.
+        """
+        configured = self.formalization.lean_project_dir
+        if configured is None or configured.is_absolute():
+            return configured
+        return self._resolve_app_owned_path(
+            configured,
+            field="formalization.lean_project_dir",
+        )
+
+    @property
     def config_hash(self) -> str:
         """sha256 over the canonical JSON dump of the validated non-secret config."""
         return stable_hash(self.model_dump(mode="json"))
@@ -323,9 +398,11 @@ class AppConfig(BaseModel):
         if not isinstance(raw, dict):
             raise ConfigError(f"config file {path} must contain a YAML mapping at top level")
         try:
-            return cls.model_validate(raw)
+            config = cls.model_validate(raw)
         except ValidationError as exc:
             raise ConfigError(f"invalid config {path}: {exc}") from exc
+        config.set_config_root(path.expanduser().resolve().parent)
+        return config
 
 
 def missing_provider_secrets(config: AppConfig, env: Mapping[str, str]) -> list[str]:

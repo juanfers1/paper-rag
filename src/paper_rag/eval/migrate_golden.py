@@ -16,6 +16,7 @@ from paper_rag.eval.schemas import (
     AnalogyExampleV1,
     RelevantProofSource,
 )
+from paper_rag.storage import write_private_text
 
 
 class MigrationReport(BaseModel):
@@ -137,12 +138,16 @@ def migrate_golden_to_proof_ids(
             )
         )
 
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    out_path.write_text("".join(f"{line}\n" for line in migrated), encoding="utf-8")
+    write_private_text(
+        out_path,
+        "".join(f"{line}\n" for line in migrated),
+        private_parent=False,
+    )
     annotation_path = out_path.with_name("needs-annotation.jsonl")
-    annotation_path.write_text(
+    write_private_text(
+        annotation_path,
         "".join(f"{line}\n" for line in annotations),
-        encoding="utf-8",
+        private_parent=False,
     )
     return MigrationReport(
         mapped=mapped,

@@ -23,6 +23,7 @@ from paper_rag.db import (
 from paper_rag.errors import EvalError
 from paper_rag.segmentation.models import ReviewReport, SegmentationReview
 from paper_rag.segmentation.segmenter import proof_unit_id
+from paper_rag.storage import write_private_text
 
 REVIEW_PROMPT_VERSION = "seg-review-v1"
 
@@ -81,7 +82,11 @@ def export_review(out: Path, *, deps: ReviewDeps) -> int:
             )
         )
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text("".join(f"{payload}\n" for payload in payloads), encoding="utf-8")
+    write_private_text(
+        out,
+        "".join(f"{payload}\n" for payload in payloads),
+        private_parent=False,
+    )
     return len(payloads)
 
 

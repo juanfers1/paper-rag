@@ -15,6 +15,7 @@ import yaml
 from rich.console import Console
 from rich.table import Table
 
+from paper_rag import storage
 from paper_rag.cards import CARD_PROMPT_VERSION, CardDeps, extract_cards
 from paper_rag.config import AppConfig, load_env, missing_provider_secrets
 from paper_rag.core import (
@@ -131,6 +132,7 @@ golden_app = typer.Typer(no_args_is_help=True, help="Golden-set migration tools.
 index_app = typer.Typer(no_args_is_help=True, help="Derived retrieval index maintenance.")
 socratic_app = typer.Typer(no_args_is_help=True, help="Grounded N1-N4 Socratic tutoring.")
 formalize_app = typer.Typer(no_args_is_help=True, help="Lean statement formalization.")
+storage_app = typer.Typer(no_args_is_help=True, help="Local storage permissions (S02B).")
 app.add_typer(db_app, name="db")
 app.add_typer(config_app, name="config")
 app.add_typer(providers_app, name="providers")
@@ -141,7 +143,27 @@ app.add_typer(golden_app, name="golden")
 app.add_typer(index_app, name="index")
 app.add_typer(socratic_app, name="socratic")
 app.add_typer(formalize_app, name="formalize")
+app.add_typer(storage_app, name="storage")
 console = Console()
+# S02B storage warnings go to stderr so they never disturb parseable stdout.
+err_console = Console(stderr=True)
+
+
+def _app_owned_storage_entries(
+    config: AppConfig,
+    config_root: Path,
+) -> tuple[list[Path], list[Path]]:
+    """Existing relative-config storage entries; absolute YAML paths are external."""
+    resolved = config.resolved_paths
+    return storage.app_owned_entries(
+        config_root,
+        db=resolved.db if not config.path_is_external("db") else None,
+        chroma=resolved.chroma if not config.path_is_external("chroma") else None,
+        raw_pdfs=resolved.raw_pdfs if not config.path_is_external("raw_pdfs") else None,
+        golden=resolved.golden if not config.path_is_external("golden") else None,
+        reports=resolved.reports if not config.path_is_external("reports") else None,
+        env_file=config_root / ".env",
+    )
 
 
 def cli_errors[F: Callable[..., Any]](function: F) -> F:
@@ -161,6 +183,9 @@ def cli_errors[F: Callable[..., Any]](function: F) -> F:
 @dataclass
 class Runtime:
     config_path: Path
+    # S02B: the storage commands themselves must run against unsafe storage
+    # (they are the remediation), so they may bypass the startup audit.
+    skip_storage_audit: bool = field(default=False, init=False)
     _config: AppConfig | None = field(default=None, init=False)
     _env: dict[str, str] | None = field(default=None, init=False)
     _database: Database | None = field(default=None, init=False)
@@ -174,8 +199,21 @@ class Runtime:
     @property
     def config(self) -> AppConfig:
         if self._config is None:
-            self._config = AppConfig.load(self.config_path, self.env)
+            loaded = AppConfig.load(self.config_path, self.env)
+            if not self.skip_storage_audit:
+                self._audit_storage(loaded)
+            self._config = loaded
         return self._config
+
+    def _audit_storage(self, config: AppConfig) -> None:
+        """S02B: refuse unsafe local storage; warn (stderr, once) on loose modes."""
+        dirs, files = _app_owned_storage_entries(config, self.config_path.parent)
+        findings = storage.audit(dirs + files)
+        refusals = [f.render() for f in findings if f.severity == "refuse"]
+        if refusals:
+            raise ConfigError("unsafe local storage: " + "; ".join(refusals))
+        for finding in findings:
+            err_console.print(f"[yellow]storage warning:[/yellow] {finding.render()}")
 
     @property
     def env(self) -> dict[str, str]:
@@ -183,13 +221,13 @@ class Runtime:
             self._env = load_env(self.config_path.parent / ".env")
         return self._env
 
-    def path(self, configured: Path) -> Path:
-        return configured if configured.is_absolute() else self.config_path.parent / configured
-
     @property
     def database(self) -> Database:
         if self._database is None:
-            self._database = Database(self.path(self.config.paths.db))
+            self._database = Database(
+                self.config.resolved_paths.db,
+                private_parent=not self.config.path_is_external("db"),
+            )
             self._applied_migrations = self._database.migrate()
         return self._database
 
@@ -214,7 +252,7 @@ class Runtime:
     def store(self) -> VectorStore:
         if self._store is None:
             self._store = VectorStore(
-                self.path(self.config.paths.chroma),
+                self.config.resolved_paths.chroma,
                 self.embedder,
                 fts=ChunkFtsIndex(self.database.connect()),
             )
@@ -224,7 +262,7 @@ class Runtime:
     def statements_index(self) -> EmbeddingIndex:
         if self._statements_index is None:
             self._statements_index = EmbeddingIndex(
-                self.path(self.config.paths.chroma),
+                self.config.resolved_paths.chroma,
                 self.embedder,
                 STATEMENTS_COLLECTION,
             )
@@ -234,7 +272,7 @@ class Runtime:
     def cards_index(self) -> EmbeddingIndex:
         if self._cards_index is None:
             self._cards_index = EmbeddingIndex(
-                self.path(self.config.paths.chroma),
+                self.config.resolved_paths.chroma,
                 self.embedder,
                 TECHNIQUE_CARDS_COLLECTION,
             )
@@ -282,7 +320,16 @@ def main(
         typer.Option("--config", help="Path to the non-secret YAML configuration."),
     ] = Path("config.yaml"),
 ) -> None:
-    ctx.obj = Runtime(config_path.expanduser().resolve())
+    resolved = config_path.expanduser().resolve()
+    if not resolved.exists():
+        # S02B: the default is CWD-relative; a missing config must fail loudly
+        # here instead of any command lazily bootstrapping a fresh data tree.
+        err_console.print(
+            f"[red]Error:[/red] config file not found: {resolved} "
+            "(pass --config /path/to/config.yaml)"
+        )
+        raise typer.Exit(code=2)
+    ctx.obj = Runtime(resolved)
 
 
 @db_app.command("migrate")
@@ -296,6 +343,45 @@ def db_migrate(ctx: typer.Context) -> None:
     else:
         console.print("Database is up to date.")
     console.print(f"Database: {runtime.database.path}")
+
+
+def _storage_entries(runtime: Runtime) -> tuple[list[Path], list[Path]]:
+    return _app_owned_storage_entries(runtime.config, runtime.config_path.parent)
+
+
+@storage_app.command("audit")
+@cli_errors
+def storage_audit(ctx: typer.Context) -> None:
+    """Report unsafe modes/ownership on app-owned storage (stat only)."""
+    runtime = _runtime(ctx)
+    runtime.skip_storage_audit = True
+    dirs, files = _storage_entries(runtime)
+    findings = storage.audit(dirs + files)
+    for finding in findings:
+        console.print(f"{finding.severity}: {finding.render()}")
+    if not findings:
+        console.print("storage audit clean")
+    if any(f.severity == "refuse" for f in findings):
+        raise typer.Exit(code=1)
+
+
+@storage_app.command("migrate-permissions")
+@cli_errors
+def storage_migrate_permissions(
+    ctx: typer.Context,
+    dry_run: Annotated[
+        bool, typer.Option("--dry-run", help="Report without changing modes.")
+    ] = False,
+) -> None:
+    """Tighten app-owned dirs to 0700 and files to 0600; external paths untouched."""
+    runtime = _runtime(ctx)
+    runtime.skip_storage_audit = True
+    dirs, files = _storage_entries(runtime)
+    report = storage.tighten(dirs, files, dry_run=dry_run)
+    for line in report:
+        console.print(line)
+    if not report:
+        console.print("storage permissions already private")
 
 
 @config_app.command("validate")
@@ -378,7 +464,7 @@ def add_pdfs_dir(
     collection: Annotated[str, typer.Option("--collection")] = "default",
 ) -> None:
     runtime = _runtime(ctx)
-    root = directory or runtime.path(runtime.config.paths.raw_pdfs)
+    root = directory or runtime.config.resolved_paths.raw_pdfs
     if not root.is_dir():
         raise ConfigError(f"PDF directory not found: {root}")
     paths = sorted(path for path in root.iterdir() if path.suffix.lower() == ".pdf")
@@ -760,19 +846,20 @@ def socratic_report(
     )
     if output is not None:
         output.parent.mkdir(parents=True, exist_ok=True)
-        output.write_text(report, encoding="utf-8")
+        storage.write_private_text(output, report, private_parent=False)
         console.print(f"Wrote Socratic report: {output}")
     console.print(report)
 
 
 def _formalization_config(runtime: Runtime) -> AppConfig:
-    project_dir = runtime.config.formalization.lean_project_dir
-    if project_dir is None or project_dir.is_absolute():
+    configured = runtime.config.formalization.lean_project_dir
+    resolved = runtime.config.resolved_lean_project_dir
+    if resolved == configured:
         return runtime.config
     return runtime.config.model_copy(
         update={
             "formalization": runtime.config.formalization.model_copy(
-                update={"lean_project_dir": runtime.path(project_dir)}
+                update={"lean_project_dir": resolved}
             )
         }
     )
@@ -980,7 +1067,7 @@ def formalize_report(
     )
     if output is not None:
         output.parent.mkdir(parents=True, exist_ok=True)
-        output.write_text(report, encoding="utf-8")
+        storage.write_private_text(output, report, private_parent=False)
         console.print(f"Wrote formalization report: {output}")
     console.print(report)
 
@@ -1296,7 +1383,7 @@ def eval_report(
     report = render_report(run_id, runs_repo=runs)
     if output is not None:
         output.parent.mkdir(parents=True, exist_ok=True)
-        output.write_text(report, encoding="utf-8")
+        storage.write_private_text(output, report, private_parent=False)
         console.print(f"Wrote report: {output}")
     console.print(report)
 
@@ -1313,7 +1400,7 @@ def eval_compare(
     report = render_comparison(run_ids, runs_repo=runs)
     if output is not None:
         output.parent.mkdir(parents=True, exist_ok=True)
-        output.write_text(report, encoding="utf-8")
+        storage.write_private_text(output, report, private_parent=False)
         console.print(f"Wrote comparison: {output}")
     console.print(report)
 
@@ -1330,7 +1417,7 @@ def eval_calibrate_gate(
     report = render_gate_calibration(run_id, runs_repo=runs)
     if output is not None:
         output.parent.mkdir(parents=True, exist_ok=True)
-        output.write_text(report, encoding="utf-8")
+        storage.write_private_text(output, report, private_parent=False)
         console.print(f"Wrote gate calibration: {output}")
     console.print(report)
 

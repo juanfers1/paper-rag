@@ -92,12 +92,20 @@ class GuiDeps:
         )
 
     def _formalization_config(self) -> AppConfig:
-        project_dir = self.config.formalization.lean_project_dir
-        if project_dir is None or project_dir.is_absolute():
+        configured = self.config.formalization.lean_project_dir
+        resolved = self.config.resolved_lean_project_dir
+        if resolved == configured:
             return self.config
-        # Relative paths are resolved against the database's root at run_server time; the
-        # GUI stores an already-resolved config, so this branch is a no-op for the GUI.
-        return self.config
+        # S02B: one resolver (AppConfig.resolved_lean_project_dir); the GUI's
+        # config root is anchored in _build_deps, so relative Lean dirs resolve
+        # identically to the CLI instead of silently passing through unresolved.
+        return self.config.model_copy(
+            update={
+                "formalization": self.config.formalization.model_copy(
+                    update={"lean_project_dir": resolved}
+                )
+            }
+        )
 
     def ask_deps(
         self,
