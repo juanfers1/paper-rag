@@ -51,13 +51,16 @@ markers = [
     "security_regression: containment/trust-boundary regressions that must run in required CI (S01)",
     "concurrency: concurrency/transaction/isolation regressions that must run in required CI (S01)",
 ]
-pythonpath = ["src"]
+# "." puts the repo root on sys.path so tests can import tools/ (S02A lock
+# helpers). tools/ is build-time/CI tooling, deliberately outside the shipped
+# package: setuptools packages only what it finds under src/.
+pythonpath = ["src", "."]
 testpaths = ["tests"]
 
 [tool.ruff]
 line-length = 100
 target-version = "py312"
-src = ["src", "tests"]
+src = ["src", "tests", "tools"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B"]
