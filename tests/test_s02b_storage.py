@@ -225,3 +225,138 @@ def test_storage_audit_command_reports_and_exits(tmp_path: Path) -> None:
     result = runner.invoke(cli.app, ["--config", str(config), "storage", "audit"])
     assert result.exit_code == 1
     assert "refuse" in result.output
+
+
+# --- 5. PR #16 re-review blockers (Sol) --------------------------------------
+
+
+@posix_only
+def test_migrate_ignores_dotdot_escape(tmp_path: Path) -> None:
+    """A lexical `proj/../external` raw_pdfs path must never be chmodded."""
+    external = tmp_path / "external"
+    external.mkdir()
+    victim = external / "keep.pdf"
+    victim.write_bytes(b"%PDF-1.4")
+    victim.chmod(0o644)
+    external.chmod(0o755)
+
+    project = tmp_path / "proj"
+    escape = f"{project}/../external"
+    config = _write_config(project, extra=f"paths: {{raw_pdfs: {escape}}}\n")
+
+    result = runner.invoke(cli.app, ["--config", str(config), "storage", "migrate-permissions"])
+    assert result.exit_code == 0, result.output
+    assert _mode(victim) == 0o644
+    assert _mode(external) == 0o755
+
+
+@posix_only
+def test_migrate_never_follows_symlinks(tmp_path: Path) -> None:
+    """A symlinked raw_pdfs dir (or entry inside it) must never be chmodded through."""
+    target_dir = tmp_path / "elsewhere"
+    target_dir.mkdir()
+    target_file = target_dir / "t.pdf"
+    target_file.write_bytes(b"%PDF-1.4")
+    target_file.chmod(0o644)
+    target_dir.chmod(0o755)
+
+    project = tmp_path / "proj"
+    config = _write_config(project)
+    data = project / "data"
+    data.mkdir()
+    (data / "raw_pdfs").symlink_to(target_dir)
+
+    result = runner.invoke(cli.app, ["--config", str(config), "storage", "migrate-permissions"])
+    assert result.exit_code == 0, result.output
+    assert _mode(target_dir) == 0o755
+    assert _mode(target_file) == 0o644
+
+
+@posix_only
+def test_write_private_replaces_loose_and_symlinked_targets(tmp_path: Path) -> None:
+    """Existing loose files end 0600; symlinks are replaced, never written through."""
+    loose = tmp_path / "f.pdf"
+    loose.write_bytes(b"old")
+    loose.chmod(0o644)
+    storage.write_private_bytes(loose, b"new")
+    assert loose.read_bytes() == b"new"
+    assert _mode(loose) == 0o600
+
+    victim = tmp_path / "victim.bin"
+    victim.write_bytes(b"victim")
+    link = tmp_path / "link.pdf"
+    link.symlink_to(victim)
+    storage.write_private_bytes(link, b"payload")
+    assert victim.read_bytes() == b"victim"  # external target untouched
+    assert not link.is_symlink()
+    assert link.read_bytes() == b"payload"
+    assert _mode(link) == 0o600
+
+
+def test_resolved_lean_project_dir_cwd_independent(tmp_path: Path, monkeypatch) -> None:
+    """Roadmap S02B: the Lean path resolves identically from any CWD."""
+    config = _write_config(
+        tmp_path / "proj", extra="formalization: {lean_project_dir: lean-proj}\n"
+    )
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    resolved = []
+    for cwd in (tmp_path / "proj", elsewhere):
+        monkeypatch.chdir(cwd)
+        lean_dir = AppConfig.load(config, env={}).resolved_lean_project_dir
+        assert lean_dir is not None and lean_dir.is_absolute()
+        resolved.append(lean_dir)
+    assert resolved[0] == resolved[1]
+
+    absolute = tmp_path / "abs-lean"
+    config2 = _write_config(
+        tmp_path / "proj2", extra=f"formalization: {{lean_project_dir: {absolute}}}\n"
+    )
+    assert AppConfig.load(config2, env={}).resolved_lean_project_dir == absolute
+    config3 = _write_config(tmp_path / "proj3")
+    assert AppConfig.load(config3, env={}).resolved_lean_project_dir is None
+
+
+def test_lean_consumers_use_resolved_property() -> None:
+    """Structural: CLI and GUI resolve the Lean dir via the single property."""
+    src_root = Path(cli.__file__).resolve().parent
+    for relative in ("cli.py", "gui/deps.py"):
+        text = (src_root / relative).read_text(encoding="utf-8")
+        assert "resolved_lean_project_dir" in text, relative
+
+
+@posix_only
+def test_ensure_private_dir_intermediate_parents_owner_only(tmp_path: Path) -> None:
+    """Recursive creation must not leave 0755 intermediate parents (umask 022)."""
+    previous = os.umask(0o022)
+    try:
+        storage.ensure_private_dir(tmp_path / "a" / "b" / "c")
+    finally:
+        os.umask(previous)
+    for part in ("a", "a/b", "a/b/c"):
+        assert _mode(tmp_path / part) == 0o700, part
+
+
+def test_exports_and_reports_use_private_writes() -> None:
+    """Structural: operator-facing exports/reports never use bare write_text."""
+    src_root = Path(cli.__file__).resolve().parent
+    for relative in (
+        "cli.py",
+        "segmentation/review.py",
+        "eval/blind_review.py",
+        "eval/migrate_golden.py",
+    ):
+        text = (src_root / relative).read_text(encoding="utf-8")
+        assert ".write_text(" not in text, relative
+
+
+@posix_only
+def test_write_private_text_owner_only(tmp_path: Path) -> None:
+    target = tmp_path / "report.md"
+    previous = os.umask(0o022)
+    try:
+        storage.write_private_text(target, "# ok\n")
+    finally:
+        os.umask(previous)
+    assert target.read_text() == "# ok\n"
+    assert _mode(target) == 0o600

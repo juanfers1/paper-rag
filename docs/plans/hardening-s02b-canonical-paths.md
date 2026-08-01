@@ -123,6 +123,14 @@ apply, verify. Output shows paths and modes, never file contents.
 7. Windows/exotic-FS: `chmod` semantics are POSIX; tests skip cleanly off-POSIX with an explicit
    marker — but the skip may not hide a POSIX failure (no `skipif` on Linux/macOS CI).
 
+### 6. Re-review hardening (Sol, PR #16)
+
+Four P1 gaps closed red-first: canonical (``resolve(strict=True)``) containment with symlink
+exclusion at both the walk and the chmod site; atomic replace-into-place private writes (loose
+files end 0600, symlink targets untouched); ``resolved_lean_project_dir`` as the single Lean
+resolver for CLI and GUI (``Runtime.path`` deleted); per-ancestor 0700 creation and private
+writes for reports, review exports, and golden migration outputs.
+
 ## Non-goals
 
 Dependency policy (S02A), container mounts and Lean confinement (S06), upload staging (S12A),

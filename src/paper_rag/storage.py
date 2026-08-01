@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import os
 import stat
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -35,13 +36,26 @@ def _posix() -> bool:
 
 
 def ensure_private_dir(path: Path) -> None:
-    """Create ``path`` (and parents) so the final directory is owner-only.
+    """Create ``path`` (and any missing parents) owner-only, ``0o700`` each.
 
-    A pre-existing directory we own is tightened to ``0o700``; a directory owned
-    by someone else is left alone (the audit reports it instead).
+    Every directory *created here* — including intermediate parents — gets
+    ``0o700`` explicitly (``mkdir(parents=True)`` would leave parents at the
+    umask default). A pre-existing final directory we own is tightened; symlinks
+    are never chmodded through; foreign-owned dirs are left for the audit.
     """
-    path.mkdir(parents=True, exist_ok=True, mode=PRIVATE_DIR_MODE)
-    if not _posix():
+    missing: list[Path] = []
+    current = path
+    while not current.exists():
+        missing.append(current)
+        current = current.parent
+    for directory in reversed(missing):
+        try:
+            directory.mkdir(mode=PRIVATE_DIR_MODE)
+        except FileExistsError:  # lost a creation race; treat as pre-existing
+            continue
+        if _posix():
+            directory.chmod(PRIVATE_DIR_MODE)
+    if not _posix() or path.is_symlink():
         return
     st = path.stat()
     if st.st_uid == os.getuid() and stat.S_IMODE(st.st_mode) != PRIVATE_DIR_MODE:
@@ -65,9 +79,30 @@ def create_private_file(path: Path) -> None:
 
 
 def write_private_bytes(path: Path, data: bytes) -> None:
-    """Write ``data`` to a file that is ``0o600`` from the moment it exists."""
-    create_private_file(path)
-    path.write_bytes(data)
+    """Write ``data`` so the final file at ``path`` is a regular ``0o600`` file.
+
+    The bytes land in a same-directory ``0o600`` temp file which then atomically
+    replaces ``path``. An existing loose file therefore *ends* private, and an
+    existing symlink is replaced as a link — its target is never written
+    through or chmodded.
+    """
+    ensure_private_dir(path.parent)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
+    tmp = Path(tmp_name)
+    try:
+        if _posix():
+            os.fchmod(fd, PRIVATE_FILE_MODE)
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+        os.replace(tmp, path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
+def write_private_text(path: Path, text: str, *, encoding: str = "utf-8") -> None:
+    """:func:`write_private_bytes` for text content."""
+    write_private_bytes(path, text.encode(encoding))
 
 
 @dataclass(frozen=True)
@@ -124,8 +159,19 @@ def app_owned_entries(
     the card's "do not silently chmod an external path" requirement.
     """
 
+    root_real = root.resolve()
+
     def owned(path: Path) -> bool:
-        return path.exists() and path.is_relative_to(root)
+        """Real (symlink-free) containment: lexical ``..`` and links to the
+        outside both fail; the entry itself may not be a symlink either, so a
+        later chmod can never travel through one."""
+        if not path.exists() or path.is_symlink():
+            return False
+        try:
+            real = path.resolve(strict=True)
+        except OSError:
+            return False
+        return real.is_relative_to(root_real)
 
     dirs: list[Path] = []
     files: list[Path] = []
@@ -141,8 +187,14 @@ def app_owned_entries(
         if not owned(tree):
             continue
         dirs.append(tree)
-        for entry in sorted(tree.rglob("*")):
-            (dirs if entry.is_dir() else files).append(entry)
+        for parent, child_dirs, child_files in os.walk(tree, followlinks=False):
+            base = Path(parent)
+            for name in sorted(child_dirs):
+                if owned(base / name):
+                    dirs.append(base / name)
+            for name in sorted(child_files):
+                if owned(base / name):
+                    files.append(base / name)
     return dirs, files
 
 
@@ -157,6 +209,8 @@ def tighten(dirs: list[Path], files: list[Path], *, dry_run: bool) -> list[str]:
     report: list[str] = []
     plan = [(d, PRIVATE_DIR_MODE) for d in dirs] + [(f, PRIVATE_FILE_MODE) for f in files]
     for path, target in plan:
+        if path.is_symlink():  # never chmod through a link, whatever the caller sent
+            continue
         mode = stat.S_IMODE(path.stat().st_mode)
         if mode == target:
             continue

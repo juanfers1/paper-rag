@@ -12,6 +12,7 @@ from paper_rag.db import EvaluationRunsRepo
 from paper_rag.errors import EvalError
 from paper_rag.eval.schemas import BlindReviewScore
 from paper_rag.socratic.contracts import render_contracts_for_review
+from paper_rag.storage import write_private_text
 
 
 def export_blind(
@@ -55,7 +56,7 @@ def export_blind(
             )
         rows.append(row)
     output.parent.mkdir(parents=True, exist_ok=True)
-    output.write_text("".join(canonical_json(row) + "\n" for row in rows), encoding="utf-8")
+    write_private_text(output, "".join(canonical_json(row) + "\n" for row in rows))
     return len(rows)
 
 

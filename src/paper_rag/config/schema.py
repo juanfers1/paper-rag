@@ -336,6 +336,25 @@ class AppConfig(BaseModel):
         return self.paths.model_copy(update=updates)
 
     @property
+    def resolved_lean_project_dir(self) -> Path | None:
+        """``formalization.lean_project_dir`` anchored like :meth:`resolved_paths`.
+
+        ``None`` and absolute values pass through untouched (absolute paths are
+        owner-supplied external projects and need no root); only a relative
+        value requires a config root.
+        """
+        configured = self.formalization.lean_project_dir
+        if configured is None or configured.is_absolute():
+            return configured
+        root = self._config_root
+        if root is None:
+            raise ConfigError(
+                "formalization.lean_project_dir is relative but no config root is set; "
+                "load the config with AppConfig.load(path, env) or call set_config_root()"
+            )
+        return root / configured
+
+    @property
     def config_hash(self) -> str:
         """sha256 over the canonical JSON dump of the validated non-secret config."""
         return stable_hash(self.model_dump(mode="json"))

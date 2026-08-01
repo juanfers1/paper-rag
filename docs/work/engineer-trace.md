@@ -1134,3 +1134,31 @@ None. Q1 was resolved by Sol's approval and the merge of PR #7.
   frozen-install gate and the four e2e suites.
 - **Status:** unmerged; owner runs the full local gate on the frozen 3.12 install; Sol
   reviews; the owner merges.
+
+### T037 — 2026-08-01 — action
+- **From:** Sol re-review of PR #16 (four P1 merge blockers), continuing T036
+- **Branch:** `fix/s02b-canonical-paths`
+- **Refs:** PR #16 review; `docs/plans/hardening-s02b-canonical-paths.md`
+- **All four blockers reproduced red-first** (8 new tests, all failing on the T036 head):
+  (1) `is_relative_to` was lexical and `stat/chmod` followed symlinks, so
+  `proj/../external` and symlinked trees could be chmodded — containment is now
+  `resolve(strict=True)` against the resolved root, entries that are symlinks are
+  excluded, the walk uses `os.walk(followlinks=False)`, and `tighten()` re-checks
+  `is_symlink()` at the chmod site; (2) `write_private_bytes` left existing files
+  loose and wrote through symlinks — writes now land in a same-directory 0600
+  tempfile and `os.replace` the target, so loose files end 0600 and symlinks are
+  replaced, never followed; (3) `formalization.lean_project_dir` had no canonical
+  resolution — new `AppConfig.resolved_lean_project_dir` (None/absolute pass
+  through; relative requires the config root), consumed by both `cli._formalization_config`
+  and `GuiDeps._formalization_config` (previous GUI branch was a documented no-op);
+  `Runtime.path` deleted — the property is now the only resolver; (4) recursive
+  creation left 0755 intermediate parents and exports/reports used bare
+  `write_text` — `ensure_private_dir` now creates each missing ancestor 0700
+  explicitly, and cli reports, segment review export, eval blind export, and
+  golden migration all write via the new `write_private_text`.
+- **Verified here (same environment as T036):** 19/19 S02B tests green (8 were red
+  pre-fix); full suite minus e2e 100% with 2 skips; mypy clean (86 files); Ruff
+  check/format clean.
+- **Status:** unmerged; rebased onto post-PR#15 `main` (`6da2a6f`), trace
+  conflict resolved by keeping T031–T035 then T036–T037; owner runs the frozen
+  gate; Sol re-reviews.

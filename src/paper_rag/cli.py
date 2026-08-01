@@ -212,9 +212,6 @@ class Runtime:
             self._env = load_env(self.config_path.parent / ".env")
         return self._env
 
-    def path(self, configured: Path) -> Path:
-        return configured if configured.is_absolute() else self.config_path.parent / configured
-
     @property
     def database(self) -> Database:
         if self._database is None:
@@ -844,19 +841,20 @@ def socratic_report(
     )
     if output is not None:
         output.parent.mkdir(parents=True, exist_ok=True)
-        output.write_text(report, encoding="utf-8")
+        storage.write_private_text(output, report)
         console.print(f"Wrote Socratic report: {output}")
     console.print(report)
 
 
 def _formalization_config(runtime: Runtime) -> AppConfig:
-    project_dir = runtime.config.formalization.lean_project_dir
-    if project_dir is None or project_dir.is_absolute():
+    configured = runtime.config.formalization.lean_project_dir
+    resolved = runtime.config.resolved_lean_project_dir
+    if resolved == configured:
         return runtime.config
     return runtime.config.model_copy(
         update={
             "formalization": runtime.config.formalization.model_copy(
-                update={"lean_project_dir": runtime.path(project_dir)}
+                update={"lean_project_dir": resolved}
             )
         }
     )
@@ -1064,7 +1062,7 @@ def formalize_report(
     )
     if output is not None:
         output.parent.mkdir(parents=True, exist_ok=True)
-        output.write_text(report, encoding="utf-8")
+        storage.write_private_text(output, report)
         console.print(f"Wrote formalization report: {output}")
     console.print(report)
 
@@ -1380,7 +1378,7 @@ def eval_report(
     report = render_report(run_id, runs_repo=runs)
     if output is not None:
         output.parent.mkdir(parents=True, exist_ok=True)
-        output.write_text(report, encoding="utf-8")
+        storage.write_private_text(output, report)
         console.print(f"Wrote report: {output}")
     console.print(report)
 
@@ -1397,7 +1395,7 @@ def eval_compare(
     report = render_comparison(run_ids, runs_repo=runs)
     if output is not None:
         output.parent.mkdir(parents=True, exist_ok=True)
-        output.write_text(report, encoding="utf-8")
+        storage.write_private_text(output, report)
         console.print(f"Wrote comparison: {output}")
     console.print(report)
 
@@ -1414,7 +1412,7 @@ def eval_calibrate_gate(
     report = render_gate_calibration(run_id, runs_repo=runs)
     if output is not None:
         output.parent.mkdir(parents=True, exist_ok=True)
-        output.write_text(report, encoding="utf-8")
+        storage.write_private_text(output, report)
         console.print(f"Wrote gate calibration: {output}")
     console.print(report)
 
