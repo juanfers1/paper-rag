@@ -16,6 +16,7 @@ from paper_rag.core import (
 from paper_rag.db import Database, JobsRepo, ProviderCallsRepo, ensure_bootstrap
 from paper_rag.formalization import FakeLeanCompiler
 from paper_rag.gui import GuiDeps, create_app
+from paper_rag.gui.containment import PdfContainmentMiddleware
 from paper_rag.policy import PolicyEngine
 from paper_rag.providers import (
     GenerationRequest,
@@ -1051,9 +1052,41 @@ def test_conversation_routes_prefill_prompts_from_home(gui_deps: GuiDeps) -> Non
     assert "Every finite subgroup is cyclic." in formalize.text
 
 
+def _app_without_pdf_containment(deps: GuiDeps):  # type: ignore[no-untyped-def]
+    """Build the real app, then drop the S01 PDF containment layer (test construction).
+
+    These two tests cover the *upload route's own logic* — suffix validation,
+    ingestion, redirect — which S01 does not change. During S01 that route is
+    unreachable in production: ``PdfContainmentMiddleware`` refuses it with a 403
+    before the body is read, and ``tests/test_s01_containment.py`` asserts exactly
+    that against the fully-wired app.
+
+    The bypass is deliberately test-side surgery on an already-built app, not a
+    production hook or a config flag. Sol's P1 #4 requires that no validated
+    configuration can lift a containment gate, so the previous approach here
+    (``tests/_capabilities.py`` flipping ``untrusted_pdf_ingestion`` to ``True``)
+    is no longer available and must not be reintroduced. Adding a ``create_app``
+    kwarg to skip the middleware would be the same defect wearing a different hat.
+
+    When S11 + S12A + S12B lift the gate, delete this helper and let these tests
+    run against the real stack again.
+    """
+    app = create_app(deps)
+    app.user_middleware = [
+        middleware
+        for middleware in app.user_middleware
+        if middleware.cls is not PdfContainmentMiddleware
+    ]
+    app.middleware_stack = app.build_middleware_stack()
+    return app
+
+
 def test_upload_paper_indexes_pdf_and_redirects(gui_deps: GuiDeps) -> None:
-    """POST /papers/upload ingests a PDF like the CLI add-pdf command, then redirects."""
-    client = TestClient(create_app(gui_deps))
+    """POST /papers/upload ingests a PDF like the CLI add-pdf command, then redirects.
+
+    Runs below the S01 containment layer; see ``_app_without_pdf_containment``.
+    """
+    client = TestClient(_app_without_pdf_containment(gui_deps))
     token = _csrf(client)
     pdf_bytes = (FIXTURES / "category-theory.pdf").read_bytes()
     response = client.post(
@@ -1070,8 +1103,11 @@ def test_upload_paper_indexes_pdf_and_redirects(gui_deps: GuiDeps) -> None:
 
 
 def test_upload_paper_rejects_non_pdf(gui_deps: GuiDeps) -> None:
-    """Non-PDF uploads re-render the papers page with an error banner (no redirect)."""
-    client = TestClient(create_app(gui_deps))
+    """Non-PDF uploads re-render the papers page with an error banner (no redirect).
+
+    Runs below the S01 containment layer; see ``_app_without_pdf_containment``.
+    """
+    client = TestClient(_app_without_pdf_containment(gui_deps))
     token = _csrf(client)
     response = client.post(
         f"/papers/upload?csrf_token={token}",
@@ -1083,14 +1119,26 @@ def test_upload_paper_rejects_non_pdf(gui_deps: GuiDeps) -> None:
 
 
 def test_upload_paper_requires_csrf_token(gui_deps: GuiDeps) -> None:
-    """F7 §Q4: the multipart upload is rejected without a CSRF token."""
-    client = TestClient(create_app(gui_deps))
+    """F7 §Q4: the multipart upload is rejected without a CSRF token.
+
+    Runs below the S01 containment layer on purpose. Against the fully-wired app
+    this test passed for the wrong reason: ``PdfContainmentMiddleware`` returns
+    403 before CSRF ever executes, so it stayed green even with upload CSRF
+    validation deleted. The assertion below therefore checks *which* refusal this
+    is, not merely the status code.
+    """
+    client = TestClient(_app_without_pdf_containment(gui_deps))
     pdf_bytes = (FIXTURES / "category-theory.pdf").read_bytes()
     response = client.post(
         "/papers/upload",
         files={"file": ("category-theory.pdf", pdf_bytes, "application/pdf")},
     )
     assert response.status_code == 403
+    assert "CSRF" in response.text, (
+        "expected the CSRF refusal; got a different 403. If this is the containment "
+        "card, the test is no longer exercising CSRF validation at all."
+    )
+    assert "containment-disabled" not in response.text
 
 
 def test_formalize_lean_block_renders_sorry_highlight(gui_deps: GuiDeps) -> None:

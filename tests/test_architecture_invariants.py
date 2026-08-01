@@ -232,3 +232,68 @@ def test_formalization_schema_cannot_persist_proof_statuses() -> None:
     )
     assert all(value not in migration for value in forbidden_sql_literals)
     assert "'STATEMENT_ELABORATED'" in migration
+
+
+def test_raw_provider_constructors_cannot_escape_build_provider_clients() -> None:
+    """S01 (Sol amendment 1): one production seam constructs raw transports.
+
+    ``ContainedProvider`` is applied inside
+    ``providers.registry.build_provider_clients``. That containment is only
+    complete if no other production module can construct a raw SDK transport and
+    hand it to a registry unwrapped. This invariant pins that: the concrete client
+    classes may be named only in their own defining modules and in ``registry.py``.
+
+    Tests are exempt by construction (this walks ``src/`` only) — deterministic
+    unit tests are allowed to inject unwrapped fakes, per Sol's amendment 2, so
+    long as *containment* tests wrap their spies.
+    """
+    source = Path(__file__).resolve().parents[1] / "src" / "paper_rag"
+    constructors = ("AnthropicMessagesProvider", "OpenAICompatibleProvider")
+    allowed = {
+        "providers/registry.py",
+        "providers/anthropic_client.py",
+        "providers/openai_compatible.py",
+    }
+    violations: list[str] = []
+    for path in source.rglob("*.py"):
+        rel = path.relative_to(source).as_posix()
+        if rel in allowed:
+            continue
+        text = path.read_text(encoding="utf-8")
+        for name in constructors:
+            if name in text:
+                violations.append(f"{rel} references {name}")
+    assert violations == [], (
+        "raw provider transports must be constructed only in build_provider_clients, "
+        "where ContainedProvider wraps them:\n" + "\n".join(violations)
+    )
+
+
+def test_containment_wrapper_is_constructed_exactly_once_in_source() -> None:
+    """No second ContainedProvider wrap anywhere in production code.
+
+    Detects *construction* via the AST rather than textual mentions: several
+    modules legitimately name the class in prose (``config/schema.py``,
+    ``gui/app.py``, ``domain/locality.py``) to explain the design, and a
+    substring check would fail on those docstrings while telling us nothing
+    about the actual wiring.
+    """
+    source = Path(__file__).resolve().parents[1] / "src" / "paper_rag"
+    allowed = {"providers/contained.py", "providers/registry.py"}
+    violations: list[str] = []
+    for path in source.rglob("*.py"):
+        rel = path.relative_to(source).as_posix()
+        if rel in allowed:
+            continue
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Name)
+                and node.func.id == "ContainedProvider"
+            ):
+                violations.append(f"{rel}:{node.lineno}")
+    assert violations == [], (
+        "ContainedProvider is constructed outside the single wrap seam "
+        "(providers.registry.build_provider_clients): " + ", ".join(violations)
+    )

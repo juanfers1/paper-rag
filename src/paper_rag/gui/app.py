@@ -43,7 +43,9 @@ from paper_rag.db import (
     ProviderCallsRepo,
     ensure_bootstrap,
 )
+from paper_rag.domain.locality import model_is_local
 from paper_rag.errors import ConfigError, PaperRagError
+from paper_rag.gui.containment import PdfContainmentMiddleware
 from paper_rag.gui.deps import GuiDeps
 from paper_rag.gui.views import ask, browse, formalize, socratic
 from paper_rag.policy import PolicyEngine
@@ -111,6 +113,43 @@ def create_app(deps: GuiDeps) -> FastAPI:
     env_globals["gui_retrieval_mode"] = getattr(retrieval_cfg, "mode", "baseline")
     env_globals["gui_lean_toolchain"] = getattr(formalize_cfg, "lean_toolchain", "")
     env_globals["gui_lean_ready"] = getattr(formalize_cfg, "lean_project_dir", None) is not None
+    # S01 honest UI (Sol P1 #5 + amendment 6). The previous rule treated
+    # ``requires_api_key`` as the definition of "remote", which is not a locality
+    # fact: an OpenAI-compatible server on a public HTTPS URL can set
+    # ``requires_api_key: false`` and would have rendered "Private to this machine"
+    # while egress was possible. It also inspected only the ``ask`` chain.
+    #
+    # The label is now computed with ``domain.locality`` — the same fail-closed
+    # classifier ``ContainedProvider`` enforces with, so the text and the transport
+    # can never disagree — across every excerpt-sending task chain reachable from
+    # the displayed UI.
+    # Derived from config, never hand-listed. A hand-maintained tuple was the
+    # defect Sol found on the second review: it named ask/proof_guidance/
+    # formalization and silently omitted ``segmentation`` and ``technique_cards``,
+    # so a config routing those to a remote endpoint still rendered "Private to
+    # this machine". Any task with a routable model chain can carry corpus text to
+    # a provider, and enumerating them from config cannot drift when a task is
+    # added — a list can, and did.
+    task_chains: dict[str, list[str]] = {
+        task_name: list(getattr(task_cfg, "models", []) or [])
+        for task_name, task_cfg in (tasks_dict or {}).items()
+    }
+
+    remote_tasks = sorted(
+        task_name
+        for task_name, chain in task_chains.items()
+        if any(not model_is_local(cfg, model_id) for model_id in chain)
+    )
+    env_globals["gui_remote_egress_possible"] = bool(remote_tasks)
+    # Named so the sidebar can say *which* chains are remote rather than implying
+    # the claim is only about "ask".
+    env_globals["gui_remote_egress_tasks"] = remote_tasks
+    # Amendment 6: state the posture plainly. S01 blocks every non-loopback
+    # provider send, not only calls known to carry excerpts, so no caller can
+    # escape by being labelled "non-RAG".
+    env_globals["gui_s01_blocks_all_remote_sends"] = not bool(
+        getattr(getattr(cfg, "capabilities", None), "remote_rag_generation", False)
+    )
     templates.env.filters["lean_highlight"] = _lean_highlight
 
     # ADR-039 + §Q4: per-process CSRF token. Generated once per process, embedded in every
@@ -126,6 +165,14 @@ def create_app(deps: GuiDeps) -> FastAPI:
 
     if getattr(gui_cfg, "csrf_required", True):
         app.add_middleware(CsrfMiddleware)
+
+    # S01 (Sol amendment 3): added LAST so Starlette places it OUTERMOST — above
+    # CsrfMiddleware, which buffers the whole POST body, and above FastAPI's
+    # multipart parsing. On the refusal path it never awaits receive() or the inner
+    # app, which is the "zero body bytes before refusal" property S01 requires.
+    # Config is injected here rather than read from app.state so the gate value is
+    # frozen at wiring time.
+    app.add_middleware(PdfContainmentMiddleware, config=cfg)
 
     def _htmx_error_fragment(ctx: dict[str, str]) -> str:
         """Inner canvas fragment only — never nest a second ``#main`` landmark."""

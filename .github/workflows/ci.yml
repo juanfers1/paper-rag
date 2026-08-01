@@ -15,7 +15,31 @@ jobs:
           python-version: "3.12"
           cache: pip
       - run: python -m pip install -e ".[dev]"
+      # Full deterministic suite (excludes external by default).
       - run: python -m pytest
+      # S01 required CI groups: security-regression and concurrency regressions run
+      # as named steps so a boundary break cannot hide behind a flaky/optional job.
+      #
+      # Sol amendment 5: a runtime environment variable alone cannot detect the
+      # deletion of the step that sets it — if the step is gone, the assertion never
+      # runs. The guard is therefore two-part and both parts are required:
+      #   1. tests/test_ci_workflow_contract.py statically parses THIS FILE and fails
+      #      if either named step, its exact marker selection, or its distinct
+      #      PAPERRAG_CI_GROUP value is missing or altered. It runs in the
+      #      unconditional full-suite step above, so deleting a step below still
+      #      fails CI.
+      #   2. tests/test_ci_group_sentinel.py + tests/test_concurrency_sentinel.py
+      #      assert, when selected under a named step, that PAPERRAG_CI_GROUP holds
+      #      that step's exact value — proving the step really invoked this group
+      #      rather than the contract merely describing it.
+      - name: security-regressions
+        env:
+          PAPERRAG_CI_GROUP: security-regression
+        run: python -m pytest -m "security_regression"
+      - name: concurrency
+        env:
+          PAPERRAG_CI_GROUP: concurrency
+        run: python -m pytest -m "concurrency"
       - run: python -m ruff check .
       - run: python -m ruff format --check .
       - run: python -m mypy

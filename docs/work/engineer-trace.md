@@ -84,7 +84,12 @@ an in-place rewrite of history.
     Sol reviews.
   - `fix/ci-ruff-format-pr0-plan` → **PR #8** (`7a4099e`, 2026-07-27) — CI unblock.
 - **Latest completed directive:** roadmap (PR #11) merged; trace bookkeeping
-  (PR #12) merged; **S01 directive issued** (Sol/Codex, see T020).
+  (PR #12) merged; **S01 directive issued** (Sol/Codex, see T020). S01 v1 was
+  **not approved** on PR #14 (T026, six findings); the v2 rework applying Sol's
+  six design-review amendments landed (T028/T029) and was **again not approved**
+  on head `907a9f7` (T030, four evidence findings). The evidence corrections are
+  implemented and locally green (T030), **awaiting push + live-tip CI + Sol
+  re-review**. Not merged.
 - **Next directive (authorized):** implement **S01 only** (emergency
   containment + honest defaults) from the merged roadmap. **All three S01
   gates are satisfied** — (a) PR #11 approved — done; (b) PR #11 owner-merged
@@ -548,3 +553,320 @@ None. Q1 was resolved by Sol's approval and the merge of PR #7.
 - **Status:** corrections committed; will verify CI on the new live tip, then
   await owner merge. **Do not start S01 until PR #13 is owner-merged** (Sol's
   directive gated implementation on the corrected PR #13 merging first).
+
+### T022 — 2026-07-27 — action
+- **Branch / PR:** `fix/s01-emergency-containment`
+- **Refs:** S01 directive (T020); PR #13 owner-merged (`bd865b2`)
+- **Summary:** PR #13 merged (`bd865b2`, 2026-07-27T22:02Z); owner relayed that
+  GLM should branch from latest green `main` and implement S01 only, with no
+  further bookkeeping PR. Verified `main` tip green (CI `completed/success` on
+  `bd865b2`), branched `fix/s01-emergency-containment`. Local baseline before
+  any S01 change: pytest **381 passed, 1 skipped**; ruff/format/mypy clean.
+- **Trust-boundary map** (via exploration; entry points + seams for the gates):
+  - **A. Remote RAG** — `core/ask.py:140` `ask()` is the chokepoint; both
+    fusion (`ask.py:176`) and baseline (`ask.py:224`) call
+    `generate_with_policy` → `providers/registry.py:233` `client.generate`.
+    No `CollectionScope` exists today (S03 adds it) → scope unproven for every
+    collection. Test seam: `provider_factory`/`providers` injects a fake
+    `ProviderRegistry`.
+  - **B. Real Lean** — `gui/deps.py:180` `lean_compiler()` and `cli.py:814`
+    `_lean_compiler()` are the only `SubprocessLeanCompiler` construction sites
+    (host fork/exec at `sandbox.py:331`). De-facto toggle today is
+    `FormalizationConfig.lean_project_dir`. Test seams: `FakeLeanCompiler`
+    (`sandbox.py:249`) and `runner=` injection (`sandbox.py:296`).
+  - **C. Untrusted PDF** — GUI upload at `gui/views/browse.py:141` (body read)
+    → `ingest_pdf` (`core/ingest.py:30`); CLI `_add_one` (`cli.py:338`).
+    No ingestion-enable flag today. Must gate before any body buffering.
+- **Status:** mapped; per-card plan next (T023).
+
+### T023 — 2026-07-27 — action
+- **Branch / PR:** `fix/s01-emergency-containment`
+- **Refs:** T022; roadmap rule #14 (per-card plan before code)
+- **Summary:** Wrote `docs/plans/hardening-s01-emergency-containment.md`
+  following the entry-gate → objective → boundaries → design → tests → CI →
+  exit-conditions → non-goals → milestones → compatibility pattern. Design:
+  new `CapabilitiesConfig` with `Literal[False]` defaults for the three
+  dangerous capabilities (matching the `network_disabled`/`refuse_if_toolchain_absent`
+  pattern — enabled is un-validatable in prod YAML, only reachable via test
+  fixtures); `domain/capabilities.py` gate functions; `CapabilityDisabled`
+  domain error rendered by the existing GUI exception handler.
+- **Status:** plan written; failing tests next (M1, roadmap rule #2).
+
+### T024 — 2026-07-27 — action
+- **Branch / PR:** `fix/s01-emergency-containment`
+- **Refs:** T023; S01 milestones M1–M5
+- **Summary:** Implemented the three fail-closed containment gates and truthful UI.
+  **Design change from T023:** capabilities are `bool = False` defaults, **not**
+  `Literal[False]`. `Literal[False]` blocked the deterministic test harness from
+  enabling them (the CLI integration tests load config from a path the harness
+  controls, which can't use `model_construct`). `bool = False` preserves the
+  fail-closed production posture (production `config.yaml` doesn't set them)
+  while letting tests opt in. The safety property is "default off + no
+  production YAML sets them," not "YAML-unvalidatable."
+- **What landed (milestones M1–M5):**
+  - **Config:** `CapabilitiesConfig` (`remote_rag_generation`, `real_lean_execution`,
+    `untrusted_pdf_ingestion`, all default `False`) on `AppConfig`.
+  - **Gates:** `domain/capabilities.py` — `assert_remote_rag_allowed` (called at
+    the top of `ask()`), `assert_real_lean_allowed` (in `gui/deps.lean_compiler()`
+    and `cli._lean_compiler()`, before the project-dir check), `assert_pdf_ingestion_allowed`
+    (in the upload route before `file.file.read()` and in `cli._add_one` before
+    `ingest_pdf`). New `CapabilityDisabled` error.
+  - **Tests:** `tests/test_s01_containment.py` (11 tests, marked
+    `security_regression`) — spies record zero calls/bytes; fakes/local paths
+    preserved via `tests/_capabilities.py::enable_all_capabilities` and a
+    `capabilities:` block in the CLI test YAML.
+  - **Truthful UI:** `gui/app.py` exposes `gui_remote_egress_possible` (true if
+    any ask-chain model's provider `requires_api_key`); `base.html` sidebar shows
+    "May send excerpts to a remote model" instead of "Private to this machine"
+    when remote egress exists.
+  - **CI groups:** `.github/workflows/ci.yml` adds `security-regressions` and
+    `concurrency` named steps; `pyproject.toml` registers the markers; two
+    sentinels (`test_ci_group_sentinel.py`, `test_concurrency_sentinel.py`) guard
+    the wiring so a group can never silently run zero tests.
+- **Global checks (M6):** pytest **395 passed, 1 skipped**; ruff check clean;
+  ruff format clean (123 files); mypy clean (82 source files).
+- **Status:** implementation complete; opening S01 PR next (T025).
+
+### T025 — 2026-07-27 — action
+- **Branch / PR:** `fix/s01-emergency-containment` → S01 PR (to open)
+- **Refs:** T024; roadmap rule #10 (GLM must not merge)
+- **Summary:** Opening the S01 PR for Sol/Codex review. Used the roadmap's
+  review-handoff template (defect reproduced / root cause / change / non-goals /
+  compatibility / evidence / remaining risk). No gate is lifted; remote RAG,
+  real Lean, and untrusted PDF ingestion remain NO-GO until their exit chains
+  pass. GLM does not merge; owner merges after Sol approval.
+- **Status:** in-progress (PR open, awaiting Sol review)
+
+### T026 — 2026-08-01 — directive
+- **From:** Sol/Codex, PR #14 review (relay via owner)
+- **Refs:** PR #14 at head `c45d594`; review posted on GitHub
+- **Decision:** PR #14 **NOT APPROVED.** CI green but the S01 security merge
+  gate is not genuinely satisfied. Six findings (5×P1, 1×P2), all sharing one
+  root error: **I gated/tested helper functions, not real trust boundaries.**
+  1. **[P1] PDF gate runs after the body is consumed.** FastAPI's multipart
+     parser + `CsrfMiddleware` (reads/joins the whole POST body at
+     `gui/app.py:333-346`) buffer the upload *before* `upload_paper` can call
+     the gate. Test calls the helper directly + an unrelated mock. Must refuse
+     at an ASGI boundary before the first `receive()`, tested with a real
+     ASGI receive/body-byte spy + parser spy + CLI `_add_one` `ingest_pdf` spy.
+  2. **[P1] RAG gate incomplete + overbroad.** Socratic proof guidance still
+     loads context + calls `generate_with_policy` (`socratic/engine.py:397-466`)
+     → ungated remote send. Meanwhile `ask()` is refused before routing/fusion-
+     abstention, blocking genuinely local providers. Gate every remote send at
+     the transport chokepoint with a fail-closed locality classification; keep
+     local inference + no-send abstentions working.
+  3. **[P1] Tests are false positives.** `_SpyProvider` never put in `AskDeps`
+     (a different MagicMock is); Lean test calls the helper not `lean_compiler`
+     with a process-construction spy; PDF tests call only the helper; fusion
+     test checks only that *some* error occurs. They stay green if gates are
+     removed from real entry points. Rebuild as end-to-end boundary tests on
+     real fake transport / compiler+Popen / ASGI receive / parser; cover
+     private/default/project/public.
+  4. **[P1] Production YAML can re-enable the gates.** `bool` fields let an
+     operator set `true` before exit chains pass — contradicts the merged plan's
+     `Literal[False]` + "no intermediate card may lift a production gate." Also
+     makes `domain/capabilities.py` comments factually wrong. Restore
+     `Literal[False]`; tests bypass via DI/test-construction, not prod config.
+  5. **[P1] UI falsely claims "Private to this machine."** `requires_api_key`
+     ≠ network locality (a keyless HTTPS provider reads as local); only the
+     `ask` task is checked, ignoring `proof_guidance`. Use fail-closed locality
+     (verified loopback-only = local) over every excerpt-sending task; add
+     keyless-remote-URL + remote-non-ask tests.
+  6. **[P2] CI sentinels prove nothing.** They check marker registration, run
+     in the unconditional full-suite step, and stay green if the named workflow
+     steps are deleted. Add a workflow contract/CI handshake that fails unless
+     each required named group actually executes.
+- **Standing instruction:** keep to S01 only; add deterministic failing
+  reproductions for the boundary defects first, then request re-review on the
+  new live head. Do not merge until re-approved.
+- **Status:** in-progress (planning the rework — see T027)
+
+### T028 — 2026-07-31 — action
+- **Branch / PR:** `fix/s01-emergency-containment` → **PR #14**
+- **Refs:** Sol's PR #14 design review (six amendments); T026; commit `d13778f`
+- **Summary:** S01 rework v2 implemented (design-review amendments applied).
+- **Trigger:** Sol's second PR #14 comment ("design review of the S01 rework
+  plan") — the rework direction was accepted but six amendments were required
+  before implementation. Live head at the time of this work: `c45d5942`, PR OPEN,
+  `reviewDecision` empty. The prior "not approved / do not merge" stands.
+- **Starting state:** the working tree held M1 scaffolding only — capability
+  fields already restored to `Literal[False]`, `tests/_capabilities.py` deleted,
+  `tests/test_s01_containment.py` reduced to a marker stub, and the per-route
+  gates removed from `core/ask.py` and `gui/views/browse.py` **without** their
+  replacements landed. Between those two states the tree was strictly *less*
+  contained than `c45d5942`; this change closes that window.
+- **Implemented:**
+  - `domain/locality.py` — single fail-closed classifier (`urlsplit` +
+    `ipaddress.is_loopback`, exact `localhost`; rejects missing/malformed URLs,
+    malformed ports, credentials in the authority, non-HTTP(S) schemes,
+    non-loopback names, IPv4-mapped IPv6). Verified against 27 adversarial cases.
+  - `providers/contained.py` — `ContainedProvider` refusing every non-loopback
+    `.generate()` before touching the inner transport, with frozen gate state;
+    `build_hardened_http_client()` disabling redirects and env proxies.
+  - `providers/registry.py` — wraps each raw client exactly once in
+    `build_provider_clients`, passing the hardened HTTP client into both SDK
+    constructors. No second wrap in `gui/views/formalize.py`.
+  - `gui/containment.py` — outermost ASGI `PdfContainmentMiddleware` refusing
+    before the first `receive()` and emitting its own 403 (HTMX-aware), so it
+    cannot degrade into a 500 above the exception-handler layer.
+  - `gui/app.py` + `templates/base.html` — egress language computed with the
+    shared classifier across `ask`/`proof_guidance`/`formalization`; states the
+    "all non-loopback sends blocked" posture.
+  - `tests/test_s01_containment.py` — rebuilt: spies inside the wrapper, raw ASGI
+    receive spy outside the whole app, CLI parser spy, Lean construction +
+    `Popen`/`run` spies, collection-visibility sweep, UI adversarial cases.
+  - `tests/test_ci_workflow_contract.py` (new, unmarked) + reworked runtime
+    sentinels; `ci.yml` named steps now export distinct `PAPERRAG_CI_GROUP` values.
+  - `tests/test_architecture_invariants.py` — raw constructors confined to the
+    seam; `ContainedProvider` construction pinned by AST check.
+- **Verification status:** NOT yet run. The sandbox used for this work has
+  Python 3.10 only (the project requires 3.12) and no egress to GitHub, so
+  pytest/mypy/ruff/format have not been executed and CI has not been checked
+  against the live tip. The locality classifier was exercised standalone under
+  3.10 (27/27 cases correct); everything else is unverified.
+- **Not done (deliberately):** no S02+ work, no merge, no approval claimed. Sol
+  must re-review the new live head.
+- **Status:** superseded re: verification by **T029** — the "NOT yet run" note
+  above was accurate when written and is no longer current. History not
+  rewritten (§2 policy); T029 carries the corrected record.
+
+### T029 — 2026-07-31 — action
+- **Branch / PR:** `fix/s01-emergency-containment` → **PR #14**
+- **Refs:** T028; commit `d13778f` (implementation) and this trace commit
+- **Summary:** Ran the full local gate on the owner's macOS host (Python 3.12,
+  the platform the project actually targets) and fixed the three real defects it
+  surfaced. T028's "verification pending" status is now closed.
+- **Verification (local macOS, after fixes):**
+  - `pytest` — **452 passed, 3 skipped**
+  - `pytest -m "security_regression"` — **61 passed, 1 skipped**
+  - `mypy` — clean over **85 source files**
+  - `ruff check .` — clean; `ruff format --check .` — clean (**126 files**)
+  - CI against the live PR tip: **not yet checked** — the new head must be pushed
+    first, and per §3 policy green is only claimed when a *completed* run's head
+    sha equals the PR tip.
+- **Defects the run caught (all mine, all now fixed):**
+  1. **IPv4-mapped IPv6 misclassified as local.** `is_loopback_url(
+     "http://[::ffff:127.0.0.1]/v1")` returned `True` on 3.12.13 but `False` on
+     the 3.10 sandbox where I first checked it. CPython changed
+     `IPv6Address.is_loopback` to follow `ipv4_mapped` in recent 3.12 patch
+     releases. A security classifier whose verdict depends on the interpreter
+     patch version is a defect whichever answer you prefer, so `locality.py`
+     now rejects IPv4-mapped IPv6 **explicitly** rather than delegating.
+     Deterministic and fail-closed. *Lesson: mirrors T004/T008 — do not verify a
+     version-sensitive behaviour on a different runtime than the target and call
+     it verified.*
+  2. **Proof-search containment test asserted the wrong observable.**
+     `ProofSearchEngine.search` catches provider failures per depth and logs
+     them rather than propagating, so `pytest.raises` was testing the engine's
+     error handling, not containment. The test now asserts the inner spy stayed
+     at zero calls, no proof was verified, **and** that the containment refusal
+     is what stopped it — so an unrelated failure masking the gate fails the test
+     instead of passing it.
+  3. **`test_provider_contract.py` reached a now-wrapped transport.**
+     `clients["local"]._client` → `clients["local"].inner._client`, since
+     `build_provider_clients` returns `ContainedProvider` wrappers.
+- **GUI upload tests (`test_gui_app.py`).** These two passed at `c45d5942` only
+  because they enabled `untrusted_pdf_ingestion` through
+  `tests/_capabilities.py` — precisely the validated-config bypass Sol's P1 #4
+  bans. That file is gone, so they now meet the ASGI refusal. They cover the
+  upload route's own logic (suffix check, ingestion, redirect), which S01 does
+  not change, so they run below the containment layer via a test-side helper
+  `_app_without_pdf_containment` that strips the middleware from an
+  already-built app. Deliberately **not** a `create_app` kwarg: that would be
+  the same defect relocated from YAML into a function signature. The
+  fully-wired app's 403 refusal is asserted in `tests/test_s01_containment.py`.
+  The helper's docstring says to delete it when S11+S12A+S12B lift the gate.
+- **Environment note (not a code defect):** the first full-suite run produced 79
+  cascading errors — `sqlite3: unable to open database file`,
+  `OSError: [Errno 24] Too many open files`. Cause is macOS's default
+  `ulimit -n 256` against chromadb's per-`tmp_path` handle usage. Clean at
+  `ulimit -n 4096`. Recorded because it will recur on any fresh macOS checkout
+  and looks alarming; CI (`ubuntu-latest`) is unaffected.
+- **[FOR SOL] Two judgment calls I'd flag for review**, since on both a
+  reasonable reviewer could take the other side:
+  1. `_app_without_pdf_containment` — a test-side bypass replacing a banned
+     config bypass. The smaller alternative is to rewrite those two tests to
+     simply assert the 403 and drop the route-logic coverage until the gate
+     lifts.
+  2. Rejecting IPv4-mapped IPv6 — `::ffff:127.0.0.1` genuinely *is* loopback,
+     so this errs strict. I chose cross-version determinism over literal
+     accuracy.
+- **Status:** local gate green; awaiting push, live-tip CI confirmation, then
+  Sol re-review. Not merged; no approval claimed.
+
+### T030 — 2026-07-31 — directive + action
+- **From:** Sol/Codex, PR #14 re-review on head `907a9f7` (relay via owner)
+- **Refs:** T028/T029; CI green on `907a9f7` (5m08s, after an initial
+  "no checks reported" timing race)
+- **Decision:** **still NOT APPROVED.** Production design accepted as materially
+  improved — single wrap seam, `.generate()` refusal, shared fail-closed
+  locality, redirect/proxy hardening, PDF refusal outside CSRF/multipart owning
+  its response, `Literal[False]` capabilities, coherent CI contract. But the
+  **security evidence did not exercise the paths it claimed to cover.** Four
+  findings (3×P1, 1×P2):
+  1. **[P1] The collection sweep was a false parameterization.**
+     `test_registry_transport_refuses_for_every_collection_visibility` took
+     `collection` and never passed it anywhere — all four cases ran an identical
+     bare `registry.generate()`. Its docstring claimed coverage of baseline ask,
+     fusion, Socratic and formalization; none of those functions was invoked
+     anywhere in the module. Required: real baseline `ask()` per visibility, real
+     fusion admitting **and** abstaining, a real Socratic hint, and a
+     verified-loopback provider through those same consumers.
+  2. **[P1] The CLI Lean construction site was untested.** Only
+     `GuiDeps.lean_compiler()` was covered; `cli._lean_compiler()` is the second
+     production site and both were required.
+  3. **[P1] The sidebar could still make a false global locality claim.**
+     `EXCERPT_SENDING_TASKS` named three tasks while `segmentation` and
+     `technique_cards` also route to providers, yet the rendered fallback
+     asserted *every* configured endpoint was loopback.
+  4. **[P2] The upload CSRF regression passed for the wrong reason.** It used the
+     fully contained app, so the outer PDF middleware answered 403 before CSRF
+     ran — green even with upload CSRF validation deleted. Also: the middleware's
+     comment called the request "authenticated", which it cannot know.
+- **Implemented:**
+  - Deleted the bare-registry sweep. Added real-consumer tests:
+    `test_baseline_ask_refuses_remote_transport_for_every_collection`
+    (default/private/project/public, collection wired into `AskDeps` and thus
+    `PolicyEngine.decide`), `test_fusion_ask_refuses_remote_transport_when_the_gate_admits`,
+    `test_fusion_abstention_still_works_and_sends_nothing`,
+    `test_socratic_hint_refuses_remote_transport`, and
+    `test_loopback_provider_reaches_transport_through_baseline_ask` as the
+    positive control through the same consumer.
+  - **Two structural guards against re-committing this defect class.** The test
+    collections are declared with no model/retention restrictions, because an
+    unknown or restricted collection is refused by policy *before* the transport
+    and would zero the spy for the wrong reason. And every path routes its
+    exception through `_assert_containment_refused`, which fails unless the
+    message is the containment refusal.
+  - `test_cli_lean_compiler_refuses_before_constructing_a_subprocess_compiler`,
+    with `lean_project_dir` set so the refusal cannot be `LeanProjectNotConfigured`.
+  - Root-caused the UI finding instead of extending the list: `EXCERPT_SENDING_TASKS`
+    is **deleted** and the label is derived from every configured task chain. A
+    hand-maintained allowlist drifts whenever a task is added — which is exactly
+    how `segmentation`/`technique_cards` went missing. Two tests: the adversarial
+    local-conversational/remote-segmentation config, and one pinning that the
+    considered set equals all routable chains.
+  - CSRF test moved to `_app_without_pdf_containment` and now asserts the refusal
+    is the CSRF one (`"CSRF" in text`, `"containment-disabled" not in text`).
+    Middleware comment corrected to state it runs above CSRF and before any body
+    read, and makes no authentication claim.
+- **Defects my own guard caught during this cycle** (all fixed):
+  1. `_StaticStore` lacked `list_papers`, which `_fusion_context` needs.
+  2. `min_signals=2` is **un-constructible** — config validation rejects a value
+     above the configured signal count, so that lever cannot express abstention
+     at all. Abstention now uses `min_fused_score=0.9` against the ~0.0164 a
+     single rank-1 RRF signal scores at `k=60`.
+  3. The Socratic path validates the registry's `prompt_version` against
+     `SocraticDeps.prompt_version` before generating. Mine defaulted to `"v1"`
+     against `"hint_v1"`, so the test aborted **before** the transport — meaning
+     `spy.calls == []` was trivially true. Under the previous pattern this would
+     have gone green as a Socratic containment test that never exercised
+     containment. `_assert_containment_refused` converted it into a failure
+     naming the real cause. The guard worked on precisely the defect class it
+     was written for.
+- **Verification (local macOS, Python 3.12):** `pytest` **458 passed, 3 skipped**;
+  `pytest -m "security_regression"` **67 passed, 1 skipped**; `mypy` clean over
+  **85 source files**; `ruff check .` and `ruff format --check .` clean.
+  Live-tip CI still to be confirmed on the pushed head before re-review.
+- **Status:** local gate green; awaiting push, live-tip CI, then Sol re-review.
+  Not merged; no approval claimed.

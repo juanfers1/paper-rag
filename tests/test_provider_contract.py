@@ -147,4 +147,6 @@ tasks:
 """
     )
     clients = build_provider_clients(AppConfig.load(path, env={}), {})
-    assert str(clients["local"]._client.base_url) == "http://127.0.0.1:9999/custom/"
+    # S01: build_provider_clients now returns ContainedProvider wrappers, so the raw
+    # SDK transport is reached through .inner (see providers/contained.py).
+    assert str(clients["local"].inner._client.base_url) == "http://127.0.0.1:9999/custom/"

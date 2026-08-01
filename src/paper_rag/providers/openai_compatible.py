@@ -29,11 +29,24 @@ class OpenAICompatibleProvider:
 
     @classmethod
     def from_config(
-        cls, provider_name: str, cfg: ProviderConfig, api_key: str
+        cls,
+        provider_name: str,
+        cfg: ProviderConfig,
+        api_key: str,
+        *,
+        http_client: Any | None = None,
     ) -> "OpenAICompatibleProvider":
+        """Construct the SDK transport.
+
+        ``http_client`` is supplied by ``build_provider_clients`` and disables
+        redirect-following and environment-derived proxies (S01, Sol amendment 4),
+        so a loopback ``base_url`` cannot egress via a 302 or ``HTTP_PROXY``.
+        """
         kwargs: dict[str, Any] = {"api_key": api_key}
         if cfg.base_url:
             kwargs["base_url"] = cfg.base_url
+        if http_client is not None:
+            kwargs["http_client"] = http_client
         return cls(provider_name, openai.OpenAI(**kwargs))
 
     def generate(self, model_id: str, request: GenerationRequest) -> GenerationResult:

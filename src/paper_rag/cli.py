@@ -43,6 +43,10 @@ from paper_rag.db import (
     TechniqueCardsRepo,
     ensure_bootstrap,
 )
+from paper_rag.domain.capabilities import (
+    assert_pdf_ingestion_allowed,
+    assert_real_lean_allowed,
+)
 from paper_rag.errors import (
     ConfigError,
     EvalError,
@@ -335,6 +339,8 @@ def _collection_id(runtime: Runtime, collection: str) -> str:
 
 
 def _add_one(runtime: Runtime, path: Path, collection: str) -> tuple[int, int, str]:
+    # S01 containment: refuse untrusted PDF ingestion before any parser invocation.
+    assert_pdf_ingestion_allowed(runtime.config)
     paper = ingest_pdf(path)
     chunks = chunk_paper(paper, runtime.config.chunking)
     report = runtime.store.add_chunks(chunks)
@@ -812,6 +818,8 @@ def _formalization_deps_for_session(runtime: Runtime, session_id: str) -> Formal
 
 
 def _lean_compiler(config: AppConfig) -> LeanCompiler:
+    # S01 containment: real Lean disabled by default until S02B+S05+S06+S07.
+    assert_real_lean_allowed(config)
     project_dir = config.formalization.lean_project_dir
     if project_dir is None:
         raise FormalizationError(

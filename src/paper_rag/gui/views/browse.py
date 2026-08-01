@@ -135,6 +135,9 @@ def upload_paper(request: Request, file: Annotated[UploadFile, File(...)]) -> Re
             "papers.html",
             _papers_context(deps, error=f"only PDF uploads are supported (got '{file.filename}')"),
         )
+    # S01 PDF containment is enforced by PdfContainmentMiddleware (an ASGI layer
+    # that refuses before any body bytes are buffered). The per-route gate that
+    # lived here ran after FastAPI had already consumed the multipart body.
     raw_dir = deps.config.paths.raw_pdfs
     raw_dir.mkdir(parents=True, exist_ok=True)
     target = raw_dir / filename

@@ -332,9 +332,29 @@ def build_provider_clients(
     config: AppConfig,
     env: Mapping[str, str],
 ) -> dict[str, LLMProvider]:
-    """Build exactly the two SDK transport families declared by the config."""
+    """Build exactly the two SDK transport families declared by the config.
+
+    S01 (Sol amendment 1): this is the **single** production seam at which raw
+    provider transports are constructed, so it is the single place each one is
+    wrapped in :class:`ContainedProvider`. ``Runtime.registry()`` and the GUI's
+    injected ``client_factory`` both route through here, and proof search's direct
+    ``ProviderRegistry.generate()`` resolves to the wrapped client — so there is no
+    production path to an unwrapped transport. ``tests/test_architecture_invariants``
+    asserts the raw constructors are not reachable from anywhere else in ``src/``.
+
+    Do **not** add a second wrapper elsewhere (notably not around the
+    ``ProviderRegistry`` in ``gui/views/formalize.py``): that would double-gate and
+    mislabel a registry as a transport.
+    """
+    from paper_rag.domain.locality import provider_is_local
     from paper_rag.providers.anthropic_client import AnthropicMessagesProvider
+    from paper_rag.providers.contained import ContainedProvider, build_hardened_http_client
     from paper_rag.providers.openai_compatible import OpenAICompatibleProvider
+
+    # Frozen once per build: validated config pins this to Literal[False], so the
+    # value is always False in production. Read here rather than inside the wrapper
+    # so a later mutation of the config object cannot re-open an existing client.
+    remote_sends_allowed = bool(config.capabilities.remote_rag_generation)
 
     clients: dict[str, LLMProvider] = {}
     for name, provider in config.providers.items():
@@ -342,12 +362,25 @@ def build_provider_clients(
         api_key = env.get(env_name, "").strip()
         if provider.requires_api_key and not api_key:
             raise ConfigError(f"provider '{name}' requires environment variable {env_name}")
+        # Redirects and environment proxies are disabled for every client: a
+        # loopback base_url must not be able to egress via 302 or HTTP_PROXY.
+        http_client = build_hardened_http_client()
+        raw: LLMProvider
         if provider.type == "anthropic-messages":
-            clients[name] = AnthropicMessagesProvider.from_config(name, provider, api_key)
+            raw = AnthropicMessagesProvider.from_config(
+                name, provider, api_key, http_client=http_client
+            )
         else:
-            clients[name] = OpenAICompatibleProvider.from_config(
+            raw = OpenAICompatibleProvider.from_config(
                 name,
                 provider,
                 api_key or "not-required",
+                http_client=http_client,
             )
+        clients[name] = ContainedProvider(
+            raw,
+            provider_name=name,
+            is_local=provider_is_local(provider),
+            remote_sends_allowed=remote_sends_allowed,
+        )
     return clients

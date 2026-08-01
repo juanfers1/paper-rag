@@ -218,6 +218,29 @@ class GuiConfig(BaseModel):
     csrf_required: bool = True
 
 
+class CapabilitiesConfig(BaseModel):
+    """S01 emergency containment gates (forensic remediation roadmap, card S01).
+
+    Three dangerous capabilities are pinned to ``Literal[False]`` so an "enabled"
+    value is **un-validatable in production YAML** — exactly the pattern used by
+    ``FormalizationConfig.network_disabled`` / ``refuse_if_toolchain_absent`` and
+    required by the merged S01 plan. Production cannot lift a gate; tests bypass
+    the gate via dependency injection (a containment wrapper around a recording
+    fake, ``FakeLeanCompiler`` injection), never via production config.
+
+    Re-enable exit chains (no intermediate card may silently lift a gate):
+    - ``remote_rag_generation``: S03 + S04 + S07 + S08 + S09B + S10
+    - ``real_lean_execution``:   S02B + S05 + S06 + S07
+    - ``untrusted_pdf_ingestion``: S11 + S12A + S12B
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    remote_rag_generation: Literal[False] = False
+    real_lean_execution: Literal[False] = False
+    untrusted_pdf_ingestion: Literal[False] = False
+
+
 class AppConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -230,6 +253,7 @@ class AppConfig(BaseModel):
     socratic: SocraticConfig = SocraticConfig()
     formalization: FormalizationConfig = FormalizationConfig()
     gui: GuiConfig = GuiConfig()
+    capabilities: CapabilitiesConfig = CapabilitiesConfig()
     paths: PathsConfig = PathsConfig()
 
     @model_validator(mode="after")
