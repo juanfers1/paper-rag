@@ -13,3 +13,8 @@ data/*.sqlite3
 data/*.sqlite3-*
 reports/
 .DS_Store
+# Local scratch: PR review transcripts pulled down with `gh pr view`, and editor
+# state. Never source of truth — the PR itself is.
+.pr*-comments.md
+.pr*-rereview.md
+.zcode/

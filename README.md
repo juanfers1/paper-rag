@@ -16,15 +16,42 @@ desbloqueo. PR-4 añade normalización y confirmación humana de enunciados, gen
 - Acceso a internet durante la instalación y la primera descarga del modelo de embeddings.
 - Claves de API solo si se usarán proveedores remotos.
 
+La instalación es **congelada** (S02A / ADR-041): se instala el mismo grafo de
+dependencias exacto que usa CI, con hashes. `--require-hashes` obliga a pip a no
+resolver nada — cada artefacto queda fijado por digest — de modo que su entorno
+local y CI no puedan discrepar en silencio sobre una versión.
+
+Elija el lock de su plataforma: `requirements/macos-py312.txt` o
+`requirements/linux-py312.txt`.
+
 ```bash
 python3.12 -m venv .venv
 source .venv/bin/activate
-pip install -e ".[dev]"
+
+# Reemplace macos-py312 por linux-py312 según corresponda.
+pip install --require-hashes -r requirements/macos-py312.txt
+# El proyecto, sin volver a resolver dependencias.
+pip install -e . --no-deps --no-build-isolation
+
 pytest
 ruff check .
 ruff format --check .
 mypy
 ```
+
+Para cambiar una dependencia: edite `pyproject.toml`, regenere el lock **en la
+plataforma correspondiente** y vuelva a verificar.
+
+```bash
+pip install pip-tools==7.6.0
+python -m tools.regen_lock generate            # detecta la plataforma actual
+python -m tools.lockfile verify --platform-id macos-py312
+```
+
+El lock de Linux lo genera CI (`.github/workflows/lockfile.yml`) en la misma
+imagen que lo instala; descargue el artefacto `linux-py312-lock` y confírmelo.
+Una declaración modificada invalida el lock por fingerprint, así que un lock
+obsoleto falla en CI en lugar de pasar inadvertido.
 
 Copie `.env.example` a `.env` y complete únicamente las claves necesarias. Nunca ponga
 secretos en `config.yaml`.

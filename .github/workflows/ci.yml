@@ -14,7 +14,55 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-      - run: python -m pip install -e ".[dev]"
+          cache-dependency-path: requirements/linux-py312.txt
+
+      # S02A (ADR-041). The lock check runs FIRST and offline: it needs no
+      # dependencies installed, so a stale lock fails in seconds instead of after a
+      # multi-minute install. It compares the lock's embedded declaration
+      # fingerprint against pyproject.toml and asserts every entry is pinned and
+      # hashed. The expensive counterpart — a real re-resolution diffed against the
+      # committed file — lives in lockfile.yml, path-filtered so its cost only lands
+      # on changes that can actually alter the graph.
+      - name: lock-check
+        run: python -m tools.lockfile verify --platform-id linux-py312
+
+      # The same frozen graph local bootstrap installs. `--require-hashes` means pip
+      # performs no resolution at all: every artefact is fixed by digest, so CI and a
+      # developer laptop cannot silently disagree about a version the way they did in
+      # PR #7 (ruff 0.16.0 in CI vs 0.15.22 locally, trace T004/T007/T008).
+      #
+      # The project itself is installed separately with --no-deps, because a bare
+      # `pip install -e .` would re-resolve dependencies and defeat the freeze.
+      # --no-build-isolation stops the build fetching an unpinned setuptools; the
+      # locked one is already installed.
+      - name: frozen-install
+        run: |
+          python -m pip install --require-hashes -r requirements/linux-py312.txt
+          python -m pip install -e . --no-deps --no-build-isolation
+
+      - name: pip-check
+        run: python -m pip check
+
+      # SBOM from the frozen environment rather than from the declarations: it
+      # records what is actually installed, transitive closure included. Generated
+      # before the gates below and uploaded unconditionally, so the inventory exists
+      # even for a run that fails — a failed build is often exactly when you want to
+      # know what was in it. --output-reproducible keeps successive runs comparable.
+      - name: sbom
+        run: >
+          cyclonedx-py environment
+          --of JSON
+          --output-reproducible
+          --pyproject pyproject.toml
+          -o sbom.cdx.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: sbom-cyclonedx
+          path: sbom.cdx.json
+          if-no-files-found: error
+          retention-days: 90
+
       # Full deterministic suite (excludes external by default).
       - run: python -m pytest
       # S01 required CI groups: security-regression and concurrency regressions run
@@ -32,6 +80,10 @@ jobs:
       #      assert, when selected under a named step, that PAPERRAG_CI_GROUP holds
       #      that step's exact value — proving the step really invoked this group
       #      rather than the contract merely describing it.
+      #
+      # tests/test_s02a_ci_contract.py extends the same static-contract pattern to
+      # the S02A steps in this file, for the same reason: a deleted lock-check or
+      # frozen-install step must fail something, not simply stop happening.
       - name: security-regressions
         env:
           PAPERRAG_CI_GROUP: security-regression
@@ -43,3 +95,21 @@ jobs:
       - run: python -m ruff check .
       - run: python -m ruff format --check .
       - run: python -m mypy
+
+      # Advisory scanning, deliberately last. An advisory published overnight is not
+      # a regression the author introduced, and letting it pre-empt the test and lint
+      # results would hide genuine breakage behind unrelated news. It stays a hard
+      # gate — it just reports after the author's own work has been judged.
+      #
+      # The ignore list is DERIVED from security/advisory-exceptions.yaml rather than
+      # written here, so the suppressions in effect and the reviewed reasoning cannot
+      # drift apart. Expired exceptions emit no flag, so a lapsed exception makes its
+      # finding reappear on the day it lapses. tests/test_advisory_exceptions.py
+      # enforces the schema: exact advisory id, substantive rationale, code-enforced
+      # invariant, named owner, bounded future expiry.
+      - name: advisory-scan
+        run: |
+          python -m tools.advisories validate
+          IGNORES="$(python -m tools.advisories pip-audit-args)"
+          echo "pip-audit ignores: ${IGNORES:-<none>}"
+          python -m pip_audit --skip-editable --progress-spinner off $IGNORES

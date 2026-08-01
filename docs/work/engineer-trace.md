@@ -870,3 +870,239 @@ None. Q1 was resolved by Sol's approval and the merge of PR #7.
   Live-tip CI still to be confirmed on the pushed head before re-review.
 - **Status:** local gate green; awaiting push, live-tip CI, then Sol re-review.
   Not merged; no approval claimed.
+
+### T031 — 2026-08-01 — directive
+- **From:** owner (relay), after PR #14 merge
+- **Branch / PR:** `chore/s02a-reproducible-dependencies` off `main` `cb55fe6`
+- **Refs:** roadmap card S02A; ADR-001; ADR-011; T004/T007/T008 (the observed
+  drift incident this card removes); T030 (S01 evidence corrections)
+- **Entry gate verified independently, not on word alone (§3 policy):**
+  `git fetch origin --prune` then `gh pr view 14` → `state=MERGED`,
+  `mergedAt=2026-08-01T02:18:36Z`, `mergeCommit=cb55fe6`,
+  `headRefOid=97a95bb` (matches T030's commit). `origin/main` advanced
+  `bd865b2..cb55fe6`. Before fetching, the local `origin/main` still read
+  `bd865b2` and I declined to branch on it — T002 records the near-miss duplicate
+  PR that a stale `origin/main` caused previously.
+- **Roadmap check:** S02A's `Depends on` is "plan merged" only; S01 and S02B are
+  listed as *parallel-capable*, not prerequisites. The owner's directive
+  nonetheless gated S02A on PR #14 merging, which is now satisfied, so the
+  stricter of the two conditions holds and no parallel-branch reasoning is needed.
+- **Scope (verbatim constraints):** implement **S02A only**. Plan doc before code.
+  Reproduce drift with deterministic failing tests first. ADR-041 selecting the
+  lock mechanism while preserving pip/setuptools and the no-uv decision unless
+  explicitly superseded with owner-reviewed rationale. One exact frozen dependency
+  graph with hashes where supported. Local bootstrap and CI use the same frozen
+  install. Explicit lock-check and frozen-install commands in CI. Pin Ruff, mypy,
+  pytest and other dev tooling. Dependency advisory scanning. SBOM from the frozen
+  environment. Machine-readable advisory exceptions requiring exact advisory ID,
+  rationale, embedded-only invariant, owner and expiry. CVE-2026-45829 conditional
+  only while Chroma `PersistentClient` is the sole reachable mode. Architecture
+  test prohibiting Chroma server/API startup or imports. Test that changed
+  dependency declarations invalidate the lock. Test expired, wildcard, ownerless
+  and rationale-free exceptions. Run `pip check`, advisory scanning, full pytest,
+  mypy, ruff and formatting. **Do not** inspect or expose the owner's real `.env`,
+  secrets or corpus. **Do not** change paths, permissions, runtime features, or
+  implement S02B+. One ready PR only after CI succeeds on its live head. Do not
+  merge; Sol reviews and the owner merges.
+- **M1 delivered:** `docs/plans/hardening-s02a-reproducible-dependencies.md` and
+  `docs/adr/ADR-041-dependency-locking.md`. ADR-041 **confirms** ADR-001 rather
+  than superseding it (setuptools, pyproject, pip install path, uv/poetry still
+  rejected) and answers ADR-001's "one fewer tool" rationale directly: pip-tools
+  is required only to *regenerate* the lock, while every install site uses stock
+  `pip --require-hashes`, so the tool count at install time is unchanged.
+- **`[FOR SOL]` open question — platform scope of the lock.** `--generate-hashes`
+  resolves per interpreter/platform, and this project ships platform-specific
+  wheels (chromadb, torch via sentence-transformers) with already-documented
+  macOS/Linux divergence. The plan plus ADR-041 propose **two locks generated from
+  the same declarations** (`requirements/linux-py312.txt` authoritative for CI,
+  `requirements/macos-py312.txt` for local bootstrap), with the lock check
+  validating both, so declarations stay single-sourced. The stricter alternative
+  is one Linux-only lock with local development inside a container, which would
+  conflict with ADR-001's documented `python -m venv` bootstrap. Owner/Sol
+  decision requested before M3.
+- **Verification constraint (recorded up front):** `pip-compile` needs Python 3.12
+  with PyPI access; this engineer's sandbox has 3.10 only, so lock generation must
+  run on the owner's host or in CI. Per T029/T030 — two cycles where asserting
+  unexecuted behaviour produced defects — no claim that the lock resolves or
+  installs will be made from inspection alone.
+- **Status:** M1 complete (plan + ADR); M2 (failing drift tests) next.
+
+### T032 — 2026-08-01 — action
+- **From:** engineer, continuing T031 (S02A)
+- **Branch:** `chore/s02a-reproducible-dependencies`
+- **Refs:** T031 (directive, entry gate); ADR-041; T004/T007/T008 (the drift
+  incident); T029/T030 (the "do not assert unexecuted behaviour" policy this
+  entry applies twice)
+- **M2 delivered — red first, as required.** `tools/lockfile.py` (offline
+  fingerprint/parse helpers) and `tests/test_dependency_lock.py` (16 tests).
+  Executed on the owner's host: **14 failed, 2 passed**, matching the prediction
+  exactly. The two passes are the pure-helper cases that do not depend on a lock
+  existing (`..._rejects_a_missing_fingerprint`,
+  `..._changed_declaration_invalidates_the_lock`); everything asserting a
+  committed lock failed for want of one. Committed red at `af7e3a2`.
+- **`[FOR SOL]` platform-scope question from T031 answered by the owner:** two
+  locks, one declaration set. Proceeding on that basis.
+- **M3 — defect found by reading output rather than assuming it.** The first
+  generated lock silently resolved **anthropic 0.117.0 → 0.120.2, openai
+  2.46.0 → 2.52.0, fastapi 0.139.2 → 0.141.1, uvicorn 0.51.0 → 0.52.0,
+  sentence-transformers 5.6.0 → 5.6.1**. This was not a pip-compile fault: the
+  declarations carried open lower bounds, and the resolver correctly takes the
+  newest satisfying release. Freezing that graph would have shipped a
+  provider-SDK and web-stack upgrade *inside* the reproducibility card — the
+  "opportunistic upgrades without compatibility evidence" S02A explicitly
+  excludes — buried in a ~300k-line diff of hashes where review would not catch
+  it. **Fix:** every runtime dependency is now pinned `==` to the version this
+  repository's green suite was actually verified against, with the reasoning
+  recorded inline in `pyproject.toml`. Upgrades become deliberate acts that carry
+  their own verification pass.
+- **Second M3 defect: the lock was not installable.** pip-tools excludes
+  pip/setuptools from its output by default, but `pip --require-hashes` *rejects*
+  an install whose build requirements are unpinned. The lock would therefore have
+  passed every offline invariant while being unusable at the one moment it
+  matters. **Fix:** `--allow-unsafe` in `PIP_COMPILE_FLAGS`, so pip==26.2 and
+  setuptools==83.0.0 are pinned and hashed like everything else. The
+  lock-generation workflow now also *proves* installability rather than asserting
+  it (below) — the general lesson from T029/T030, applied before a reviewer had
+  to find it.
+- **`requirements/macos-py312.txt` generated and independently verified:**
+  fingerprint header matches `declarations_fingerprint()`; **159** pinned
+  requirements; **zero** unhashed entries; **zero** declared-but-absent
+  dependencies; all five drifted runtime pins held at their verified versions;
+  pip and setuptools present and hashed. Verified by re-deriving the fingerprint
+  and re-parsing the lock in a separate interpreter, not by re-reading the
+  generator's own output.
+- **`.github/workflows/lockfile.yml` added for `linux-py312`.** `pip-compile`
+  resolves for the platform it runs on, and this engineer's sandbox is Python
+  3.10 with no container runtime (T031 recorded this constraint up front), so the
+  Linux lock is generated on `ubuntu-latest`/py3.12 — *the same image the required
+  job installs it on*. Chosen over a local Docker one-liner because it makes the
+  lock's provenance the environment that consumes it, and makes regeneration
+  repeatable rather than dependent on one laptop's toolchain. Manual
+  (`workflow_dispatch`) only: a job that writes a dependency graph must never be
+  an implicit side effect of a push. The job verifies the artefact offline and
+  then installs it into a clean venv with `--require-hashes` plus `pip check`
+  before uploading it.
+- **Housekeeping:** `.pr*-comments.md`, `.pr*-rereview.md` and `.zcode/` added to
+  `.gitignore`. These are local scratch copies of PR review output; the PR is the
+  source of truth and the copies must never be committed as if they were.
+- **Status:** M3 partially complete — macOS lock committed and verified; Linux
+  lock awaits one `workflow_dispatch` run. M5–M7 (advisory scanning, SBOM,
+  exceptions, Chroma architecture test, CI gates) outstanding. No claim is made
+  that the Linux graph resolves until that run has executed.
+
+### T033 — 2026-08-01 — action
+- **From:** engineer, continuing T031/T032 (S02A)
+- **Branch:** `chore/s02a-reproducible-dependencies`
+- **Refs:** T032 (M2/M3); Sol amendment 5 on S01 (static contract + runtime
+  sentinel), whose reasoning is reused here
+- **M5 delivered.** `security/advisory-exceptions.yaml`, `tools/advisories.py`,
+  `tests/test_advisory_exceptions.py` (21 tests, green). An exception is rejected
+  unless it carries an exact advisory id, a substantive rationale, a named
+  code-enforced invariant, an accountable owner, and a bounded future expiry.
+  Beyond the four rejections the card required (expired, wildcard, ownerless,
+  rationale-free) the schema also rejects: expiry *today* (exclusive boundary —
+  an off-by-one would grant a silent extra day of suppression), duplicate
+  entries, unknown invariants, malformed ids, placeholder owners/rationales, and
+  expiries further than 365 days out, which are permanent exceptions wearing a
+  date. Each rejection test asserts the *specific* reason, so a validator that
+  rejected everything for the wrong cause would still fail.
+- **The ignore list is derived, not duplicated.** CI computes pip-audit's
+  `--ignore-vuln` flags from the YAML via `tools.advisories pip-audit-args`, and
+  the static CI contract forbids a hardcoded `--ignore-vuln` in the workflow. A
+  suppression written in the workflow would escape the schema entirely: no
+  expiry, no owner, no rationale, no invariant, no test. Expired entries emit no
+  flag, so a lapsed exception makes its finding reappear the day it lapses.
+- **M6 delivered — and the first version of it was wrong.**
+  `tests/test_chroma_embedded_only.py` enforces the invariant CVE-2026-45829's
+  acceptance rests on. The first draft matched only `chromadb.<Factory>(...)` on
+  the literal module name. Driving it over synthetic violations showed that
+  `import chromadb as db; db.HttpClient()` and
+  `from chromadb import HttpClient` both slipped past **while the test stayed
+  green** — a guard that reported success without checking. Rewritten to resolve
+  import aliases, and 12 parametrised cases now drive the detector over both
+  alias forms plus compliant and unrelated code, so the detector's own
+  sensitivity is under test rather than assumed. This is the same class of defect
+  as T029/T030 and the `::ffff:` misclassification: behaviour asserted from
+  reading rather than from running.
+- **M7 (CI) wired.** `ci.yml` gains `lock-check` (offline, first, before any
+  install so a stale lock fails in seconds), `frozen-install`
+  (`--require-hashes` from the platform lock, then the project alone with
+  `--no-deps --no-build-isolation`), `pip-check`, `sbom`
+  (cyclonedx-py against the installed environment, uploaded with `if: always()`),
+  and `advisory-scan` (last, so an overnight upstream advisory cannot mask the
+  author's own test failures). `tests/test_s02a_ci_contract.py` (14 tests) is the
+  static half, extending Sol's amendment-5 pattern: the load-bearing assertion is
+  the negative one — **no step may perform an unfrozen `pip install`** — because
+  reintroducing `pip install -e ".[dev]"` is the most natural way to "fix" a red
+  lock-check and would silently undo the whole card.
+- **Tool invocations verified against the real binaries, not from memory.**
+  `cyclonedx-py environment --of JSON --output-reproducible -o …` and
+  `pip-audit --strict --skip-editable --ignore-vuln …` were each run locally to
+  confirm the flag spellings before being written into CI; the SBOM produced
+  CycloneDX 1.6 with 190 components and `paper-rag` as root. Guessing flag names
+  into a workflow is a red-CI-on-push waiting to happen.
+- **`lockfile.yml` push trigger widened from `main` to any branch** (still
+  path-filtered). The Linux lock must be producible *before* a pull request
+  exists, otherwise bootstrapping it would require opening the very PR the
+  missing lock would fail.
+- **README bootstrap updated** to the frozen install, in Spanish to match. Only
+  the live instruction was changed; the runbooks, delivery notes and handoffs
+  that record `pip install -e ".[dev]"` are historical records of what was
+  actually done at the time and are left intact, per the §2 append-only policy.
+- **Verified here:** repo-wide `ruff check .` and `ruff format --check .` clean
+  (134 files); 47 of the new tests green on the sandbox's 3.10. **Not verified
+  here:** the three `test_chroma_embedded_only` tests that parse `src/` (the
+  sandbox's 3.10 `ast` cannot parse the PEP 695 generics in `cli.py`), the full
+  suite, and mypy. Those need the owner's 3.12 host — recorded as an explicit gap
+  rather than glossed.
+- **Status:** M4–M7 code complete. Outstanding: owner runs the full local gate on
+  3.12; push; `lockfile.yml` produces `requirements/linux-py312.txt`; commit it;
+  then open one PR once CI is green on the live head. Not merged; Sol reviews.
+
+### T034 — 2026-08-01 — action
+- **From:** owner/Codex, continuing T033 (S02A Linux-lock bootstrap)
+- **Branch:** `chore/s02a-reproducible-dependencies`
+- **Refs:** T033; GitHub Actions run `30682412926`
+- **Pre-bootstrap gate verified on Python 3.12.13.** The full suite failed in
+  exactly the four expected `linux-py312` cases because the lock did not yet
+  exist; mypy, Ruff check/format, advisory validation, and the committed macOS
+  lock verification were green.
+- **The Linux resolver ran in its consuming environment.** The path-filtered
+  `lockfile.yml` workflow completed successfully on Ubuntu/Python 3.12, uploaded
+  `linux-py312-lock`, and its frozen-install and `pip check` stages passed. The
+  downloaded `requirements/linux-py312.txt` independently verifies as 178 pinned,
+  hashed requirements.
+- **A live false-green was found in the final workflow gate.** The workflow used
+  `git diff --exit-code -- requirements/linux-py312.txt` to require the generated
+  lock to match the committed lock. On the bootstrap run the generated lock was
+  untracked, and `git diff` ignores untracked files, so the supposedly
+  load-bearing final gate passed despite no Linux lock existing in the commit.
+- **The gate is now structural.** The workflow first requires
+  `git ls-files --error-unmatch requirements/linux-py312.txt`, then compares the
+  tracked file with the fresh resolution. The static workflow-contract test
+  requires both operations, and the dependency-lock test executes the tracked-file
+  assertion for every platform. This reproduces the defect at the Git boundary
+  instead of inferring committedness from filesystem existence.
+- **Status:** Linux lock and false-green fix are ready for the full current-head
+  gate. They remain unmerged; Sol reviews and the owner merges.
+
+### T035 — 2026-08-01 — action
+- **From:** owner/Codex, continuing T034 (S02A live CI)
+- **Branch:** `chore/s02a-reproducible-dependencies`
+- **Refs:** T034; PR #15; GitHub Actions CI run `30682780580`
+- **The first pull-request CI run found a second executed-contract failure.** Lock
+  checks, the frozen dependency install, SBOM, full suite, security and concurrency
+  groups, Ruff, and mypy all passed. The final advisory scan failed because the
+  project itself had been installed with `pip install -e .`: `pip-audit --strict`
+  treats the editable distribution as a collection error even when
+  `--skip-editable` is present.
+- **Fixed without changing the audited trust object.** The roadmap and ADR require
+  scanning the frozen installed environment. `paper-rag` itself is an unpublished
+  first-party editable distribution, so `--skip-editable` is intentional; the
+  dependencies installed from the hashed lock remain the audit target. Removed
+  `--strict`, whose only effect here was to convert that requested skip into a
+  collection failure. Vulnerability findings still make `pip-audit` exit nonzero.
+  The static CI contract now requires `--skip-editable` and forbids combining it
+  with `--strict`, reproducing the exact failed command shape.
+- **Status:** PR #15 remains draft and unapproved until the replacement live-head
+  CI is fully green. Sol reviews; the owner merges.

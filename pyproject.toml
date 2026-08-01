@@ -8,34 +8,61 @@ version = "0.1.0"
 description = "Local RAG over papers: PDFs -> chunks -> local embeddings -> Chroma -> ask, with provenance and an evaluation harness."
 readme = "README.md"
 requires-python = ">=3.12"
+# S02A / ADR-041: runtime dependencies are pinned exactly to the versions this
+# repository's green suite was verified against.
+#
+# Open lower bounds do not merely permit drift — they *cause* it at lock time.
+# The first generated lock resolved anthropic 0.117.0 -> 0.120.2, openai
+# 2.46.0 -> 2.52.0, fastapi 0.139.2 -> 0.141.1, uvicorn 0.51.0 -> 0.52.0 and
+# sentence-transformers 5.6.0 -> 5.6.1, because pip-compile correctly takes the
+# newest release satisfying each bound. Freezing that lock would have shipped a
+# provider-SDK and web-stack upgrade inside a reproducibility card, which the
+# S02A scope excludes as "opportunistic upgrades without compatibility evidence".
+#
+# Upgrades are now a deliberate act: bump the pin, regenerate the lock, and let
+# the full suite provide the evidence.
 dependencies = [
-    "typer>=0.12",
-    "rich>=13",
-    "pydantic>=2.7",
-    "python-dotenv>=1.0",
-    "pyyaml>=6.0",
-    "anthropic>=0.34",
-    "openai>=1.40",
-    "chromadb>=0.5",
-    "sentence-transformers>=3.0",
-    "pypdf>=4.2",
-    "langchain-text-splitters>=0.2",
-    # PR-5 (ADR-036): thin web GUI, loopback-only, server-rendered. Pinned.
-    "fastapi>=0.115",
-    "uvicorn[standard]>=0.30",
-    "jinja2>=3.1",
-    "python-multipart>=0.0.9",
+    "typer==0.27.0",
+    "rich==15.0.0",
+    "pydantic==2.13.4",
+    "python-dotenv==1.2.2",
+    "pyyaml==6.0.3",
+    "anthropic==0.117.0",
+    "openai==2.46.0",
+    "chromadb==1.5.9",
+    "sentence-transformers==5.6.0",
+    "pypdf==6.14.2",
+    "langchain-text-splitters==1.1.2",
+    # PR-5 (ADR-036): thin web GUI, loopback-only, server-rendered.
+    "fastapi==0.139.2",
+    "uvicorn[standard]==0.51.0",
+    "jinja2==3.1.6",
+    "python-multipart==0.0.32",
 ]
 
 [project.optional-dependencies]
+# S02A / ADR-041: development tooling is pinned exactly, not lower-bounded.
+#
+# Open bounds are what let CI resolve ruff 0.16.0 against a local 0.15.22 during
+# PR #7, so a locally-clean `ruff format --check .` failed a required check
+# (trace T004/T007/T008). Every version below is the one this repository's green
+# suite was actually verified against — pinning to "latest" instead would be the
+# opportunistic upgrade the S02A card excludes. Upgrades are deliberate acts with
+# their own verification pass.
 dev = [
-    "mypy>=1.11",
-    "pytest>=8.0",
-    "ruff>=0.5",
-    "reportlab>=4.0",
-    "types-PyYAML>=6.0.12",
+    "mypy==2.3.0",
+    "pytest==9.1.1",
+    "ruff==0.15.22",
+    "reportlab==5.0.0",
+    "types-PyYAML==6.0.12.20260518",
     # PR-5: FastAPI TestClient is backed by httpx.
-    "httpx>=0.27",
+    "httpx==0.28.1",
+    # S02A tooling (ADR-041). pip-tools regenerates the lock; installs use stock
+    # pip, so no install site needs it. pip-audit scans the frozen environment;
+    # cyclonedx-bom emits the SBOM from that same environment.
+    "pip-tools==7.6.0",
+    "pip-audit==2.10.1",
+    "cyclonedx-bom==7.3.1",
 ]
 
 [project.scripts]
@@ -51,13 +78,16 @@ markers = [
     "security_regression: containment/trust-boundary regressions that must run in required CI (S01)",
     "concurrency: concurrency/transaction/isolation regressions that must run in required CI (S01)",
 ]
-pythonpath = ["src"]
+# "." puts the repo root on sys.path so tests can import tools/ (S02A lock
+# helpers). tools/ is build-time/CI tooling, deliberately outside the shipped
+# package: setuptools packages only what it finds under src/.
+pythonpath = ["src", "."]
 testpaths = ["tests"]
 
 [tool.ruff]
 line-length = 100
 target-version = "py312"
-src = ["src", "tests"]
+src = ["src", "tests", "tools"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B"]
