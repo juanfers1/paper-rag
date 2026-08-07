@@ -13,11 +13,21 @@ POST /formalize/{id}/elaborate    — elaborate_statement() via lean_compiler();
 
 The mandatory ADR-034 interpretation confirmation is preserved byte-identical; the GUI
 only surfaces it. Each model-call step goes through the preview→confirm flow (ADR-039).
+
+S07/ADR-043: every handler that touches SQLite opens exactly one request-scoped
+connection via ``deps.request_connection()`` and threads it through every helper,
+``deps.formalization_deps``, and any trailing re-read; ``/formalize/{id}/search`` is
+the most complex route (session lookup -> formalization_deps -> provider_factory() ->
+ProofSearchEngine.search() -> persist_proof_search_result() -> final re-read) and one
+connection spans all of it, start to finish. Every session lookup by id uses
+``FormalizationSessionsRepo.get_for_project`` (never the unscoped ``get``), so a
+guessed/forged cross-project session id fails closed as "not found."
 """
 
 from __future__ import annotations
 
 import json
+import sqlite3
 from typing import cast
 
 from fastapi import APIRouter, Form, Request
@@ -69,12 +79,15 @@ def _parse_start_form(statement: str, collection: str, allow_private: str) -> Fo
     )
 
 
-def _validate_collection(deps: GuiDeps, collection: str | None, allow_private: bool) -> None:
+def _validate_collection(
+    deps: GuiDeps, collection: str | None, allow_private: bool, conn: sqlite3.Connection
+) -> None:
     assert_collection_accessible(
         collection,
         config=deps.config,
-        repo=deps.collections_repo(),
+        repo=deps.collections_repo(conn),
         allow_private=allow_private,
+        project_id=deps.project_id,
     )
 
 
@@ -87,11 +100,20 @@ def _preview_request(form: FormalizeStartForm) -> GenerationRequest:
     )
 
 
-def _session_row(deps: GuiDeps, session_id: str) -> dict[str, object]:
-    connection = deps.database.connect()
-    session = FormalizationSessionsRepo(connection).get(session_id)
+def _get_session_or_raise(
+    deps: GuiDeps, session_id: str, conn: sqlite3.Connection
+) -> sqlite3.Row:
+    """Project-scoped session lookup (S07/ADR-043): a session id from a different
+    project fails closed exactly like a nonexistent one -- ``get_for_project``, never
+    the unscoped ``get``."""
+    session = FormalizationSessionsRepo(conn).get_for_project(session_id, deps.project_id)
     if session is None:
         raise FormalizationError(f"formalization session not found: {session_id}")
+    return session
+
+
+def _session_row(deps: GuiDeps, session_id: str, conn: sqlite3.Connection) -> dict[str, object]:
+    session = _get_session_or_raise(deps, session_id, conn)
     interpretation_json = (
         str(session["interpretation_json"]) if session["interpretation_json"] else None
     )
@@ -107,7 +129,7 @@ def _session_row(deps: GuiDeps, session_id: str) -> dict[str, object]:
     if generated_json:
         parsed = json.loads(generated_json)
         generated_statement = {"lean_source": str(parsed["lean_source"])}
-    runs = CompilerRunsRepo(connection).list_for_session(session_id)
+    runs = CompilerRunsRepo(conn).list_for_session(session_id)
     return {
         "session_id": session_id,
         "status": str(session["status"]),
@@ -135,17 +157,17 @@ def _session_row(deps: GuiDeps, session_id: str) -> dict[str, object]:
 @router.get("/formalize", response_class=HTMLResponse, include_in_schema=False)
 def formalize_list(request: Request) -> HTMLResponse:
     deps = _deps(request)
-    connection = deps.database.connect()
-    rows = FormalizationSessionsRepo(connection).list_all(project_id=deps.project_id)
-    sessions = [
-        {
-            "id": str(row["id"]),
-            "status": str(row["status"]),
-            "statement": str(row["statement_text"]),
-            "collection": str(row["collection"] or "default"),
-        }
-        for row in rows
-    ]
+    with deps.request_connection() as connection:
+        rows = FormalizationSessionsRepo(connection).list_all(project_id=deps.project_id)
+        sessions = [
+            {
+                "id": str(row["id"]),
+                "status": str(row["status"]),
+                "statement": str(row["statement_text"]),
+                "collection": str(row["collection"] or "default"),
+            }
+            for row in rows
+        ]
     templates = request.app.state.templates
     return templates.TemplateResponse(
         request,
@@ -182,7 +204,8 @@ def formalize_start_preview(
     if not form.statement:
         return _render_start_error(request, deps, form, "Statement is required.")
     try:
-        _validate_collection(deps, form.collection, form.allow_private)
+        with deps.request_connection() as conn:
+            _validate_collection(deps, form.collection, form.allow_private, conn)
     except ConfigError as exc:
         return _render_start_error(request, deps, form, str(exc))
 
@@ -234,13 +257,14 @@ def formalize_start_confirm(
     if confirmed not in {"on", "true", "1"}:
         return _render_start_error(request, deps, form, "Confirmation is required to proceed.")
     try:
-        _validate_collection(deps, form.collection, form.allow_private)
-        form_deps = deps.formalization_deps(collection=form.collection)
-        step = start_formalization(form.statement, deps=form_deps)
+        with deps.request_connection() as conn:
+            _validate_collection(deps, form.collection, form.allow_private, conn)
+            form_deps = deps.formalization_deps(conn=conn, collection=form.collection)
+            step = start_formalization(form.statement, deps=form_deps)
+            session = _session_row(deps, step.session_id, conn)
     except PaperRagError as exc:
         return _render_start_error(request, deps, form, str(exc))
 
-    session = _session_row(deps, step.session_id)
     templates = request.app.state.templates
     return templates.TemplateResponse(
         request,
@@ -256,7 +280,8 @@ def formalize_start_confirm(
 @router.get("/formalize/{session_id}", response_class=HTMLResponse, include_in_schema=False)
 def formalize_session(request: Request, session_id: str) -> HTMLResponse:
     deps = _deps(request)
-    session = _session_row(deps, session_id)
+    with deps.request_connection() as conn:
+        session = _session_row(deps, session_id, conn)
     templates = request.app.state.templates
     return templates.TemplateResponse(
         request,
@@ -280,22 +305,21 @@ def formalize_confirm(
     """ADR-034: explicit confirmation is mandatory. Optional edit JSON overrides."""
     deps = _deps(request)
     try:
-        connection = deps.database.connect()
-        sessions = FormalizationSessionsRepo(connection)
-        session = sessions.get(session_id)
-        if session is None:
-            raise FormalizationError(f"formalization session not found: {session_id}")
-        collection = str(session["collection"]) if session["collection"] is not None else None
-        form_deps = deps.formalization_deps(collection=collection)
-        edited: NormalizedInterpretation | None = None
-        if edit_json.strip():
-            try:
-                edited = NormalizedInterpretation.model_validate_json(edit_json.strip())
-            except ValueError as exc:
-                raise FormalizationError(f"invalid interpretation edit JSON: {exc}") from exc
-        confirm_interpretation(session_id, deps=form_deps, edited=edited)
+        with deps.request_connection() as conn:
+            session = _get_session_or_raise(deps, session_id, conn)
+            collection = str(session["collection"]) if session["collection"] is not None else None
+            form_deps = deps.formalization_deps(conn=conn, collection=collection)
+            edited: NormalizedInterpretation | None = None
+            if edit_json.strip():
+                try:
+                    edited = NormalizedInterpretation.model_validate_json(edit_json.strip())
+                except ValueError as exc:
+                    raise FormalizationError(f"invalid interpretation edit JSON: {exc}") from exc
+            confirm_interpretation(session_id, deps=form_deps, edited=edited)
+            session_data = _session_row(deps, session_id, conn)
     except PaperRagError as exc:
-        session_data = _session_row(deps, session_id)
+        with deps.request_connection() as conn:
+            session_data = _session_row(deps, session_id, conn)
         templates = request.app.state.templates
         return templates.TemplateResponse(
             request,
@@ -307,7 +331,6 @@ def formalize_confirm(
                 "error": str(exc),
             },
         )
-    session_data = _session_row(deps, session_id)
     templates = request.app.state.templates
     return templates.TemplateResponse(
         request,
@@ -330,7 +353,8 @@ def formalize_generate_preview(
     session_id: str,
 ) -> HTMLResponse:
     deps = _deps(request)
-    session = _session_row(deps, session_id)
+    with deps.request_connection() as conn:
+        session = _session_row(deps, session_id, conn)
     interpretation = cast(dict[str, object], session["interpretation"])
     statement_text = str(session["statement_text"])
     interpretation_json = json.dumps(interpretation, default=str)
@@ -383,7 +407,8 @@ def formalize_generate_confirm(
 ) -> HTMLResponse:
     deps = _deps(request)
     if confirmed not in {"on", "true", "1"}:
-        session_data = _session_row(deps, session_id)
+        with deps.request_connection() as conn:
+            session_data = _session_row(deps, session_id, conn)
         templates = request.app.state.templates
         return templates.TemplateResponse(
             request,
@@ -396,16 +421,15 @@ def formalize_generate_confirm(
             },
         )
     try:
-        connection = deps.database.connect()
-        sessions = FormalizationSessionsRepo(connection)
-        session = sessions.get(session_id)
-        if session is None:
-            raise FormalizationError(f"formalization session not found: {session_id}")
-        collection = str(session["collection"]) if session["collection"] is not None else None
-        form_deps = deps.formalization_deps(collection=collection)
-        generate_statement(session_id, deps=form_deps)
+        with deps.request_connection() as conn:
+            session = _get_session_or_raise(deps, session_id, conn)
+            collection = str(session["collection"]) if session["collection"] is not None else None
+            form_deps = deps.formalization_deps(conn=conn, collection=collection)
+            generate_statement(session_id, deps=form_deps)
+            session_data = _session_row(deps, session_id, conn)
     except PaperRagError as exc:
-        session_data = _session_row(deps, session_id)
+        with deps.request_connection() as conn:
+            session_data = _session_row(deps, session_id, conn)
         templates = request.app.state.templates
         return templates.TemplateResponse(
             request,
@@ -417,7 +441,6 @@ def formalize_generate_confirm(
                 "error": str(exc),
             },
         )
-    session_data = _session_row(deps, session_id)
     templates = request.app.state.templates
     return templates.TemplateResponse(
         request,
@@ -447,22 +470,21 @@ def formalize_elaborate(
     """
     deps = _deps(request)
     try:
-        connection = deps.database.connect()
-        sessions = FormalizationSessionsRepo(connection)
-        session = sessions.get(session_id)
-        if session is None:
-            raise FormalizationError(f"formalization session not found: {session_id}")
-        collection = str(session["collection"]) if session["collection"] is not None else None
-        form_deps = deps.formalization_deps(collection=collection)
-        # When lean_project_dir is unset, pass a placeholder compiler; elaborate_statement
-        # returns the LeanProjectNotConfigured FAILED step before ever calling it.
-        if form_deps.config.formalization.lean_project_dir is not None:
-            compiler = deps.lean_compiler()
-        else:
-            compiler = _PlaceholderCompiler()
-        elaborate_statement(session_id, deps=form_deps, compiler=compiler)
+        with deps.request_connection() as conn:
+            session = _get_session_or_raise(deps, session_id, conn)
+            collection = str(session["collection"]) if session["collection"] is not None else None
+            form_deps = deps.formalization_deps(conn=conn, collection=collection)
+            # When lean_project_dir is unset, pass a placeholder compiler; elaborate_statement
+            # returns the LeanProjectNotConfigured FAILED step before ever calling it.
+            if form_deps.config.formalization.lean_project_dir is not None:
+                compiler = deps.lean_compiler()
+            else:
+                compiler = _PlaceholderCompiler()
+            elaborate_statement(session_id, deps=form_deps, compiler=compiler)
+            session_data = _session_row(deps, session_id, conn)
     except PaperRagError as exc:
-        session_data = _session_row(deps, session_id)
+        with deps.request_connection() as conn:
+            session_data = _session_row(deps, session_id, conn)
         templates = request.app.state.templates
         return templates.TemplateResponse(
             request,
@@ -474,7 +496,6 @@ def formalize_elaborate(
                 "error": str(exc),
             },
         )
-    session_data = _session_row(deps, session_id)
     templates = request.app.state.templates
     return templates.TemplateResponse(
         request,
@@ -497,7 +518,8 @@ def formalize_search_preview(
     session_id: str,
 ) -> HTMLResponse:
     deps = _deps(request)
-    session = _session_row(deps, session_id)
+    with deps.request_connection() as conn:
+        session = _session_row(deps, session_id, conn)
     statement_text = str(session["statement_text"])
     preview_request = GenerationRequest(
         task="formalization",
@@ -549,122 +571,127 @@ def formalize_search(
     confirmed: str = Form(""),
 ) -> HTMLResponse:
     deps = _deps(request)
-    if confirmed not in {"on", "true", "1"}:
-        return _render_session_view(
-            request, deps, session_id, error="Confirmation is required to run proof search."
+    # S07/ADR-043: one connection spans the entire handler -- session lookup,
+    # formalization_deps, the provider call inside ProofSearchEngine.search(),
+    # persist_proof_search_result(), and the final re-read used to render the
+    # response are all one logical unit of work on one request-scoped connection.
+    with deps.request_connection() as conn:
+        if confirmed not in {"on", "true", "1"}:
+            return _render_session_view(
+                request, deps, session_id, conn,
+                error="Confirmation is required to run proof search.",
+            )
+
+        session_data = _session_row(deps, session_id, conn)
+        status = str(session_data["status"])
+        if status not in {"STATEMENT_GENERATED", "STATEMENT_ELABORATED"}:
+            return _render_session_view(
+                request,
+                deps,
+                session_id,
+                conn,
+                error=(
+                    f"Proof search requires STATEMENT_GENERATED or STATEMENT_ELABORATED; "
+                    f"session is {status}."
+                ),
+            )
+
+        gen = session_data.get("generated_statement")
+        if not isinstance(gen, dict) or not gen.get("lean_source"):
+            return _render_session_view(
+                request, deps, session_id, conn, error="No Lean statement generated to search."
+            )
+        lean_source = str(gen["lean_source"])
+
+        session = _get_session_or_raise(deps, session_id, conn)
+
+        collection = str(session["collection"]) if session["collection"] is not None else None
+        form_deps = deps.formalization_deps(conn=conn, collection=collection)
+
+        project_dir = form_deps.config.formalization.lean_project_dir
+        if project_dir is None:
+            return _render_session_view(
+                request,
+                deps,
+                session_id,
+                conn,
+                error="LeanProjectNotConfigured: lean_project_dir must point to a pinned Lake project",
+            )
+
+        from paper_rag.formalization.sandbox import resolve_toolchain_id
+
+        try:
+            toolchain_id = (
+                str(session["toolchain_id"])
+                if session["toolchain_id"]
+                else resolve_toolchain_id(project_dir)
+            )
+        except PaperRagError as exc:
+            return _render_session_view(request, deps, session_id, conn, error=str(exc))
+
+        compiler = deps.lean_compiler()
+        decision = form_deps.engine.decide("formalization", form_deps.collection)
+        model_id = decision.chain[0]
+        provider = form_deps.provider_factory()
+
+        from paper_rag.formalization.search import ProofSearchEngine
+
+        form_cfg = form_deps.config.formalization
+        engine = ProofSearchEngine(
+            compiler=compiler,
+            provider=provider,
+            model_id=model_id,
+            toolchain_id=toolchain_id,
+            max_depth=4,
+            timeout_s=form_cfg.elab_timeout_s,
+            memory_cap_gb=form_cfg.memory_cap_gb,
+            form_deps=form_deps,
         )
 
-    session_data = _session_row(deps, session_id)
-    status = str(session_data["status"])
-    if status not in {"STATEMENT_GENERATED", "STATEMENT_ELABORATED"}:
-        return _render_session_view(
-            request,
-            deps,
+        result = engine.search(
+            session_id=session_id,
+            initial_code=lean_source,
+            statement_text=str(session["statement_text"]),
+        )
+
+        goals_closed, _job_id, persist_error = persist_proof_search_result(
             session_id,
-            error=(
-                f"Proof search requires STATEMENT_GENERATED or STATEMENT_ELABORATED; "
-                f"session is {status}."
-            ),
+            deps=form_deps,
+            toolchain_id=toolchain_id,
+            result=result,
         )
 
-    gen = session_data.get("generated_statement")
-    if not isinstance(gen, dict) or not gen.get("lean_source"):
-        return _render_session_view(
-            request, deps, session_id, error="No Lean statement generated to search."
-        )
-    lean_source = str(gen["lean_source"])
+        # Honest PR-5 label: compiler-validated candidate (full verification is a later PR).
+        search_status = "GOALS_CLOSED" if goals_closed else "SEARCH_INCOMPLETE"
+        error_msg = None
+        if not goals_closed:
+            error_msg = persist_error or result.error_message or "Could not close proof"
 
-    connection = deps.database.connect()
-    sessions = FormalizationSessionsRepo(connection)
-    session = sessions.get(session_id)
-    if session is None:
-        raise FormalizationError(f"formalization session not found: {session_id}")
-
-    collection = str(session["collection"]) if session["collection"] is not None else None
-    form_deps = deps.formalization_deps(collection=collection)
-
-    project_dir = form_deps.config.formalization.lean_project_dir
-    if project_dir is None:
-        return _render_session_view(
+        updated_data = _session_row(deps, session_id, conn)
+        templates = request.app.state.templates
+        return templates.TemplateResponse(
             request,
-            deps,
-            session_id,
-            error="LeanProjectNotConfigured: lean_project_dir must point to a pinned Lake project",
+            "formalize_session.html",
+            {
+                "title": f"paper-rag · Formalize · {session_id[:8]}",
+                "session": updated_data,
+                "just_started": False,
+                "search_result": result,
+                "search_status": search_status,
+                "goals_closed": goals_closed,
+                "error": error_msg,
+            },
         )
-
-    from paper_rag.formalization.sandbox import resolve_toolchain_id
-
-    try:
-        toolchain_id = (
-            str(session["toolchain_id"])
-            if session["toolchain_id"]
-            else resolve_toolchain_id(project_dir)
-        )
-    except PaperRagError as exc:
-        return _render_session_view(request, deps, session_id, error=str(exc))
-
-    compiler = deps.lean_compiler()
-    decision = form_deps.engine.decide("formalization", form_deps.collection)
-    model_id = decision.chain[0]
-    provider = form_deps.provider_factory()
-
-    from paper_rag.formalization.search import ProofSearchEngine
-
-    form_cfg = form_deps.config.formalization
-    engine = ProofSearchEngine(
-        compiler=compiler,
-        provider=provider,
-        model_id=model_id,
-        toolchain_id=toolchain_id,
-        max_depth=4,
-        timeout_s=form_cfg.elab_timeout_s,
-        memory_cap_gb=form_cfg.memory_cap_gb,
-        form_deps=form_deps,
-    )
-
-    result = engine.search(
-        session_id=session_id,
-        initial_code=lean_source,
-        statement_text=str(session["statement_text"]),
-    )
-
-    goals_closed, _job_id, persist_error = persist_proof_search_result(
-        session_id,
-        deps=form_deps,
-        toolchain_id=toolchain_id,
-        result=result,
-    )
-
-    # Honest PR-5 label: compiler-validated candidate (full verification is a later PR).
-    search_status = "GOALS_CLOSED" if goals_closed else "SEARCH_INCOMPLETE"
-    error_msg = None
-    if not goals_closed:
-        error_msg = persist_error or result.error_message or "Could not close proof"
-
-    updated_data = _session_row(deps, session_id)
-    templates = request.app.state.templates
-    return templates.TemplateResponse(
-        request,
-        "formalize_session.html",
-        {
-            "title": f"paper-rag · Formalize · {session_id[:8]}",
-            "session": updated_data,
-            "just_started": False,
-            "search_result": result,
-            "search_status": search_status,
-            "goals_closed": goals_closed,
-            "error": error_msg,
-        },
-    )
 
 
 def _render_session_view(
     request: Request,
     deps: GuiDeps,
     session_id: str,
+    conn: sqlite3.Connection,
     error: str | None = None,
 ) -> HTMLResponse:
-    session_data = _session_row(deps, session_id)
+    session_data = _session_row(deps, session_id, conn)
     templates = request.app.state.templates
     return templates.TemplateResponse(
         request,

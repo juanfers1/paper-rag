@@ -11,6 +11,7 @@ defend against a stale form.
 
 from __future__ import annotations
 
+import sqlite3
 from typing import Literal
 
 from fastapi import APIRouter, Form, Request
@@ -61,12 +62,13 @@ def _parse_form(question: str, mode: str, collection: str, allow_private: str) -
     )
 
 
-def _validate_collection(deps: GuiDeps, form: AskForm) -> None:
+def _validate_collection(deps: GuiDeps, form: AskForm, conn: sqlite3.Connection) -> None:
     assert_collection_accessible(
         form.collection,
         config=deps.config,
-        repo=deps.collections_repo(),
+        repo=deps.collections_repo(conn),
         allow_private=form.allow_private,
+        project_id=deps.project_id,
     )
 
 
@@ -113,7 +115,8 @@ def ask_preview(
     if not form.question:
         return _render_form_error(request, deps, form, "Question is required.")
     try:
-        _validate_collection(deps, form)
+        with deps.request_connection() as conn:
+            _validate_collection(deps, form, conn)
     except ConfigError as exc:
         return _render_form_error(request, deps, form, str(exc))
 
@@ -160,9 +163,10 @@ def ask_confirm(
     if confirmed not in {"on", "true", "1"}:
         return _render_form_error(request, deps, form, "Confirmation is required to proceed.")
     try:
-        _validate_collection(deps, form)
-        ask_deps = deps.ask_deps(collection=form.collection, mode=form.mode)
-        result = ask(form.question, deps=ask_deps)
+        with deps.request_connection() as conn:
+            _validate_collection(deps, form, conn)
+            ask_deps = deps.ask_deps(conn=conn, collection=form.collection, mode=form.mode)
+            result = ask(form.question, deps=ask_deps)
     except PaperRagError as exc:
         return _render_form_error(request, deps, form, str(exc))
 

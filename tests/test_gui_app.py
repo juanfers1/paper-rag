@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 from pathlib import Path
 
 import pytest
@@ -28,7 +29,6 @@ from paper_rag.providers.retry import RetryPolicy
 from paper_rag.retrieval import (
     STATEMENTS_COLLECTION,
     TECHNIQUE_CARDS_COLLECTION,
-    ChunkFtsIndex,
     EmbeddingIndex,
 )
 
@@ -122,20 +122,21 @@ paths:
     )
     config = AppConfig.load(config_path, env={})
 
-    database = Database(tmp_path / "data.sqlite3", check_same_thread=False)
+    database = Database(tmp_path / "data.sqlite3")
     database.migrate()
-    connection = database.connect()
-    ids = ensure_bootstrap(connection, config)
+    with database.connection() as bootstrap_conn:
+        ids = ensure_bootstrap(bootstrap_conn, config)
     project_id = str(ids["project_id"])
 
     embedder = DeterministicHashEmbedder()
-    store = VectorStore(tmp_path / "chroma", embedder, fts=ChunkFtsIndex(connection))
+    store = VectorStore(tmp_path / "chroma", embedder)
     statements_index = EmbeddingIndex(tmp_path / "chroma", embedder, STATEMENTS_COLLECTION)
     cards_index = EmbeddingIndex(tmp_path / "chroma", embedder, TECHNIQUE_CARDS_COLLECTION)
     engine = PolicyEngine(config)
 
-    def provider_factory(prompt_version: str, selected_config: AppConfig) -> ProviderRegistry:
-        conn = database.connect()
+    def provider_factory(
+        prompt_version: str, selected_config: AppConfig, conn: sqlite3.Connection
+    ) -> ProviderRegistry:
         return ProviderRegistry(
             selected_config,
             JobsRepo(conn),
@@ -393,19 +394,20 @@ paths:
 """
     )
     config = AppConfig.load(config_path, env={})
-    database = Database(tmp_path / "data_p.sqlite3", check_same_thread=False)
+    database = Database(tmp_path / "data_p.sqlite3")
     database.migrate()
-    connection = database.connect()
-    ids = ensure_bootstrap(connection, config)
+    with database.connection() as bootstrap_conn:
+        ids = ensure_bootstrap(bootstrap_conn, config)
     project_id = str(ids["project_id"])
     embedder = DeterministicHashEmbedder()
-    store = VectorStore(tmp_path / "chroma_p", embedder, fts=ChunkFtsIndex(connection))
+    store = VectorStore(tmp_path / "chroma_p", embedder)
     statements_index = EmbeddingIndex(tmp_path / "chroma_p", embedder, STATEMENTS_COLLECTION)
     cards_index = EmbeddingIndex(tmp_path / "chroma_p", embedder, TECHNIQUE_CARDS_COLLECTION)
     engine = PolicyEngine(config)
 
-    def provider_factory(prompt_version: str, selected_config: AppConfig) -> ProviderRegistry:
-        conn = database.connect()
+    def provider_factory(
+        prompt_version: str, selected_config: AppConfig, conn: sqlite3.Connection
+    ) -> ProviderRegistry:
         return ProviderRegistry(
             selected_config,
             JobsRepo(conn),
@@ -542,7 +544,9 @@ def test_socratic_guard_violation_renders_refusal(tmp_path: Path) -> None:
     units = ProofUnitsRepo(connection)
     cards = TechniqueCardsRepo(connection)
     document_id = SourceDocumentsRepo(connection).upsert(
-        collection_id=deps.collections_repo().get_by_name("public-papers")["id"],
+        collection_id=deps.collections_repo(connection).get_by_project_and_name(
+            deps.project_id, "public-papers"
+        )["id"],
         external_id="paper-1",
         title="Finite Structures",
         content_hash="c" * 64,
@@ -690,19 +694,20 @@ paths:
 """
     )
     config = AppConfig.load(config_path, env={})
-    database = Database(tmp_path / "data_f.sqlite3", check_same_thread=False)
+    database = Database(tmp_path / "data_f.sqlite3")
     database.migrate()
-    connection = database.connect()
-    ids = ensure_bootstrap(connection, config)
+    with database.connection() as bootstrap_conn:
+        ids = ensure_bootstrap(bootstrap_conn, config)
     project_id = str(ids["project_id"])
     embedder = DeterministicHashEmbedder()
-    store = VectorStore(tmp_path / "chroma_f", embedder, fts=ChunkFtsIndex(connection))
+    store = VectorStore(tmp_path / "chroma_f", embedder)
     statements_index = EmbeddingIndex(tmp_path / "chroma_f", embedder, STATEMENTS_COLLECTION)
     cards_index = EmbeddingIndex(tmp_path / "chroma_f", embedder, TECHNIQUE_CARDS_COLLECTION)
     engine = PolicyEngine(config)
 
-    def provider_factory(prompt_version: str, selected_config: AppConfig) -> ProviderRegistry:
-        conn = database.connect()
+    def provider_factory(
+        prompt_version: str, selected_config: AppConfig, conn: sqlite3.Connection
+    ) -> ProviderRegistry:
         return ProviderRegistry(
             selected_config,
             JobsRepo(conn),

@@ -1,17 +1,19 @@
-"""GuiDeps: long-lived dependencies for the thin web GUI (ADR-036, ADR-040).
+"""GuiDeps: long-lived dependencies for the thin web GUI (ADR-036, ADR-040, ADR-043).
 
 Mirrors the wiring in ``cli.py::Runtime`` without reimplementing it. Holds the expensive
 objects (database, embedder-backed store, embedding indices, policy engine, project id)
-and builds per-request ``AskDeps`` / ``SocraticDeps`` / ``FormalizationDeps`` with fresh
-connections. The GUI never imports provider clients or ``subprocess``; the provider
-factory and the Lean compiler are constructed via the public re-exports in
-``paper_rag.providers`` / ``paper_rag.formalization``.
+and builds per-request ``AskDeps`` / ``SocraticDeps`` / ``FormalizationDeps`` from a
+connection the *caller* supplies (S07/ADR-043: request- or unit-of-work-scoped, opened via
+``request_connection()``, never a shared process-lifetime singleton). The GUI never
+imports provider clients or ``subprocess``; the provider factory and the Lean compiler are
+constructed via the public re-exports in ``paper_rag.providers`` / ``paper_rag.formalization``.
 """
 
 from __future__ import annotations
 
+import contextlib
 import sqlite3
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from typing import Literal
 
@@ -48,17 +50,18 @@ from paper_rag.retrieval import (
 )
 from paper_rag.socratic import HINT_PROMPT_VERSION, SocraticDeps
 
-# Provider factory seam: (prompt_version, config) -> ProviderRegistry. The config argument
-# lets a per-session override (e.g. a raised Socratic cost cap) flow into the registry the
-# same way ``runtime.registry(prompt_version=..., config=...)`` does in the CLI.
-ProviderFactory = Callable[[str, AppConfig], ProviderRegistry]
+# Provider factory seam: (prompt_version, config, conn) -> ProviderRegistry. S07/ADR-043:
+# the connection is now an explicit third argument -- the caller's request-scoped
+# connection -- instead of the factory reaching into a shared, process-lifetime one.
+ProviderFactory = Callable[[str, AppConfig, sqlite3.Connection], ProviderRegistry]
 
 AskMode = Literal["baseline", "fusion"]
 
 
 @dataclass(frozen=True)
 class GuiDeps:
-    """Long-lived GUI dependencies; per-request deps are built on demand."""
+    """Long-lived GUI dependencies; per-request deps are built on demand from a
+    caller-supplied, request-scoped connection (S07/ADR-043)."""
 
     config: AppConfig
     engine: PolicyEngine
@@ -69,8 +72,14 @@ class GuiDeps:
     cards_index: EmbeddingIndex
     project_id: str
 
-    def _connection(self) -> sqlite3.Connection:
-        return self.database.connect()
+    @contextlib.contextmanager
+    def request_connection(self) -> Iterator[sqlite3.Connection]:
+        """One connection for the lifetime of a single HTTP request or explicit unit
+        of work (ADR-043). Thin delegate to ``Database.connection()``: opens a fresh,
+        independent connection and closes it deterministically on every exit path --
+        normal return, any raised exception, and cancellation."""
+        with self.database.connection() as conn:
+            yield conn
 
     def _fusion_deps(self, conn: sqlite3.Connection, *, top_k: int | None = None) -> FusionDeps:
         proof_units = ProofUnitsRepo(conn)
@@ -110,12 +119,12 @@ class GuiDeps:
     def ask_deps(
         self,
         *,
+        conn: sqlite3.Connection,
         collection: str | None,
         mode: AskMode,
         top_k: int | None = None,
         prompt_version: str = "ask-v1",
     ) -> AskDeps:
-        conn = self._connection()
         fusion = self._fusion_deps(conn, top_k=top_k) if mode == "fusion" else None
         return AskDeps(
             store=self.store,
@@ -125,7 +134,7 @@ class GuiDeps:
             collection=collection,
             mode=mode,
             fusion=fusion,
-            provider_factory=lambda: self.provider_factory(prompt_version, self.config),
+            provider_factory=lambda: self.provider_factory(prompt_version, self.config, conn),
             jobs=JobsRepo(conn),
             project_id=self.project_id,
             prompt_version=prompt_version,
@@ -134,6 +143,7 @@ class GuiDeps:
     def socratic_deps(
         self,
         *,
+        conn: sqlite3.Connection,
         collection: str | None,
         max_cost_per_session_usd: float | None = None,
     ) -> SocraticDeps:
@@ -146,11 +156,12 @@ class GuiDeps:
             collection = None
         if collection is not None and collection not in selected_config.collections:
             raise ConfigError(f"unknown configured collection '{collection}'")
-        conn = self._connection()
         return SocraticDeps(
             config=selected_config,
             engine=PolicyEngine(selected_config),
-            provider_factory=lambda: self.provider_factory(HINT_PROMPT_VERSION, selected_config),
+            provider_factory=lambda: self.provider_factory(
+                HINT_PROMPT_VERSION, selected_config, conn
+            ),
             fusion=self._fusion_deps(conn),
             jobs=JobsRepo(conn),
             sessions=SocraticSessionsRepo(conn),
@@ -164,6 +175,7 @@ class GuiDeps:
     def formalization_deps(
         self,
         *,
+        conn: sqlite3.Connection,
         collection: str | None,
     ) -> FormalizationDeps:
         selected_config = self._formalization_config()
@@ -171,11 +183,12 @@ class GuiDeps:
             collection = None
         if collection is not None and collection not in selected_config.collections:
             raise ConfigError(f"unknown configured collection '{collection}'")
-        conn = self._connection()
         return FormalizationDeps(
             config=selected_config,
             engine=PolicyEngine(selected_config),
-            provider_factory=lambda: self.provider_factory("formalization-v1", selected_config),
+            provider_factory=lambda: self.provider_factory(
+                "formalization-v1", selected_config, conn
+            ),
             jobs=JobsRepo(conn),
             sessions=FormalizationSessionsRepo(conn),
             compiler_runs=CompilerRunsRepo(conn),
@@ -183,8 +196,8 @@ class GuiDeps:
             collection=collection,
         )
 
-    def collections_repo(self) -> CollectionsRepo:
-        return CollectionsRepo(self._connection())
+    def collections_repo(self, conn: sqlite3.Connection) -> CollectionsRepo:
+        return CollectionsRepo(conn)
 
     def lean_compiler(self) -> LeanCompiler:
         # S01 containment: real Lean execution is disabled by default until

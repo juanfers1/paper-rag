@@ -70,9 +70,16 @@ class VectorStore:
             metadata={"hnsw:space": "cosine"},
         )
 
-    def add_chunks(self, chunks: list[Chunk]) -> AddReport:
+    def add_chunks(self, chunks: list[Chunk], *, fts: _FtsSink | None = None) -> AddReport:
+        """``fts`` overrides the constructor-bound sink for this call only (S07/ADR-043):
+        the GUI no longer binds a long-lived ``ChunkFtsIndex`` at construction time and
+        instead passes a request-scoped one per call. When ``fts`` is not given, the
+        constructor-bound sink (if any) is used, unchanged from before S07 -- the CLI's
+        naturally single-connection, single-invocation ``Runtime`` and existing tests
+        that bind ``fts=`` at construction keep working exactly as before."""
         if not chunks:
             return AddReport(requested=0, added=0, existing=0)
+        sink = fts if fts is not None else self._fts
         ids = [chunk.id for chunk in chunks]
         existing = set(self._collection.get(ids=ids, include=[])["ids"])
         new_chunks = [chunk for chunk in chunks if chunk.id not in existing]
@@ -100,8 +107,8 @@ class VectorStore:
             )
             # ADR-018: the lexical index is fed in the same call that adds to
             # Chroma (delete-then-insert keyed by chunk_id inside the sink).
-            if self._fts is not None:
-                self._fts.upsert_chunks(new_chunks)
+            if sink is not None:
+                sink.upsert_chunks(new_chunks)
         return AddReport(
             requested=len(chunks),
             added=len(new_chunks),

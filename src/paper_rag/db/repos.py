@@ -671,6 +671,17 @@ class SocraticSessionsRepo:
             (session_id,),
         ).fetchone()
 
+    def get_for_project(self, session_id: str, project_id: str) -> sqlite3.Row | None:
+        """Narrow, project-scoped lookup (S07/ADR-043, same pattern as S03/ADR-042's
+        ``CollectionsRepo.get_by_project_and_name``). Unlike ``get``, this can never
+        return a session belonging to a *different* project: a guessed/forged foreign
+        session id must fail closed as "not found," not silently resolve. GUI detail
+        and mutation routes must use this, never the unscoped ``get``."""
+        return self._conn.execute(
+            "SELECT * FROM socratic_sessions WHERE id=? AND project_id=?",
+            (session_id, project_id),
+        ).fetchone()
+
     def list_all(self, *, project_id: str | None = None) -> list[sqlite3.Row]:
         if project_id is None:
             return list(
@@ -826,6 +837,17 @@ class FormalizationSessionsRepo:
         return self._conn.execute(
             "SELECT * FROM formalization_sessions WHERE id=?",
             (session_id,),
+        ).fetchone()
+
+    def get_for_project(self, session_id: str, project_id: str) -> sqlite3.Row | None:
+        """Narrow, project-scoped lookup (S07/ADR-043, same pattern as S03/ADR-042's
+        ``CollectionsRepo.get_by_project_and_name``). Unlike ``get``, this can never
+        return a session belonging to a *different* project: a guessed/forged foreign
+        session id must fail closed as "not found," not silently resolve. GUI detail
+        and mutation routes must use this, never the unscoped ``get``."""
+        return self._conn.execute(
+            "SELECT * FROM formalization_sessions WHERE id=? AND project_id=?",
+            (session_id, project_id),
         ).fetchone()
 
     def list_all(self, *, project_id: str | None = None) -> list[sqlite3.Row]:

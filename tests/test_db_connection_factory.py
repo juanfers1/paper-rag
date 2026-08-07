@@ -150,47 +150,44 @@ def test_a_write_transaction_that_raises_rolls_back_without_touching_other_conne
     tmp_path: Path, config: AppConfig
 ) -> None:
     """Rollback isolation: two independent unit-of-work connections to the same file.
-    One inserts then raises (rollback); the other's independent commit must survive
-    untouched -- the fix's whole point, and the direct opposite of the entanglement
-    proven above against today's shared singleton."""
+    One holds a still-open transaction (multiple statements, not yet committed) and
+    then raises (rollback of everything in *that* transaction); the other's
+    independently committed write on a different connection must survive untouched --
+    the fix's whole point, and the direct opposite of the entanglement proven above
+    against today's shared singleton. (Using raw SQL rather than a repo method here
+    deliberately: repo methods like ``JobsRepo.get_or_create`` commit their own
+    ``with self._conn:`` block internally, so they are not a multi-statement
+    in-progress transaction by the time a caller further up might raise.)"""
     database = Database(tmp_path / "t.sqlite3")
     database.migrate()
     with database.connection() as boot_conn:
         ids = ensure_bootstrap(boot_conn, config)
     project_id = str(ids["project_id"])
 
-    with pytest.raises(RuntimeError):
-        with database.connection() as conn_a:
-            JobsRepo(conn_a).get_or_create(
-                project_id=project_id,
-                task_name="t",
-                idempotency_key="job-a",
-                requested_model_id=None,
-                prompt_version="v1",
-                config_hash="h" * 64,
-                input_content_hash="i" * 64,
-            )
-            raise RuntimeError("request A's own logic fails after its own insert")
-
-    with database.connection() as conn_b:
-        JobsRepo(conn_b).get_or_create(
-            project_id=project_id,
-            task_name="t",
-            idempotency_key="job-b",
-            requested_model_id=None,
-            prompt_version="v1",
-            config_hash="h" * 64,
-            input_content_hash="i" * 64,
+    def _insert_job(conn: sqlite3.Connection, key: str) -> None:
+        conn.execute(
+            "INSERT INTO jobs (id, project_id, task_name, idempotency_key, "
+            "prompt_version, config_hash, input_content_hash) "
+            "VALUES (?, ?, 't', ?, 'v1', ?, ?)",
+            (key, project_id, key, "h" * 64, "i" * 64),
         )
 
+    with pytest.raises(RuntimeError):
+        with database.connection() as conn_a:
+            _insert_job(conn_a, "job-a-1")
+            _insert_job(conn_a, "job-a-2")
+            raise RuntimeError("request A's own logic fails mid-transaction")
+
+    with database.connection() as conn_b:
+        with conn_b:
+            _insert_job(conn_b, "job-b")
+
     with database.connection() as verify:
-        rows = {
-            row["idempotency_key"]
-            for row in verify.execute("SELECT idempotency_key FROM jobs")
-        }
+        rows = {row["idempotency_key"] for row in verify.execute("SELECT idempotency_key FROM jobs")}
     assert rows == {"job-b"}, (
-        "job-a's own insert should have rolled back (its own transaction failed); "
-        "job-b, committed on an independent connection, must survive untouched"
+        "job-a-1/job-a-2 (still-open, never-committed transaction on connection A) "
+        "should have rolled back entirely on connection close after the raise; "
+        f"job-b, committed on independent connection B, must survive untouched (found {rows!r})"
     )
 
 

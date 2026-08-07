@@ -11,10 +11,19 @@ POST /socratic/{id}/unblock     — mark_unblocked() (no provider call; no previ
 
 The N1–N4 guard (ADR-026) is preserved byte-identical; the GUI only renders its output.
 Guard-violation turns show the refusal and the violated checks.
+
+S07/ADR-043: every handler that touches SQLite opens exactly one request-scoped
+connection via ``deps.request_connection()`` -- spanning a leading read that decides
+which collection/session a subsequent write applies to, the write itself, and any
+trailing re-read used to render the response -- and threads it explicitly through
+``_session_row``/``_validate_collection``/``deps.socratic_deps``. Every session lookup
+by id uses ``SocraticSessionsRepo.get_for_project`` (never the unscoped ``get``), so a
+guessed/forged cross-project session id fails closed as "not found."
 """
 
 from __future__ import annotations
 
+import sqlite3
 from typing import cast
 
 from fastapi import APIRouter, Form, Request
@@ -69,12 +78,15 @@ def _parse_start_form(
     )
 
 
-def _validate_collection(deps: GuiDeps, collection: str | None, allow_private: bool) -> None:
+def _validate_collection(
+    deps: GuiDeps, collection: str | None, allow_private: bool, conn: sqlite3.Connection
+) -> None:
     assert_collection_accessible(
         collection,
         config=deps.config,
-        repo=deps.collections_repo(),
+        repo=deps.collections_repo(conn),
         allow_private=allow_private,
+        project_id=deps.project_id,
     )
 
 
@@ -92,16 +104,25 @@ def _preview_request(form: SocraticStartForm) -> GenerationRequest:
     )
 
 
-def _session_row(deps: GuiDeps, session_id: str) -> dict[str, object]:
-    connection = deps.database.connect()
-    session = SocraticSessionsRepo(connection).get(session_id)
+def _get_session_or_raise(
+    deps: GuiDeps, session_id: str, conn: sqlite3.Connection
+) -> sqlite3.Row:
+    """Project-scoped session lookup (S07/ADR-043): a session id from a different
+    project fails closed exactly like a nonexistent one -- ``get_for_project``, never
+    the unscoped ``get``."""
+    session = SocraticSessionsRepo(conn).get_for_project(session_id, deps.project_id)
     if session is None:
         raise SocraticError(f"Socratic session not found: {session_id}")
+    return session
+
+
+def _session_row(deps: GuiDeps, session_id: str, conn: sqlite3.Connection) -> dict[str, object]:
+    session = _get_session_or_raise(deps, session_id, conn)
     turns = list_hint_turns(
         session_id,
-        sessions=SocraticSessionsRepo(connection),
-        turns=SocraticTurnsRepo(connection),
-        jobs=JobsRepo(connection),
+        sessions=SocraticSessionsRepo(conn),
+        turns=SocraticTurnsRepo(conn),
+        jobs=JobsRepo(conn),
     )
     return {
         "session_id": session_id,
@@ -130,20 +151,20 @@ def _session_row(deps: GuiDeps, session_id: str) -> dict[str, object]:
 @router.get("/socratic", response_class=HTMLResponse, include_in_schema=False)
 def socratic_list(request: Request) -> HTMLResponse:
     deps = _deps(request)
-    connection = deps.database.connect()
-    rows = SocraticSessionsRepo(connection).list_all(project_id=deps.project_id)
-    turns_repo = SocraticTurnsRepo(connection)
-    sessions = [
-        {
-            "id": str(row["id"]),
-            "status": str(row["status"]),
-            "statement": str(row["statement"]),
-            "collection": str(row["collection"] or "default"),
-            "turns": len(turns_repo.list_for_session(str(row["id"]))),
-            "unlock": f"N{row['unlock_level']}" if row["unlock_level"] is not None else "—",
-        }
-        for row in rows
-    ]
+    with deps.request_connection() as connection:
+        rows = SocraticSessionsRepo(connection).list_all(project_id=deps.project_id)
+        turns_repo = SocraticTurnsRepo(connection)
+        sessions = [
+            {
+                "id": str(row["id"]),
+                "status": str(row["status"]),
+                "statement": str(row["statement"]),
+                "collection": str(row["collection"] or "default"),
+                "turns": len(turns_repo.list_for_session(str(row["id"]))),
+                "unlock": f"N{row['unlock_level']}" if row["unlock_level"] is not None else "—",
+            }
+            for row in rows
+        ]
     templates = request.app.state.templates
     return templates.TemplateResponse(
         request,
@@ -181,7 +202,8 @@ def socratic_start_preview(
     if not form.statement:
         return _render_start_error(request, deps, form, "Statement is required.")
     try:
-        _validate_collection(deps, form.collection, form.allow_private)
+        with deps.request_connection() as conn:
+            _validate_collection(deps, form.collection, form.allow_private, conn)
     except ConfigError as exc:
         return _render_start_error(request, deps, form, str(exc))
 
@@ -231,13 +253,14 @@ def socratic_start_confirm(
     if confirmed not in {"on", "true", "1"}:
         return _render_start_error(request, deps, form, "Confirmation is required to proceed.")
     try:
-        _validate_collection(deps, form.collection, form.allow_private)
-        socratic_deps = deps.socratic_deps(collection=form.collection)
-        started = start_session(form.statement, form.progress, deps=socratic_deps)
+        with deps.request_connection() as conn:
+            _validate_collection(deps, form.collection, form.allow_private, conn)
+            socratic_deps = deps.socratic_deps(conn=conn, collection=form.collection)
+            started = start_session(form.statement, form.progress, deps=socratic_deps)
+            session = _session_row(deps, started.session_id, conn)
     except PaperRagError as exc:
         return _render_start_error(request, deps, form, str(exc))
 
-    session = _session_row(deps, started.session_id)
     session["grounded"] = started.grounded
     session["gate_reason"] = started.gate.reason
     templates = request.app.state.templates
@@ -255,7 +278,8 @@ def socratic_start_confirm(
 @router.get("/socratic/{session_id}", response_class=HTMLResponse, include_in_schema=False)
 def socratic_session(request: Request, session_id: str) -> HTMLResponse:
     deps = _deps(request)
-    session = _session_row(deps, session_id)
+    with deps.request_connection() as conn:
+        session = _session_row(deps, session_id, conn)
     templates = request.app.state.templates
     return templates.TemplateResponse(
         request,
@@ -277,7 +301,8 @@ def socratic_hint_preview(
     confirmed: str = Form(""),
 ) -> HTMLResponse:
     deps = _deps(request)
-    session = _session_row(deps, session_id)
+    with deps.request_connection() as conn:
+        session = _session_row(deps, session_id, conn)
     # Build a representative request for the next level
     turns = cast(list[dict[str, object]], session["turns"])
     next_level = max((int(str(t["level"]).removeprefix("N")) for t in turns), default=0) + 1
@@ -328,7 +353,8 @@ def socratic_hint_confirm(
 ) -> HTMLResponse:
     deps = _deps(request)
     if confirmed not in {"on", "true", "1"}:
-        session = _session_row(deps, session_id)
+        with deps.request_connection() as conn:
+            session = _session_row(deps, session_id, conn)
         templates = request.app.state.templates
         return templates.TemplateResponse(
             request,
@@ -341,20 +367,19 @@ def socratic_hint_confirm(
             },
         )
     try:
-        session_row = deps.database.connect()
-        socratic_sessions = SocraticSessionsRepo(session_row)
-        socratic_session = socratic_sessions.get(session_id)
-        if socratic_session is None:
-            raise SocraticError(f"Socratic session not found: {session_id}")
-        collection = (
-            str(socratic_session["collection"])
-            if socratic_session["collection"] is not None
-            else None
-        )
-        socratic_deps = deps.socratic_deps(collection=collection)
-        request_hint(session_id, deps=socratic_deps)
+        with deps.request_connection() as conn:
+            socratic_session_row = _get_session_or_raise(deps, session_id, conn)
+            collection = (
+                str(socratic_session_row["collection"])
+                if socratic_session_row["collection"] is not None
+                else None
+            )
+            socratic_deps = deps.socratic_deps(conn=conn, collection=collection)
+            request_hint(session_id, deps=socratic_deps)
+            session_data = _session_row(deps, session_id, conn)
     except PaperRagError as exc:
-        session_data = _session_row(deps, session_id)
+        with deps.request_connection() as conn:
+            session_data = _session_row(deps, session_id, conn)
         templates = request.app.state.templates
         return templates.TemplateResponse(
             request,
@@ -366,7 +391,6 @@ def socratic_hint_confirm(
                 "error": str(exc),
             },
         )
-    session_data = _session_row(deps, session_id)
     templates = request.app.state.templates
     return templates.TemplateResponse(
         request,
@@ -389,16 +413,15 @@ def socratic_unblock(
     deps = _deps(request)
     try:
         parsed_level = _parse_level(level)
-        session_row = deps.database.connect()
-        socratic_sessions = SocraticSessionsRepo(session_row)
-        session = socratic_sessions.get(session_id)
-        if session is None:
-            raise SocraticError(f"Socratic session not found: {session_id}")
-        collection = str(session["collection"]) if session["collection"] is not None else None
-        socratic_deps = deps.socratic_deps(collection=collection)
-        mark_unblocked(session_id, parsed_level, deps=socratic_deps, note=note.strip() or None)
+        with deps.request_connection() as conn:
+            session = _get_session_or_raise(deps, session_id, conn)
+            collection = str(session["collection"]) if session["collection"] is not None else None
+            socratic_deps = deps.socratic_deps(conn=conn, collection=collection)
+            mark_unblocked(session_id, parsed_level, deps=socratic_deps, note=note.strip() or None)
+            session_data = _session_row(deps, session_id, conn)
     except PaperRagError as exc:
-        session_data = _session_row(deps, session_id)
+        with deps.request_connection() as conn:
+            session_data = _session_row(deps, session_id, conn)
         templates = request.app.state.templates
         return templates.TemplateResponse(
             request,
@@ -410,7 +433,6 @@ def socratic_unblock(
                 "error": str(exc),
             },
         )
-    session_data = _session_row(deps, session_id)
     templates = request.app.state.templates
     return templates.TemplateResponse(
         request,
