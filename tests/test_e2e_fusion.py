@@ -338,6 +338,7 @@ def real_fusion_environment(tmp_path: Path):  # type: ignore[no-untyped-def]
         cards=cards,
         statements_index=statement_index,
         cards_index=card_index,
+        source_documents=documents,
     )
     sync_statement_index(deps=sync_deps)
     sync_technique_index(deps=sync_deps)
