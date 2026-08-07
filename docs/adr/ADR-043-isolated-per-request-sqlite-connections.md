@@ -18,9 +18,17 @@ specifically so that FastAPI's worker threads (`starlette.concurrency.run_in_thr
 share this one connection object across concurrent requests. This is the "shared SQLite
 transaction corruption" finding the forensic audit named
 (`docs/plans/forensic-remediation-roadmap.md:149`) and independently confirmed
-(`docs/work/engineer-trace.md:441`): concurrent requests sharing one connection object can race on
-its transaction state, and no `busy_timeout` was configured anywhere in the codebase, so lock
-contention surfaced as an immediate `sqlite3.OperationalError` instead of a bounded wait.
+(`docs/work/engineer-trace.md:441`): concurrent requests sharing one connection object share its
+implicit-transaction bookkeeping too, so an error and rollback triggered by one logical request's
+own code can roll back a *different* concurrent request's already-issued, unrelated write, even
+though that second request's own code never raised anything (reproduced deterministically,
+without threads, in `tests/test_db_connection_factory.py::test_shared_singleton_connection_lets_an_unrelated_insert_be_rolled_back_by_someone_elses_failure`).
+Separately, `busy_timeout` was never configured *explicitly* anywhere in the codebase; this is
+currently masked by `sqlite3.connect()`'s own `timeout=5.0` default (equivalent to `PRAGMA
+busy_timeout=5000`), so lock contention is not in fact unbounded today -- but the guarantee is
+implicit and undocumented, not intentional, and this ADR makes it an explicit `PRAGMA` on every
+connection instead (an earlier draft of this ADR overstated this half of the defect as "no bound
+at all"; corrected here).
 
 `core/vectorstore.py::VectorStore` compounds the same defect one layer down: its optional
 `_FtsSink` (`ChunkFtsIndex`) is bound to a `sqlite3.Connection` at construction time, and
@@ -51,9 +59,11 @@ A SQLite connection's lifetime must match one of exactly two scopes, never a thi
 
 Every connection either scope produces is configured identically, in one place
 (`Database._configure`): `row_factory = sqlite3.Row`, `PRAGMA foreign_keys=ON`, `PRAGMA
-journal_mode=WAL`, `PRAGMA busy_timeout=<configured value, default 5000ms>`. `busy_timeout` did
-not exist anywhere in the codebase before this ADR; its absence is why lock contention surfaced as
-an immediate error instead of a bounded wait.
+journal_mode=WAL`, `PRAGMA busy_timeout=<configured value, default 5000ms>`. No call site set
+`busy_timeout` *explicitly* before this ADR; it was previously an accident of the driver's own
+`timeout=5.0` default rather than a codified guarantee -- this ADR makes it explicit and puts it
+in the one place every connection is built, so it cannot be silently dropped by a future call site
+that constructs a raw connection differently.
 
 `check_same_thread` reverts to its safe default (`True`) for the GUI's `Database` instance. Once
 every request owns a private connection touched only by the thread that opened it, there is no

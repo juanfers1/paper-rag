@@ -39,10 +39,14 @@ named in the roadmap's finding table (`docs/plans/forensic-remediation-roadmap.m
 SQLite transaction corruption") and independently confirmed at `docs/work/engineer-trace.md:441`.
 Two concrete consequences, both reproduced red-first before any fix:
 
-1. **No `busy_timeout` is set anywhere in the repository** (`grep -r busy_timeout` returns zero
-   matches before this card). Two threads that both start a write against the same shared
-   connection at once can raise `sqlite3.OperationalError: database is locked` immediately instead
-   of waiting a bounded interval, rather than serializing safely.
+1. **`busy_timeout` is never set explicitly** (`grep -r busy_timeout` returns zero matches before
+   this card). In practice this is currently masked by `sqlite3.connect()`'s own `timeout=5.0`
+   default (which internally applies the equivalent of `PRAGMA busy_timeout=5000`) -- so, corrected
+   from an earlier draft of this plan, lock contention is not in fact unbounded today. It is still
+   an *implicit, undocumented-in-this-codebase* guarantee: nothing stops a future call site from
+   passing `timeout=0` (or a driver/Python version change) and silently reintroducing immediate
+   `sqlite3.OperationalError: database is locked` failures. S07 makes `busy_timeout` an explicit
+   `PRAGMA` on every connection so the guarantee is intentional and tested, not accidental.
 2. **One request's rollback can affect another request's in-flight write.** Because every
    concurrent request shares the same `sqlite3.Connection` object (and therefore the same
    uncommitted transaction state across whichever thread happens to touch it), a `with conn:`
@@ -219,20 +223,33 @@ integrity_check` clean, `PRAGMA foreign_key_check` clean, and zero cross-project
 
 ## Validation environment (anticipated, same limitation as S03)
 
-This sandbox has no Python 3.12 (no root for `apt`; the network proxy blocks the GitHub
-release-asset host a standalone build would come from), and `cli.py`/`socratic/contracts.py`'s
-PEP 695 syntax blocks a further set of modules from being collected under the local Python 3.10
-sanity venv used for this card's local red/green evidence. Everything this card touches
-(`db/database.py`, `gui/*.py`, `core/vectorstore.py`, `db/repos.py`, and their tests) is
-Python-3.10-compatible and is run locally, red before each fix and green after. Required GitHub
-Actions CI on this PR's live head is the authoritative gate for anything not locally runnable, per
-roadmap rule 8.
+This sandbox has no Python 3.12 (no root for `apt`; `uv python install 3.12` fails -- the
+network proxy blocks the GitHub release-asset host a standalone build would come from), and
+`cli.py`/`socratic/contracts.py`'s PEP 695 syntax blocks a further set of modules from being
+collected under the local Python 3.10 sanity venv used for this card's local red/green evidence.
+Anything that imports `paper_rag.gui` (which imports `paper_rag.socratic`, which uses `type X = ...`
+PEP 695 syntax) cannot be collected locally, on `main` today, before this card touches anything --
+confirmed by running the existing, already-passing `tests/test_access.py` through the same sanity
+venv and getting the identical `SyntaxError` at collection time. This means the GUI-level red
+tests (`tests/test_gui_deps_connection_scope.py`, `tests/test_gui_concurrency_stress.py`,
+`tests/test_access_project_scope.py`, and the 64/64 merge-gate test) can only be run red-then-green
+against the required GitHub Actions CI (Python 3.12), per roadmap rule 8. The `Database`-level and
+repo-level tests that do not import `paper_rag.gui`
+(`tests/test_db_connection_factory.py`, `tests/test_db_project_scoped_lookups.py`,
+`tests/test_vectorstore_fts_override.py`) are Python-3.10-compatible and were run locally, red
+before each fix and green after, as direct evidence alongside the CI gate.
 
 ## Milestones
 
-1. **M1 -- Failing tests.** New `tests/test_gui_connection_isolation.py` reproducing the shared-
-   singleton corruption (concurrent barrier-synchronized writes against the *current* singleton
-   wiring) and the missing-`busy_timeout` gap, both red against the pre-fix `Database`/`GuiDeps`.
+1. **M1 -- Failing tests.** Six new files: `tests/test_db_connection_factory.py` (connection
+   factory lifecycle, rollback isolation, busy_timeout regression guard, plus a deterministic,
+   thread-free reproduction of the actual shared-singleton entanglement defect against *today's*
+   `Database.connect()`), `tests/test_db_project_scoped_lookups.py` (`get_for_project` cross-project
+   denial), `tests/test_vectorstore_fts_override.py` (per-call `fts` override), and three GUI-level
+   files gated on CI (`tests/test_gui_deps_connection_scope.py`, `tests/test_gui_concurrency_stress.py`
+   including the 64/64 merge-gate test, `tests/test_access_project_scope.py`) -- all red against the
+   pre-fix `Database`/`GuiDeps`/`gui/access.py` (confirmed locally where collectible; confirmed by
+   design plus the identical, pre-existing `test_access.py` collection failure where not).
 2. **M2 -- `Database` connection factory.** `new_connection()`/`connection()`/`_configure()`
    (PRAGMA + busy_timeout tests go green).
 3. **M3 -- `GuiDeps` + `gui/app.py` request-scoped wiring.** `ProviderFactory`/`*_deps`/
