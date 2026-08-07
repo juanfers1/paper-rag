@@ -20,6 +20,7 @@ import pytest
 
 from paper_rag.config import AppConfig
 from paper_rag.db import Database, FormalizationSessionsRepo, SocraticSessionsRepo, ensure_bootstrap
+from paper_rag.errors import ConfigError
 from paper_rag.gui import GuiDeps
 
 CFG = """
@@ -72,12 +73,24 @@ def _minimal_deps(database: Database, config: AppConfig, project_id: str) -> Gui
 def test_64_synchronized_concurrent_fake_requests_complete_without_corruption(
     tmp_path: Path, database: Database, config: AppConfig
 ) -> None:
+    """64 barrier-synchronized fake requests, all acquiring their own connection at
+    the same instant. 16 simulate an early-validation failure (e.g. an unknown
+    collection, raised before any repo write is reached -- the actual shape of every
+    real GUI handler in this repo: ``_validate_collection`` runs before
+    ``socratic_deps``/``formalization_deps`` are built) and write nothing; the other
+    48 perform a real two-repo write (socratic + formalization session) and succeed.
+    (Repo ``create`` methods commit their own internal ``with self._conn:`` block --
+    S07 does not change that -- so a *later* raise in the same request cannot roll an
+    already-committed repo write back; that is not the property under test here. What
+    S07 guarantees is connection isolation: one request's failure, or one request's
+    committed write, never touches a different concurrent request's connection.)
+    """
     with database.connection() as conn:
         (project_id,) = conn.execute("SELECT id FROM projects LIMIT 1").fetchone()
     deps = _minimal_deps(database, config, str(project_id))
 
     n = 64
-    n_failing = 16  # a chunk of the 64 deliberately fail mid-unit-of-work
+    n_failing = 16  # a chunk of the 64 fail before performing any write
     barrier = threading.Barrier(n)
     errors: list[BaseException] = []
     completed: list[int] = []
@@ -88,6 +101,8 @@ def test_64_synchronized_concurrent_fake_requests_complete_without_corruption(
         try:
             barrier.wait()  # all 64 begin their unit of work at the same instant
             with deps.request_connection() as conn:
+                if should_fail:
+                    raise ConfigError(f"fake request {i}: simulated early validation failure")
                 socratic = SocraticSessionsRepo(conn)
                 formalization = FormalizationSessionsRepo(conn)
                 session_id = socratic.create(
@@ -101,13 +116,11 @@ def test_64_synchronized_concurrent_fake_requests_complete_without_corruption(
                     statement_text=f"formalize-{i}",
                     session_id=f"formalization-{i}",
                 )
-                if should_fail:
-                    raise RuntimeError(f"fake request {i} fails mid-unit-of-work")
                 # read-your-own-write within the same unit of work
                 assert socratic.get(session_id) is not None
             with lock:
                 completed.append(i)
-        except RuntimeError:
+        except ConfigError:
             if not should_fail:
                 raise
         except BaseException as exc:  # noqa: BLE001
