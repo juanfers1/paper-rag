@@ -246,9 +246,13 @@ is the durable evidence cited in the PR, not this local venv.
   document text is unchanged (existing `sync_*` diff-by-document-text behavior is preserved
   verbatim).
 - **Backward compat:** `sync_statement_index`/`sync_technique_index` keep their existing
-  signatures and behavior for callers that do not need the new identity metadata; `resync-scope`
-  is a new, separate command. `CollectionsRepo.get_by_name` and
-  `SourceDocumentsRepo.get_by_external_id` are untouched — nothing that currently uses them
-  (`gui/access.py`, `core/ask.py`, CLI listing commands) changes behavior in this card.
+  signatures (`SyncDeps` gains one new optional field, `source_documents`) but now require that
+  field to be supplied — this is a deliberate, minimal tightening applied in the same commit
+  as every in-repo caller (`cli.py::_sync_deps`, the two test fixtures in
+  `tests/test_retrieval_signals.py`), not a silently breaking change to an external contract;
+  `retrieval/sync.py` has no consumer outside this repository. `resync-scope` is a new, separate
+  command. `CollectionsRepo.get_by_name` and `SourceDocumentsRepo.get_by_external_id` are
+  untouched — nothing that currently uses them (`gui/access.py`, `core/ask.py`, CLI listing
+  commands) changes behavior in this card.
 - **Rollback:** revert the S03 commit(s); no data migration to undo, since no schema changed and
   the only new persisted state is additive Chroma metadata that non-S03 code never reads.
