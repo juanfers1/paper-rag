@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -28,6 +29,7 @@ from paper_rag.retrieval import (
     StatementSignal,
     SyncDeps,
     TechniqueSignal,
+    card_document,
     escape_fts_query,
     rebuild_lexical_index,
     resync_derived_indexes,
@@ -471,6 +473,9 @@ class _FlakyIndex:
     def documents(self) -> dict[str, str]:
         return self._inner.documents()
 
+    def records(self) -> dict[str, tuple[str, dict]]:  # type: ignore[type-arg]
+        return self._inner.records()
+
     def upsert(self, items: list[tuple[str, str, dict]]) -> int:  # type: ignore[type-arg]
         for item in items:
             if self.applied >= self._fail_after:
@@ -554,6 +559,86 @@ def test_resync_derived_indexes_is_resumable_after_a_simulated_crash(tmp_path: P
     )
     resync_derived_indexes(deps=fresh_deps)
     assert set(fresh_index.documents()) == set(index.documents())
+
+
+@pytest.mark.security_regression
+def test_statement_index_upgrades_legacy_entries_missing_identity_metadata(
+    tmp_path: Path,
+) -> None:
+    """[P1] ``_classify`` used to diff only document text (``EmbeddingIndex.documents()``); a
+    legacy (pre-S03) index entry whose statement text is unchanged but whose metadata still
+    lacks ``source_document_id``/``paper_id`` was therefore reported as already-current and
+    never upserted. Both the dry-run report and the real resync must flag this as an update,
+    and the applied metadata must actually gain the new identity fields."""
+    units, index, deps, _, unit_ids = statement_env(tmp_path)
+    unit_id = unit_ids["category-theory.pdf"]
+    units.set_review(unit_id, status="validated", review_metadata={"reviewer": "owner"})
+    unit = units.get(unit_id)
+    assert unit is not None
+
+    # Simulate legacy (pre-S03) index state: text already correct, metadata missing identity.
+    index.upsert([(unit_id, str(unit["statement_text"]), {"paper_id": str(unit["paper_id"])})])
+    assert index.documents()[unit_id] == str(unit["statement_text"])  # text alone looks current
+
+    dry_run_deps = SyncDeps(
+        conn=deps.conn,
+        store=deps.store,
+        proof_units=deps.proof_units,
+        cards=TechniqueCardsRepo(deps.conn),
+        statements_index=index,
+        cards_index=EmbeddingIndex(
+            tmp_path / "cards-empty-dry", DeterministicHashEmbedder(), TECHNIQUE_CARDS_COLLECTION
+        ),
+        source_documents=deps.source_documents,
+    )
+    dry_run = scope_resync_report(deps=dry_run_deps)
+    assert dry_run.updated == 1  # not zero: metadata-only drift must still count as an update
+    assert index.records()[unit_id][1] == {"paper_id": str(unit["paper_id"])}  # dry run: no write
+
+    report = sync_statement_index(deps=deps)
+    assert report.updated == 1
+    _, metadata = index.records()[unit_id]
+    assert metadata["source_document_id"] == str(unit["source_document_id"])
+    assert metadata["paper_id"] == str(unit["paper_id"])
+
+    second = sync_statement_index(deps=deps)
+    assert (second.added, second.updated, second.removed) == (0, 0, 0)
+
+
+@pytest.mark.security_regression
+def test_technique_index_upgrades_legacy_entries_missing_identity_metadata(
+    tmp_path: Path,
+) -> None:
+    """[P1] Same defect as the statement-index case, for ``technique_cards_idx``: a legacy
+    card entry with unchanged document text but no ``paper_id``/``source_document_id`` metadata
+    must be classified and applied as an update, not silently treated as current."""
+    _, cards, cards_index, deps, unit_ids, card_ids = technique_env(tmp_path)
+    tdeps = technique_deps(deps, cards, cards_index)
+    card_id = card_ids["category-theory.pdf"]
+    card = cards.get(card_id)
+    assert card is not None
+    techniques = json.loads(card["techniques_json"])
+    document_text = card_document(techniques, str(card["summary"]))
+
+    # Legacy (pre-S03) index state: text already correct, metadata missing identity.
+    cards_index.upsert(
+        [(card_id, document_text, {"taxonomy_version": str(card["taxonomy_version"])})]
+    )
+    assert cards_index.documents()[card_id] == document_text
+
+    dry_run = scope_resync_report(deps=tdeps)
+    assert dry_run.updated == 1
+
+    report = sync_technique_index(deps=tdeps)
+    assert report.updated == 1
+    _, metadata = cards_index.records()[card_id]
+    assert metadata["paper_id"] == str(
+        deps.proof_units.get(unit_ids["category-theory.pdf"])["paper_id"]
+    )  # noqa: E501
+    assert "source_document_id" in metadata
+
+    second = sync_technique_index(deps=tdeps)
+    assert (second.added, second.updated, second.removed) == (0, 0, 0)
 
 
 @pytest.mark.security_regression
@@ -754,6 +839,17 @@ collections:
     assert docs[unit_b] == "Collection B different statement."
     assert docs[unit_a] != docs[unit_b]
 
+    # [P1] The text-only canary above cannot see a metadata leak: prove each unit's stored
+    # source_document_id/paper_id resolves to its own collection's source_documents row, not
+    # the other collection's, even though both share paper_id "dup".
+    records = statements_index.records()
+    _, meta_a = records[unit_a]
+    _, meta_b = records[unit_b]
+    assert meta_a["source_document_id"] == doc_a
+    assert meta_b["source_document_id"] == doc_b
+    assert meta_a["source_document_id"] != meta_b["source_document_id"]
+    assert meta_a["paper_id"] == meta_b["paper_id"] == "dup"
+
     scope_a = resolve_collection_scope(
         conn, project_id=ids["project_id"], collection_id=collection_a
     )
@@ -762,5 +858,6 @@ collections:
     )
     assert scope_a.allowed_paper_ids == frozenset({"dup"})
     assert scope_b.allowed_paper_ids == frozenset({"dup"})
-    # Each scope's own membership is correct; the derived-index text canary above proves the
-    # per-unit statement text itself never crossed between the two collections' proof units.
+    # Each scope's own membership is correct; the derived-index text and metadata canaries
+    # above prove neither the statement text nor the source_document_id ever crossed between
+    # the two collections' proof units.

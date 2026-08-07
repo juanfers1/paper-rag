@@ -218,12 +218,16 @@ def _classify(
     *,
     apply: bool,
 ) -> tuple[SyncReport, list[ScopeCandidate]]:
-    """Diff ``desired`` against the index's current documents; apply the diff iff ``apply``.
+    """Diff ``desired`` against the index's current (document, metadata) records; apply iff
+    ``apply``.
 
     Used for both the dry-run report (``apply=False``, no writes) and the real resync
-    (``apply=True``) so the two can never disagree about what "would happen".
+    (``apply=True``) so the two can never disagree about what "would happen". Compares full
+    records, not just document text (S03): a legacy entry whose text is unchanged but whose
+    metadata is missing the new ``source_document_id``/``paper_id`` identity fields must be
+    classified as an update, not silently treated as already-current.
     """
-    current = index.documents()
+    current = index.records()
     to_remove = sorted(set(current) - set(desired))
     to_upsert: list[tuple[str, str, dict[str, object]]] = []
     candidates: list[ScopeCandidate] = list(quarantined)
@@ -232,7 +236,7 @@ def _classify(
         if candidate_id not in current:
             to_upsert.append((candidate_id, document, metadata))
             candidates.append(ScopeCandidate(id=candidate_id, action="add"))
-        elif current[candidate_id] != document:
+        elif current[candidate_id] != (document, metadata):
             updated += 1
             to_upsert.append((candidate_id, document, metadata))
             candidates.append(ScopeCandidate(id=candidate_id, action="update"))
