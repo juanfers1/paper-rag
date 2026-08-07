@@ -1,8 +1,8 @@
 # S02B — Canonical paths and private local storage (per-card plan)
 
-Status: DRAFT — written 2026-08-01 in the Cowork sandbox against `main` = `cb55fe6`; code
-references verified by reading, not by running (see Verification constraint). Untracked until the
-owner opens the S02B branch.
+Status: IMPLEMENTED — merged through PR #16. A post-merge audit found two omitted runtime
+boundaries (Chroma directory creation and direct GUI startup); the narrow corrective follow-up
+adds executable regressions and routes both through the same S02B policy.
 
 ## Entry gate
 
@@ -168,5 +168,6 @@ occurs outside the explicit, dry-runnable `migrate-permissions`.
 Initial implementation evidence is recorded in T036–T037. Final current-head evidence after the
 second review is recorded in T038: 24/24 S02B tests and the complete 551-test frozen Python 3.12
 suite pass locally (3 documented skips), along with the named security/concurrency groups, mypy,
-Ruff, `pip check`, the macOS lock verification, and the advisory scan. Live-head GitHub checks
-remain the final merge gate.
+Ruff, `pip check`, the macOS lock verification, and the advisory scan. T040 records the post-merge
+audit and corrective evidence: 30/30 S02B tests and 557 collected frozen tests, with the same
+global gates green locally. Live-head GitHub checks remain the corrective PR's final merge gate.

@@ -10,6 +10,7 @@ import chromadb
 
 from paper_rag.core.embeddings import Embedder
 from paper_rag.core.models import AddReport, Chunk, Hit, PaperSummary
+from paper_rag.storage import ensure_private_dir
 
 
 class _PaperAccumulator(TypedDict):
@@ -58,8 +59,9 @@ class VectorStore:
         *,
         collection_name: str = "papers",
         fts: _FtsSink | None = None,
+        private_parent: bool = True,
     ):
-        path.mkdir(parents=True, exist_ok=True)
+        ensure_private_dir(path, private_parent=private_parent)
         self._embedder = embedder
         self._fts = fts
         self._client = chromadb.PersistentClient(path=str(path))

@@ -35,6 +35,7 @@ from markupsafe import Markup, escape
 from starlette.requests import Request as StarletteRequest
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from paper_rag import storage
 from paper_rag.config import AppConfig
 from paper_rag.core import Embedder, SentenceTransformerEmbedder, VectorStore
 from paper_rag.db import (
@@ -565,6 +566,16 @@ def _build_deps(
     if config.config_root is None:
         config.set_config_root(project_dir)
     resolved = config.resolved_paths
+    config_root = config.config_root
+    if config_root is None:  # defensive: set_config_root above establishes this invariant
+        raise ConfigError("configuration has no canonical config root")
+    dirs, files = storage.configured_app_owned_entries(config, config_root)
+    findings = storage.audit(dirs + files)
+    refusals = [finding.render() for finding in findings if finding.severity == "refuse"]
+    if refusals:
+        raise ConfigError("unsafe local storage: " + "; ".join(refusals))
+    for finding in findings:
+        logger.warning("storage warning: %s", finding.render())
     db_path = resolved.db
     chroma_path = resolved.chroma
     # check_same_thread=False: FastAPI serves requests in a worker thread. Safe under
@@ -582,9 +593,25 @@ def _build_deps(
     selected_embedder = (
         embedder if embedder is not None else _make_embedder(config.retrieval.embedder)
     )
-    store = VectorStore(chroma_path, selected_embedder, fts=ChunkFtsIndex(connection))
-    statements_index = EmbeddingIndex(chroma_path, selected_embedder, STATEMENTS_COLLECTION)
-    cards_index = EmbeddingIndex(chroma_path, selected_embedder, TECHNIQUE_CARDS_COLLECTION)
+    private_chroma_parent = not config.path_is_external("chroma")
+    store = VectorStore(
+        chroma_path,
+        selected_embedder,
+        fts=ChunkFtsIndex(connection),
+        private_parent=private_chroma_parent,
+    )
+    statements_index = EmbeddingIndex(
+        chroma_path,
+        selected_embedder,
+        STATEMENTS_COLLECTION,
+        private_parent=private_chroma_parent,
+    )
+    cards_index = EmbeddingIndex(
+        chroma_path,
+        selected_embedder,
+        TECHNIQUE_CARDS_COLLECTION,
+        private_parent=private_chroma_parent,
+    )
 
     engine = PolicyEngine(config)
 
