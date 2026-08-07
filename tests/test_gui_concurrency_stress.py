@@ -70,6 +70,7 @@ def _minimal_deps(database: Database, config: AppConfig, project_id: str) -> Gui
     )
 
 
+@pytest.mark.concurrency
 def test_64_synchronized_concurrent_fake_requests_complete_without_corruption(
     tmp_path: Path, database: Database, config: AppConfig
 ) -> None:
@@ -166,6 +167,7 @@ def test_64_synchronized_concurrent_fake_requests_complete_without_corruption(
         leak_probe.close()
 
 
+@pytest.mark.security_regression
 def test_cross_project_session_lookup_fails_closed_under_the_new_scoped_api(
     database: Database, config: AppConfig
 ) -> None:

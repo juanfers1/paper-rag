@@ -24,6 +24,8 @@ from paper_rag.db import CollectionsRepo, Database, ensure_bootstrap
 from paper_rag.errors import ConfigError
 from paper_rag.gui.access import assert_collection_accessible
 
+pytestmark = pytest.mark.security_regression
+
 
 def _config() -> AppConfig:
     return AppConfig.model_validate(

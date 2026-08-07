@@ -18,6 +18,8 @@ import pytest
 from paper_rag.config import AppConfig
 from paper_rag.db import Database, FormalizationSessionsRepo, SocraticSessionsRepo, ensure_bootstrap
 
+pytestmark = pytest.mark.security_regression
+
 CFG = """
 providers:
   local: {type: openai-compatible, base_url: http://localhost:8000/v1, requires_api_key: false}
