@@ -27,6 +27,10 @@ from paper_rag.config import AppConfig
 from paper_rag.db import CollectionsRepo, Database, ensure_bootstrap
 from paper_rag.errors import CollectionScopeError
 
+# Module-level marker: CollectionScope resolution is a required-CI security regression
+# (roadmap security-regressions group covers "collection/evidence/HTTP/upload/permissions").
+pytestmark = pytest.mark.security_regression
+
 CFG = """
 providers:
   local: {type: openai-compatible, base_url: http://localhost:8000/v1, requires_api_key: false}

@@ -556,6 +556,7 @@ def test_resync_derived_indexes_is_resumable_after_a_simulated_crash(tmp_path: P
     assert set(fresh_index.documents()) == set(index.documents())
 
 
+@pytest.mark.security_regression
 def test_statement_with_dangling_source_document_id_produces_zero_candidates(
     tmp_path: Path,
 ) -> None:
@@ -582,6 +583,7 @@ def test_statement_with_dangling_source_document_id_produces_zero_candidates(
     assert report.total == 0  # the dangling unit is quarantined, not indexed
 
 
+@pytest.mark.security_regression
 def test_statement_with_paper_id_mismatching_its_source_document_produces_zero_candidates(
     tmp_path: Path,
 ) -> None:
@@ -619,6 +621,7 @@ def test_statement_with_paper_id_mismatching_its_source_document_produces_zero_c
     assert bad_unit_id in quarantined_ids
 
 
+@pytest.mark.security_regression
 def test_resync_does_not_re_embed_the_main_paper_corpus(tmp_path: Path) -> None:
     units, cards, cards_index, deps, unit_ids, _ = technique_env(tmp_path)
     tdeps = technique_deps(deps, cards, cards_index)
@@ -640,6 +643,7 @@ def test_resync_does_not_re_embed_the_main_paper_corpus(tmp_path: Path) -> None:
     assert corpus_embedder.embed_documents_calls == 0
 
 
+@pytest.mark.security_regression
 def test_cross_scope_resync_canary_zero_leakage_between_collections(tmp_path: Path) -> None:
     """Two collections, same paper_id, different statement text: resync must never let one
     collection's proof-unit text end up attributed to the other's identity metadata."""
