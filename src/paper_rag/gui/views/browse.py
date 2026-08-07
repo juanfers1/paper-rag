@@ -215,15 +215,22 @@ def collections(
 def telemetry(request: Request) -> HTMLResponse:
     deps = _deps(request)
     with deps.request_connection() as connection:
+        # S07 fix (Sol PR #19 review point 2): project_id must reach the repo query
+        # itself -- render_*_report calls sessions.list_all(project_id=...), a scoped
+        # SQL WHERE, not a post-hoc filter over an unscoped read. Omitting this
+        # argument here is exactly the bug that let project B's sessions, hint text,
+        # and cost leak into project A's telemetry.
         socratic_report = render_socratic_report(
             sessions=SocraticSessionsRepo(connection),
             turns=SocraticTurnsRepo(connection),
             calls=ProviderCallsRepo(connection),
+            project_id=deps.project_id,
         )
         formalization_report = render_formalization_report(
             sessions=FormalizationSessionsRepo(connection),
             jobs=JobsRepo(connection),
             compiler_runs=CompilerRunsRepo(connection),
+            project_id=deps.project_id,
         )
     templates = request.app.state.templates
     return templates.TemplateResponse(

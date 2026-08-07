@@ -22,10 +22,19 @@ def render_socratic_report(
     sessions: SocraticSessionsRepo,
     turns: SocraticTurnsRepo,
     calls: ProviderCallsRepo,
+    project_id: str | None = None,
 ) -> str:
-    """Render persisted Socratic telemetry without tuning any policy."""
+    """Render persisted Socratic telemetry without tuning any policy.
 
-    session_rows = sessions.list_all()
+    ``project_id`` narrows the report to one project's sessions via a scoped SQL
+    query (S07 fix, Sol PR #19 review point 2): omitting it preserves the CLI's
+    existing whole-database view, but every GUI caller must pass its own
+    ``deps.project_id`` so another project's sessions, hint text, and cost never
+    reach the response -- the query itself must exclude foreign rows, not a
+    post-hoc filter over an unscoped read.
+    """
+
+    session_rows = sessions.list_all(project_id=project_id)
     turn_rows = turns.list_all_with_jobs()
     turns_by_session: dict[str, list] = defaultdict(list)
     for row in turn_rows:

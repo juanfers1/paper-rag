@@ -107,6 +107,60 @@ def test_connection_factory_configures_foreign_keys_wal_and_busy_timeout(
         assert busy_timeout > 0
 
 
+def test_new_connection_closes_the_opened_connection_if_configuration_raises(
+    tmp_path: Path,
+) -> None:
+    """S07 fix (Sol PR #19 review point 3): ``new_connection`` opens the file *then*
+    calls ``_configure`` (foreign_keys/WAL/busy_timeout PRAGMAs). If any PRAGMA
+    raises, ``new_connection`` itself raises before returning, so
+    ``Database.connection()``'s own ``try/finally`` never even starts -- the
+    already-opened ``sqlite3.Connection`` was leaked. Force a configuration failure
+    and prove the opened connection was closed (not merely abandoned) rather than
+    left open with no owner."""
+    database = Database(tmp_path / "t.sqlite3")
+    database.migrate()
+
+    opened: list[sqlite3.Connection] = []
+    real_connect = sqlite3.connect
+
+    def spying_connect(*args: object, **kwargs: object) -> sqlite3.Connection:
+        conn = real_connect(*args, **kwargs)  # type: ignore[arg-type]
+        opened.append(conn)
+        return conn
+
+    def failing_configure(conn: sqlite3.Connection) -> sqlite3.Connection:
+        conn.execute("PRAGMA foreign_keys=ON")
+        raise sqlite3.OperationalError("simulated PRAGMA failure during configuration")
+
+    monkeypatch_targets = (
+        (sqlite3, "connect", spying_connect),
+        (database, "_configure", failing_configure),
+    )
+    originals = [(obj, name, getattr(obj, name)) for obj, name, _ in monkeypatch_targets]
+    for obj, name, replacement in monkeypatch_targets:
+        setattr(obj, name, replacement)
+    try:
+        with pytest.raises(sqlite3.OperationalError):
+            database.new_connection()
+    finally:
+        for obj, name, original in originals:
+            setattr(obj, name, original)
+
+    assert len(opened) == 1, "expected exactly one sqlite3.connect() call"
+    leaked_conn = opened[0]
+    with pytest.raises(sqlite3.ProgrammingError):
+        leaked_conn.execute("SELECT 1")
+
+
+def test_negative_or_zero_busy_timeout_ms_is_rejected(tmp_path: Path) -> None:
+    """S07 fix (Sol PR #19 review point 3): validate ``busy_timeout_ms`` while this
+    boundary is being hardened, so a caller can never silently configure every
+    connection with a non-positive (no-op or invalid) busy timeout."""
+    for bad_value in (0, -1, -5000):
+        with pytest.raises(ValueError, match="busy_timeout_ms"):
+            Database(tmp_path / "t.sqlite3", busy_timeout_ms=bad_value)
+
+
 def test_connection_closes_deterministically_after_success(tmp_path: Path) -> None:
     database = Database(tmp_path / "t.sqlite3")
     database.migrate()

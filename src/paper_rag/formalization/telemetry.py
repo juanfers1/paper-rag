@@ -31,10 +31,19 @@ def render_formalization_report(
     sessions: FormalizationSessionsRepo,
     jobs: JobsRepo,
     compiler_runs: CompilerRunsRepo,
+    project_id: str | None = None,
 ) -> str:
-    """Render persisted PR-4 telemetry without changing prompts, policy, or state."""
+    """Render persisted PR-4 telemetry without changing prompts, policy, or state.
 
-    session_rows = sessions.list_all()
+    ``project_id`` narrows the report to one project's sessions via a scoped SQL
+    query (S07 fix, Sol PR #19 review point 2): omitting it preserves the CLI's
+    existing whole-database view, but every GUI caller must pass its own
+    ``deps.project_id`` so another project's sessions, statements, and cost never
+    reach the response -- the query itself must exclude foreign rows, not a
+    post-hoc filter over an unscoped read.
+    """
+
+    session_rows = sessions.list_all(project_id=project_id)
     session_ids = {str(row["id"]) for row in session_rows}
     jobs_by_session: dict[str, list[str]] = defaultdict(list)
     elaboration_attempts: set[str] = set()

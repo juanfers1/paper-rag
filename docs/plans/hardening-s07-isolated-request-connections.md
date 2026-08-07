@@ -239,6 +239,99 @@ repo-level tests that do not import `paper_rag.gui`
 `tests/test_vectorstore_fts_override.py`) are Python-3.10-compatible and were run locally, red
 before each fix and green after, as direct evidence alongside the CI gate.
 
+## Sol re-review round 1 -- three blockers fixed, corrective commits on the same branch
+
+Sol's first review of PR #19 (live head `96a6641`) requested changes on three points. All three
+are fixed on this branch with adversarial regressions; none change the S07 scope or the
+non-goals above.
+
+1. **[P1] The 64/64 merge gate did not exercise the roadmap-required scenarios.**
+   `tests/test_gui_concurrency_stress.py` launched 64 threads directly against two session
+   repositories, 16 of which raised via `ConfigError` before any write, so only 48 requests
+   actually wrote; none created a job, turn, provider-call, or went through a GUI route at all.
+   Fixed by rewriting the file to implement the three "Required tests" items literally:
+   `test_unique_key_race_has_exactly_one_constraint_winner_no_lock_errors` (two barrier-forced
+   writers race the `jobs` table's `(task_name, idempotency_key)` unique pair via raw SQL with a
+   barrier between each thread's SELECT and INSERT phases -- `JobsRepo.get_or_create` was not
+   usable here since its internal SELECT+INSERT has no barrier injection point -- one thread
+   commits, the other gets a clean `IntegrityError`, never `OperationalError`);
+   `test_64_parallel_fake_requests_through_testclient_preserve_all_evidence` (the real merge
+   gate: 64 barrier-synchronized `TestClient` requests split across real `/ask`, `/socratic/start`,
+   and `/formalize/start` routes with a fake, no-network provider -- all 64 reach their intended
+   success outcome, and every session/turn/job/provider-call row is asserted present afterward,
+   plus `PRAGMA integrity_check`/`foreign_key_check` and a connection-leak probe); and
+   `test_concurrent_rollback_and_commit_are_isolated_across_two_live_connections`, which replaces
+   the old sequential design (`tests/test_db_connection_factory.py`'s existing rollback test opened
+   and fully closed connection A before connection B was even opened) with two barriers: one
+   proves both connections are live before either has written anything, the second releases both
+   threads to attempt their finalizing write at the same synchronized instant. SQLite allows only
+   one writer at a time even in WAL mode, so the two writes still serialize at the engine level --
+   that is the DB's job, not evidence the test is sequential; what the test proves is that
+   connection A's exception-triggered rollback cannot erase or commit connection B's
+   independently-finalized write. All three were confirmed to hang or fail against a naive
+   first-draft implementation (the initial rollback-test draft deadlocked when a still-open write
+   transaction was held across a barrier the other thread needed to reach by writing) before
+   landing on the two-barrier, no-write-before-first-barrier design above.
+2. **[P1] `/telemetry` leaked sessions across projects.** `gui/views/browse.py`'s `telemetry()`
+   route built both reports without `project_id`, so `socratic/telemetry.py` and
+   `formalization/telemetry.py` called unscoped `sessions.list_all()` and every project's
+   session ids, hint/statement text, and cost appeared in every project's report. Fixed by
+   threading a `project_id: str | None = None` keyword through both `render_socratic_report` and
+   `render_formalization_report` into `sessions.list_all(project_id=...)` -- a scoped SQL `WHERE`,
+   not a post-hoc filter over an unscoped read, per Sol's explicit instruction. `project_id`
+   defaults to `None` so the CLI's existing whole-database report (`cli.py`'s `socratic_report`/
+   `formalize_report` commands, which have no per-project context) is unchanged; the GUI route now
+   passes `deps.project_id` explicitly. New route-level regression:
+   `tests/test_gui_telemetry_project_scope.py::test_telemetry_route_never_leaks_another_projects_sessions_text_or_cost`,
+   which seeds a canary Socratic and formalization session under a second project, renders
+   project A's real `/telemetry` response through `TestClient`, and asserts the project-B
+   session id, statement text, and distinctive cost value occur zero times in it (while
+   asserting project A's own data is present, so the check cannot pass merely because the report
+   came back empty). Confirmed red against the pre-fix route (the canary strings were present)
+   before the fix, green after.
+3. **[P2] A connection-configuration failure leaked the opened connection.**
+   `Database.new_connection()` opened the file via `sqlite3.connect()` and then called
+   `self._configure(conn)` (the foreign_keys/WAL/busy_timeout PRAGMAs) on the same line; if any
+   PRAGMA raised, `new_connection()` itself raised before returning, so `connection()`'s own
+   `try/finally` never started and the already-opened connection had no owner left to close it.
+   Fixed by wrapping the `_configure` call in `try/except BaseException: conn.close(); raise`, so
+   the connection is always closed before the original exception propagates. Also added
+   `busy_timeout_ms > 0` validation to `Database.__init__` while this boundary was being
+   hardened, per Sol's explicit suggestion. New regressions in `tests/test_db_connection_factory.py`:
+   `test_new_connection_closes_the_opened_connection_if_configuration_raises` (monkeypatches
+   `sqlite3.connect` to record the opened connection and `Database._configure` to raise after one
+   successful PRAGMA, then asserts the recorded connection raises `sqlite3.ProgrammingError` on
+   any further use) and `test_negative_or_zero_busy_timeout_ms_is_rejected`. Both confirmed red
+   against the pre-fix `database.py` (the leaked connection stayed usable; no `ValueError` was
+   raised for non-positive `busy_timeout_ms`), green after.
+
+All three fixes were verified genuinely red-first: each fix was reverted in isolation
+(`git stash`/manual revert of only the `src/` file, test changes kept) and the corresponding new
+test was confirmed to fail for the stated reason, then the fix was restored and the same test
+confirmed green.
+
+Local re-run on the corrective head (Python 3.10 sanity venv via the same temporary,
+never-committed `socratic/contracts.py` PEP-695-to-plain-alias local-verification patch
+documented in "Validation environment" above, reverted immediately after each run and verified
+byte-identical via `diff` before every commit): **528 passed, 2 skipped** across the
+genuinely-collectible local subset (the pre-existing `cli.py` PEP 695 collection blocker
+excludes the same files it always has -- unchanged from the original PR head, confirmed by an
+A/B diff against unmodified `main`), `ruff check .` clean, `ruff format --check` clean on every
+touched file, `mypy` clean on all 86 non-CLI source files, the `security_regression`
+marker group (128 selected, 127 passed, 1 skipped) and the `concurrency` marker group (15
+selected, 14 passed, 1 skipped) both green.
+
+The updated 64/64 merge gate claim: **all 64 of 64** barrier-synchronized fake Ask/Socratic/
+Formalization requests through real `TestClient` routes reach their intended success outcome --
+this supersedes the original PR's "48 of 64 wrote, 16 were expected pre-write refusals" framing,
+which Sol correctly identified as not the positive concurrency proof the roadmap requires.
+
+## Post-round-1 addendum to "Required tests"
+
+Items 1-3 above (unique-key race, TestClient-driven parallel-request evidence preservation,
+genuinely concurrent rollback/commit isolation) are now implemented as literally specified.
+Items 4-8 were already satisfied at the original PR head and are unchanged by this round.
+
 ## Milestones
 
 1. **M1 -- Failing tests.** Six new files: `tests/test_db_connection_factory.py` (connection

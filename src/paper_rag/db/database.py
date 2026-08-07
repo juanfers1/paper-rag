@@ -49,6 +49,8 @@ class Database:
         private_parent: bool = True,
         busy_timeout_ms: int = _DEFAULT_BUSY_TIMEOUT_MS,
     ):
+        if busy_timeout_ms <= 0:
+            raise ValueError(f"busy_timeout_ms must be a positive integer, got {busy_timeout_ms!r}")
         self.path = path
         self.migrations_dir = (
             migrations_dir if migrations_dir is not None else (_DEFAULT_MIGRATIONS_DIR)
@@ -81,10 +83,20 @@ class Database:
 
         Callers own the returned connection's lifecycle: close it deterministically
         themselves, or prefer :meth:`connection` which does this for you.
+
+        If configuration (any ``PRAGMA`` in ``_configure``) raises, the connection
+        that was already opened by ``sqlite3.connect`` must not leak: ``connection()``
+        never reaches its own ``try/finally`` in that case, because this method itself
+        raises before returning (S07 fix, Sol PR #19 review point 3). Close it here on
+        any configuration failure and re-raise the original error unchanged.
         """
         self._ensure_file()
         conn = sqlite3.connect(self.path, check_same_thread=self._check_same_thread)
-        return self._configure(conn)
+        try:
+            return self._configure(conn)
+        except BaseException:
+            conn.close()
+            raise
 
     @contextlib.contextmanager
     def connection(self) -> Iterator[sqlite3.Connection]:
