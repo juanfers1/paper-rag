@@ -104,9 +104,7 @@ def _preview_request(form: SocraticStartForm) -> GenerationRequest:
     )
 
 
-def _get_session_or_raise(
-    deps: GuiDeps, session_id: str, conn: sqlite3.Connection
-) -> sqlite3.Row:
+def _get_session_or_raise(deps: GuiDeps, session_id: str, conn: sqlite3.Connection) -> sqlite3.Row:
     """Project-scoped session lookup (S07/ADR-043): a session id from a different
     project fails closed exactly like a nonexistent one -- ``get_for_project``, never
     the unscoped ``get``."""

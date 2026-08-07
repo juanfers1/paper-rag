@@ -48,7 +48,7 @@ def config(tmp_path: Path) -> AppConfig:
     return AppConfig.load(p, env={})
 
 
-def test_shared_singleton_connection_lets_an_unrelated_insert_be_rolled_back_by_someone_elses_failure(
+def test_shared_singleton_connection_lets_unrelated_insert_be_rolled_back_by_failure(
     tmp_path: Path,
 ) -> None:
     """The actual, empirically-verified defect: today's ``GuiDeps._connection()``
@@ -183,7 +183,9 @@ def test_a_write_transaction_that_raises_rolls_back_without_touching_other_conne
             _insert_job(conn_b, "job-b")
 
     with database.connection() as verify:
-        rows = {row["idempotency_key"] for row in verify.execute("SELECT idempotency_key FROM jobs")}
+        rows = {
+            row["idempotency_key"] for row in verify.execute("SELECT idempotency_key FROM jobs")
+        }
     assert rows == {"job-b"}, (
         "job-a-1/job-a-2 (still-open, never-committed transaction on connection A) "
         "should have rolled back entirely on connection close after the raise; "

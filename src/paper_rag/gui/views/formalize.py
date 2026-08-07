@@ -100,9 +100,7 @@ def _preview_request(form: FormalizeStartForm) -> GenerationRequest:
     )
 
 
-def _get_session_or_raise(
-    deps: GuiDeps, session_id: str, conn: sqlite3.Connection
-) -> sqlite3.Row:
+def _get_session_or_raise(deps: GuiDeps, session_id: str, conn: sqlite3.Connection) -> sqlite3.Row:
     """Project-scoped session lookup (S07/ADR-043): a session id from a different
     project fails closed exactly like a nonexistent one -- ``get_for_project``, never
     the unscoped ``get``."""
@@ -578,7 +576,10 @@ def formalize_search(
     with deps.request_connection() as conn:
         if confirmed not in {"on", "true", "1"}:
             return _render_session_view(
-                request, deps, session_id, conn,
+                request,
+                deps,
+                session_id,
+                conn,
                 error="Confirmation is required to run proof search.",
             )
 
@@ -615,7 +616,9 @@ def formalize_search(
                 deps,
                 session_id,
                 conn,
-                error="LeanProjectNotConfigured: lean_project_dir must point to a pinned Lake project",
+                error=(
+                    "LeanProjectNotConfigured: lean_project_dir must point to a pinned Lake project"
+                ),
             )
 
         from paper_rag.formalization.sandbox import resolve_toolchain_id

@@ -15,8 +15,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from paper_rag.core import DeterministicHashEmbedder, VectorStore, chunk_paper, ingest_pdf
 from paper_rag.config import ChunkingConfig
+from paper_rag.core import DeterministicHashEmbedder, VectorStore, chunk_paper, ingest_pdf
 from paper_rag.db import Database
 from paper_rag.retrieval import ChunkFtsIndex
 

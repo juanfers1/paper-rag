@@ -179,8 +179,6 @@ def test_cross_project_session_lookup_fails_closed_under_the_new_scoped_api(
                 (other_project_id, user_id, "other-project"),
             )
         sessions = SocraticSessionsRepo(conn)
-        session_id = sessions.create(
-            project_id=str(project_id), statement="s", user_progress=""
-        )
+        session_id = sessions.create(project_id=str(project_id), statement="s", user_progress="")
         assert sessions.get_for_project(session_id, str(project_id)) is not None
         assert sessions.get_for_project(session_id, other_project_id) is None
