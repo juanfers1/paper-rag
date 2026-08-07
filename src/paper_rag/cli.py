@@ -92,12 +92,15 @@ from paper_rag.retrieval import (
     EmbeddingIndex,
     FusionDeps,
     LexicalSignal,
+    ScopeResyncReport,
     StatementSignal,
     SyncDeps,
     SyncReport,
     TechniqueSignal,
     rebuild_lexical_index,
     render_gate_calibration,
+    resync_derived_indexes,
+    scope_resync_report,
     sync_statement_index,
     sync_technique_index,
 )
@@ -501,6 +504,7 @@ def _sync_deps(runtime: Runtime) -> SyncDeps:
         cards=TechniqueCardsRepo(connection),
         statements_index=runtime.statements_index,
         cards_index=runtime.cards_index,
+        source_documents=SourceDocumentsRepo(connection),
     )
 
 
@@ -557,6 +561,37 @@ def index_sync_techniques(ctx: typer.Context) -> None:
         "techniques",
         sync_technique_index(deps=_sync_deps(_runtime(ctx))),
     )
+
+
+def _render_scope_resync_report(report: ScopeResyncReport) -> None:
+    console.print(
+        f"resync-scope: added={report.added} updated={report.updated} "
+        f"removed={report.removed} quarantined={report.quarantined} total={report.total}"
+    )
+    for candidate in report.candidates:
+        if candidate.action == "quarantine":
+            console.print(f"  quarantined {candidate.id}: {candidate.reason}")
+
+
+@index_app.command("resync-scope")
+@cli_errors
+def index_resync_scope(
+    ctx: typer.Context,
+    dry_run: bool = typer.Option(
+        False,
+        "--dry-run",
+        help="Print the compatibility report without writing to statements/technique_cards_idx.",
+    ),
+) -> None:
+    """Scoped, idempotent resync of the statements/technique_cards_idx derived indexes (S03).
+
+    Adds paper/source identity metadata and quarantines candidates whose identity does not
+    resolve against canonical source_documents rows. --dry-run never writes; running it before
+    a real resync produces the required compatibility report (ADR-042).
+    """
+    deps = _sync_deps(_runtime(ctx))
+    report = scope_resync_report(deps=deps) if dry_run else resync_derived_indexes(deps=deps)
+    _render_scope_resync_report(report)
 
 
 @app.command("ask")

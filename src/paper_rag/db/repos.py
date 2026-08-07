@@ -55,6 +55,28 @@ class CollectionsRepo:
             (name,),
         ).fetchone()
 
+    def get_by_id(self, collection_id: str) -> sqlite3.Row | None:
+        """Narrow lookup by primary key (ADR-042). Callers still verify ``project_id``
+        themselves: a row existing under a different project is not this caller's collection."""
+        return self._conn.execute(
+            "SELECT * FROM collections WHERE id=?",
+            (collection_id,),
+        ).fetchone()
+
+    def get_by_project_and_name(self, project_id: str, name: str) -> sqlite3.Row | None:
+        """Narrow, project-scoped lookup (ADR-042).
+
+        Unlike ``get_by_name``, this can never return a same-named collection that belongs to a
+        different project: ``UNIQUE(project_id, name)`` (migrations/0001_init.sql) guarantees at
+        most one row matches. Data-plane scope resolution must use this method, never
+        ``get_by_name``, which has no project filter and would silently pick an arbitrary
+        same-named collection across projects.
+        """
+        return self._conn.execute(
+            "SELECT * FROM collections WHERE project_id=? AND name=?",
+            (project_id, name),
+        ).fetchone()
+
 
 class SourceDocumentsRepo:
     def __init__(self, conn: sqlite3.Connection):
@@ -96,6 +118,40 @@ class SourceDocumentsRepo:
         return self._conn.execute(
             "SELECT * FROM source_documents WHERE external_id=?", (external_id,)
         ).fetchone()
+
+    def get_by_id(self, source_document_id: str) -> sqlite3.Row | None:
+        return self._conn.execute(
+            "SELECT * FROM source_documents WHERE id=?", (source_document_id,)
+        ).fetchone()
+
+    def get_by_collection_and_external_id(
+        self,
+        collection_id: str,
+        external_id: str,
+    ) -> sqlite3.Row | None:
+        """Narrow, collection-scoped lookup (ADR-042).
+
+        ``external_id`` (``paper_id``) is only unique *within* a collection
+        (``UNIQUE(collection_id, external_id)``, migrations/0001_init.sql): the same paper hash
+        can legitimately exist in two different collections with different title/metadata.
+        Citation hydration must use this method, never ``get_by_external_id``, which has no
+        collection filter and can attribute one collection's metadata to another's citation.
+        """
+        return self._conn.execute(
+            "SELECT * FROM source_documents WHERE collection_id=? AND external_id=?",
+            (collection_id, external_id),
+        ).fetchone()
+
+    def list_external_ids_for_collection(self, collection_id: str) -> frozenset[str]:
+        """Exact ``allowed_paper_ids`` for one collection (ADR-042): the canonical membership
+        set a ``CollectionScope`` is built from."""
+        return frozenset(
+            str(row["external_id"])
+            for row in self._conn.execute(
+                "SELECT external_id FROM source_documents WHERE collection_id=?",
+                (collection_id,),
+            )
+        )
 
     def list_all(self) -> list[sqlite3.Row]:
         return list(

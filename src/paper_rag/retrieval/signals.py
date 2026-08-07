@@ -190,6 +190,22 @@ class EmbeddingIndex:
             str(doc_id): document or "" for doc_id, document in zip(ids, documents, strict=True)
         }
 
+    def records(self) -> dict[str, tuple[str, dict[str, Any]]]:
+        """Every stored (document text, metadata) pair, keyed by id (S03).
+
+        Unlike ``documents()``, this also returns metadata, so a caller diffing desired vs.
+        current state can detect a metadata-only change (e.g. an added identity field) on a
+        document whose text is unchanged -- ``documents()`` alone cannot see that.
+        """
+        result = self._collection.get(include=["documents", "metadatas"])
+        ids = result.get("ids") or []
+        documents = result.get("documents") or []
+        metadatas = result.get("metadatas") or []
+        return {
+            str(doc_id): (document or "", dict(metadata or {}))
+            for doc_id, document, metadata in zip(ids, documents, metadatas, strict=True)
+        }
+
     def upsert(self, items: list[tuple[str, str, dict[str, Any]]]) -> int:
         """(id, document, metadata) rows; Chroma upsert is idempotent by id."""
         if not items:

@@ -9,6 +9,17 @@ class ConfigError(PaperRagError):
     """Invalid or unloadable configuration."""
 
 
+class CollectionScopeError(ConfigError):
+    """A ``CollectionScope`` could not be resolved (ADR-042).
+
+    Raised for a missing ``project_id``, an unknown or ambiguous collection selector, or a
+    ``collection_id`` that belongs to a different project than claimed. Deliberately does not
+    distinguish "does not exist" from "exists but not in this project" in its message, so it
+    cannot be used to enumerate collection identity across projects. Never raised in place of a
+    silent fallback to ``None``, ``"default"``, or any other implicit scope.
+    """
+
+
 class ProviderError(PaperRagError):
     """A provider call failed at the transport level.
 

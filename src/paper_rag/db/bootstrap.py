@@ -49,12 +49,18 @@ def ensure_bootstrap(conn: sqlite3.Connection, config: AppConfig) -> dict[str, s
                 "SELECT id FROM collections WHERE project_id=? AND name=?",
                 (project_id, name),
             ).fetchone()
+            # A truthy check here would collapse an explicit deny-all `[]` to SQL NULL
+            # (unrestricted) -- `[]` and unset/None are different policies (ADR-042):
+            # `is not None` preserves the distinction the config schema already makes
+            # (`CollectionConfig.allowed_models: list[str] | None = None`).
             allowed_models = (
-                json.dumps(ccfg.allowed_models) if ccfg and ccfg.allowed_models else None
+                json.dumps(ccfg.allowed_models)
+                if ccfg and ccfg.allowed_models is not None
+                else None
             )
             allowed_ret = (
                 json.dumps(ccfg.allowed_retention_classes)
-                if ccfg and ccfg.allowed_retention_classes
+                if ccfg and ccfg.allowed_retention_classes is not None
                 else None
             )
             visibility = ccfg.visibility if ccfg else "private"
