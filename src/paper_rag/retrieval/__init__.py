@@ -25,9 +25,13 @@ from paper_rag.retrieval.signals import (
     escape_fts_query,
 )
 from paper_rag.retrieval.sync import (
+    ScopeCandidate,
+    ScopeResyncReport,
     SyncDeps,
     SyncReport,
     rebuild_lexical_index,
+    resync_derived_indexes,
+    scope_resync_report,
     sync_statement_index,
     sync_technique_index,
 )
@@ -59,6 +63,10 @@ __all__ = [
     "fused_retrieve",
     "normalize",
     "rebuild_lexical_index",
+    "resync_derived_indexes",
+    "ScopeCandidate",
+    "ScopeResyncReport",
+    "scope_resync_report",
     "sync_statement_index",
     "sync_technique_index",
     "rrf_fuse",
