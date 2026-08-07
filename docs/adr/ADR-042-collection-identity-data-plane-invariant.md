@@ -67,6 +67,15 @@ rules:
   `SourceDocumentsRepo.list_external_ids_for_collection`) — never the existing unscoped
   `get_by_name`/`get_by_external_id`, which are left in place, unmodified, for the call sites
   that still legitimately use them for listing/display (`gui/access.py`).
+- `CollectionScope` is immutable all the way down, not just at the top level: policy fields
+  (`allowed_models`, `allowed_retention_classes`) are `tuple[str, ...] | None`, and
+  `allowed_paper_ids` is a `frozenset`. `model_config(frozen=True)` alone only blocks
+  reassigning a field; it does not stop in-place mutation of a mutable value already stored in
+  one, so a `list`-typed policy field would let a caller widen a resolved authorization object
+  in memory after the fact. An explicit empty policy (`allowed_models: []`, deny every model) is
+  a distinct, meaningful value from an unset policy (`None`, unrestricted) and is preserved as
+  such end-to-end, from `db/bootstrap.py`'s config-to-DB serialization through
+  `resolve_collection_scope`'s DB-to-`CollectionScope` read.
 
 ### Provenance is not authorization
 

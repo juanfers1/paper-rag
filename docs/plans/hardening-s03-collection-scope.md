@@ -248,11 +248,72 @@ is the durable evidence cited in the PR, not this local venv.
 - **Backward compat:** `sync_statement_index`/`sync_technique_index` keep their existing
   signatures (`SyncDeps` gains one new optional field, `source_documents`) but now require that
   field to be supplied — this is a deliberate, minimal tightening applied in the same commit
-  as every in-repo caller (`cli.py::_sync_deps`, the two test fixtures in
-  `tests/test_retrieval_signals.py`), not a silently breaking change to an external contract;
-  `retrieval/sync.py` has no consumer outside this repository. `resync-scope` is a new, separate
-  command. `CollectionsRepo.get_by_name` and `SourceDocumentsRepo.get_by_external_id` are
-  untouched — nothing that currently uses them (`gui/access.py`, `core/ask.py`, CLI listing
-  commands) changes behavior in this card.
+  as every in-repo caller (`cli.py::_sync_deps` and every `SyncDeps(...)` construction in
+  `tests/test_retrieval_signals.py` and `tests/test_e2e_fusion.py`), not a silently breaking
+  change to an external contract; `retrieval/sync.py` has no consumer outside this repository.
+  `resync-scope` is a new, separate command. `CollectionsRepo.get_by_name` and
+  `SourceDocumentsRepo.get_by_external_id` are untouched — nothing that currently uses them
+  (`gui/access.py`, `core/ask.py`, CLI listing commands) changes behavior in this card.
 - **Rollback:** revert the S03 commit(s); no data migration to undo, since no schema changed and
   the only new persisted state is additive Chroma metadata that non-S03 code never reads.
+
+## Sol re-review round 1 — four blockers fixed, corrective commits on the same branch
+
+Sol's first review of PR #18 (live head `b914e33`) requested changes on four points. All four
+are fixed on this branch with adversarial regressions; none change the S03 scope, ADR-042, or
+the non-goals above.
+
+1. **[P1] Metadata-only resync reported as a no-op.** `_classify` diffed only
+   `EmbeddingIndex.documents()` (text), so a legacy entry with unchanged text but pre-S03
+   metadata (no `source_document_id`/`paper_id`) was classified as already-current and never
+   upserted — the exact compatibility guarantee this card exists to provide never actually ran
+   for un-migrated data. Fixed by adding `EmbeddingIndex.records()` (document *and* metadata per
+   id) and diffing `_classify` on the full `(document, metadata)` tuple, not text alone. A
+   consequence: a metadata-only upgrade now re-embeds that one record's own text via the
+   derived-index embedder (Chroma's upsert path has no metadata-only write), a one-time,
+   per-record cost during the compatibility resync — this is a different embedder instance from
+   the main corpus's, so `test_resync_does_not_re_embed_the_main_paper_corpus` still holds
+   (`corpus_embedder.embed_documents_calls == 0`). New regressions:
+   `test_statement_index_upgrades_legacy_entries_missing_identity_metadata`,
+   `test_technique_index_upgrades_legacy_entries_missing_identity_metadata` (both assert the
+   dry-run reports the update, the real run persists the metadata, and a second run is zero),
+   and the cross-scope canary now also asserts each unit's stored `source_document_id` resolves
+   to its own collection's row, never the other's.
+2. **[P1] Explicit deny-all policy (`[]`) silently became unrestricted (`None`).**
+   `db/bootstrap.py` serialized `allowed_models`/`allowed_retention_classes` with a truthy check
+   (`if ccfg.allowed_models else None`), collapsing an explicit `[]` (deny every model/class) to
+   SQL `NULL` (unrestricted) — the opposite of the configured policy. Fixed by checking
+   `is not None` instead of truthiness, matching the config schema's own
+   `list[str] | None = None` distinction. `collection_scope.py`'s read side needed the same
+   `is not None` tightening for symmetry, plus the type change in fix 4 below. New regression:
+   `test_bootstrap_preserves_explicit_empty_policy_as_deny_all_not_none` (asserts the DB column
+   is the literal string `"[]"`, not `NULL`, and that `resolve_collection_scope` returns an
+   empty tuple, not `None`, including across a second idempotent `ensure_bootstrap` run).
+3. **[P1] Current-head CI red: a `SyncDeps` caller was missed.**
+   `tests/test_e2e_fusion.py::real_fusion_environment` built `SyncDeps` without
+   `source_documents`, so `sync_statement_index`'s new required-deps check raised on the real
+   Python 3.12 CI run (uncollectable locally either way — see Validation environment). Fixed by
+   passing the fixture's existing `documents = SourceDocumentsRepo(conn)`. Grepped the whole
+   tree for every other `SyncDeps(` construction site to confirm no second miss (`cli.py`'s
+   `_sync_deps` and all `tests/test_retrieval_signals.py` sites already had it).
+4. **[P2] `CollectionScope` was only shallow-frozen.** `model_config(frozen=True)` blocks field
+   *reassignment*, not in-place mutation of a mutable value already stored in a field —
+   `allowed_models`/`allowed_retention_classes` were `list[str] | None`, so
+   `scope.allowed_models.append(...)` silently widened a resolved authorization object after the
+   fact. Fixed by changing both fields to `tuple[str, ...] | None`. New regressions:
+   `test_collection_scope_policy_fields_are_deeply_immutable` (asserts `.append`/`.clear` raise
+   `AttributeError`) and `test_collection_scope_coerces_list_input_to_tuple` (a caller passing a
+   plain list still gets a real tuple back).
+
+All four fixes were verified genuinely red-first against the pre-fix code: the four
+implementation files were reverted with `git apply -R` against a patch of only the `src/`
+changes (test changes kept), the seven new/modified regression tests were confirmed to fail for
+the reasons above, then the patch was re-applied and the same tests confirmed green.
+
+Local re-run on the corrective head (Python 3.10 sanity venv, same documented limitation as
+before — see Validation environment): **301 passed, 2 skipped** across the full local-capable
+suite (up from 233 at the original PR head, reflecting both the broader local-capable file set
+identified this round and the new regressions), `ruff check .` clean, `ruff format --check`
+clean on every touched file, `mypy` clean on all touched non-CLI source files, the
+`security_regression`-marked subset (47 selected, 46 passed, 1 skipped) and the
+`concurrency`-marked subset (2 selected, 1 passed, 1 skipped) both green.
