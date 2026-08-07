@@ -1,0 +1,248 @@
+# Hardening card S07 — Give each request an isolated SQLite connection
+
+**Card:** S07 from `docs/plans/forensic-remediation-roadmap.md` (Block B, lines 547-581).
+**Directive:** PR #18 (S03) is Sol-approved and owner-merged into `main` at `5a7cc4a`; required CI
+on that head is `completed/success` (1/1 checks). This branch is cut from that exact commit.
+**Branch:** `fix/s07-isolated-request-connections`, off latest green `main` (`5a7cc4a`).
+**Scope authority:** this per-card plan refines interfaces only; the umbrella roadmap card (S07
+entry, roadmap lines 547-581) is the outcome/scope authority and may not be expanded here.
+
+## Entry gate
+
+- S03 (PR #18) Sol-approved and owner-merged; live-head CI `1/1` verified on GitHub before
+  branching (merge commit `5a7cc4a`, "Verified", checks `1/1`).
+- Branched from that exact `origin/main` tip, not a cached/stale local ref (`git fetch origin
+  main` confirmed `origin/main == 5a7cc4a` before `git checkout -B`).
+- S07 depends only on S01 (merged, per the roadmap's dependency table, line 118) — no other
+  in-flight dependency.
+
+## Objective
+
+Remove the single, process-lifetime, cross-thread-shared SQLite connection the GUI currently
+serves every request through, and replace it with a connection factory that gives each HTTP
+request (or, for a single logically-atomic multi-repository write, one explicit unit of work) its
+own SQLite connection — opened with `foreign_keys=ON`, `journal_mode=WAL`, and a `busy_timeout`,
+and closed deterministically when the request/unit of work ends, on every exit path.
+
+## Why now — the defect this card closes
+
+`gui/app.py::_build_deps` constructs exactly one `Database(db_path, check_same_thread=False)`,
+calls `database.connect()` once at process startup, and stores the resulting single
+`sqlite3.Connection` inside the long-lived `GuiDeps` dataclass. Every GUI route handler —
+`browse.py`, `ask.py`, `socratic.py`, `formalize.py` — reaches this same connection object via
+`deps.database.connect()` (which returns the cached singleton, `db/database.py:41-54`) or via
+`GuiDeps._connection()`/`GuiDeps.*_deps()` (`gui/deps.py`, all of which call
+`self.database.connect()`). FastAPI serves concurrent requests across worker threads
+(`run_in_threadpool`); `check_same_thread=False` was set specifically to let those threads share
+this one connection object, which is exactly the shared-connection transaction-corruption pattern
+named in the roadmap's finding table (`docs/plans/forensic-remediation-roadmap.md:149`, "Shared
+SQLite transaction corruption") and independently confirmed at `docs/work/engineer-trace.md:441`.
+Two concrete consequences, both reproduced red-first before any fix:
+
+1. **No `busy_timeout` is set anywhere in the repository** (`grep -r busy_timeout` returns zero
+   matches before this card). Two threads that both start a write against the same shared
+   connection at once can raise `sqlite3.OperationalError: database is locked` immediately instead
+   of waiting a bounded interval, rather than serializing safely.
+2. **One request's rollback can affect another request's in-flight write.** Because every
+   concurrent request shares the same `sqlite3.Connection` object (and therefore the same
+   uncommitted transaction state across whichever thread happens to touch it), a `with conn:`
+   block failing and rolling back in one request's code path can roll back writes a *different*
+   concurrent request already issued on the same connection but had not yet reached its own
+   `with conn:` commit boundary.
+
+Separately, `VectorStore` (`core/vectorstore.py`) holds an optional `_FtsSink` (`ChunkFtsIndex`,
+`retrieval/signals.py`) bound to a `sqlite3.Connection` at construction time; `_build_deps` binds
+it to the same process-lifetime singleton (`gui/app.py`, `store = VectorStore(..., fts=
+ChunkFtsIndex(connection))`), so every future `store.add_chunks()` call across the process's
+lifetime writes lexical-index rows through that one long-lived connection too — the same defect,
+one layer down.
+
+Finally, GUI detail/mutation routes that look a project-owned row up by id alone —
+`SocraticSessionsRepo.get(session_id)`, `FormalizationSessionsRepo.get(session_id)`, and
+`gui/access.py::assert_collection_accessible`'s use of the unscoped
+`CollectionsRepo.get_by_name(name)` — never filter by `project_id`. `CollectionsRepo.get_by_name`
+already carries exactly this documented cross-project defect from S03/ADR-042 (`WHERE name=?
+ORDER BY created_at LIMIT 1`, no project filter); `gui/access.py` is the one caller ADR-042 did
+not yet close, since S03 was scoped to the collection-scope/retrieval data plane, not the GUI.
+
+## Design
+
+### `Database` (`db/database.py`)
+
+- New `busy_timeout_ms: int = 5000` constructor parameter.
+- New private `_configure(conn)` helper: sets `row_factory`, `PRAGMA foreign_keys=ON`, `PRAGMA
+  journal_mode=WAL`, `PRAGMA busy_timeout=<busy_timeout_ms>`. `connect()` (existing cached/shared
+  connection, used by CLI's `Runtime` and migrations) is refactored to call it — no behavior
+  change beyond gaining `busy_timeout`.
+- New `new_connection() -> sqlite3.Connection`: always opens and configures a brand-new
+  connection; never cached, never returned twice. This is the request/unit-of-work factory.
+- New `connection() -> contextmanager[sqlite3.Connection]`: opens via `new_connection()`, yields
+  it, and closes it in a `finally` block — closes on normal return, on any exception (including
+  `asyncio.CancelledError`, which is just another exception from the interpreter's perspective),
+  and therefore on cancellation.
+
+`connect()`/the cached singleton is **not removed** — `Runtime` (CLI) still uses it, correctly,
+because one CLI invocation is one process is one unit of work already; migrations and the
+CLI's own PRAGMA parity are the only remaining consumers. `database.migrate()` is unchanged.
+
+### `GuiDeps` (`gui/deps.py`)
+
+- `ProviderFactory` gains a third parameter: `Callable[[str, AppConfig, sqlite3.Connection],
+  ProviderRegistry]`. The two consuming dataclasses, `AskDeps.provider_factory` /
+  `SocraticDeps.provider_factory` / `FormalizationDeps.provider_factory` (in `core/`, `socratic/`,
+  `formalization/`), are **not** touched — they stay the existing zero-arg
+  `Callable[[], ProviderRegistry]`; `GuiDeps.ask_deps`/`socratic_deps`/`formalization_deps` close
+  over the caller-supplied request connection in a lambda, so no code outside `gui/` changes type.
+- `_connection()` is removed. `ask_deps`, `socratic_deps`, `formalization_deps`, `collections_repo`
+  each gain a required `conn: sqlite3.Connection` parameter, supplied by the route handler.
+- New `request_connection()` — thin delegate to `self.database.connection()` — is the one seam
+  GUI route handlers use to obtain their request's connection.
+
+### `_build_deps` (`gui/app.py`)
+
+- `Database(db_path, check_same_thread=True, ...)` — **not** `False` any more. Once every request
+  owns a private connection touched only by the one thread that opened it, `check_same_thread`'s
+  default protection is correct again and actively catches any future regression that tries to
+  share a connection across threads (it was disabled specifically to permit the pattern this card
+  removes).
+- Startup bootstrap uses `with database.connection() as conn: ids = ensure_bootstrap(conn,
+  config)` instead of the cached `database.connect()` — the GUI's request-serving path never calls
+  `Database.connect()` again after this change.
+- `store = VectorStore(chroma_path, selected_embedder, fts=None, ...)` — no connection bound at
+  construction; see `VectorStore.add_chunks` below for the replacement.
+- The `provider_factory` closure gains a `conn: sqlite3.Connection` parameter and uses it instead
+  of `database.connect()`.
+
+### `VectorStore.add_chunks` (`core/vectorstore.py`)
+
+- Gains an optional per-call `fts: _FtsSink | None = None` parameter: `sink = fts if fts is not
+  None else self._fts`. Existing callers that never pass `fts=` (CLI's `Runtime.store`, which
+  already binds a real, per-CLI-invocation connection — not the defect this card targets) are
+  unaffected. `browse.py::upload_paper` is updated to construct `ChunkFtsIndex(conn)` from its own
+  request connection and pass it explicitly, so no `VectorStore` ever holds a connection across
+  requests again.
+
+### `gui/access.py`
+
+- `assert_collection_accessible` gains a required `project_id: str` keyword parameter and calls
+  `repo.get_by_project_and_name(project_id, name)` (the narrow, project-scoped method S03/ADR-042
+  already added to `CollectionsRepo`) instead of the unscoped `get_by_name(name)`. The existing
+  `name is None or name == "default"` early return (ADR-037's picker convenience) is unchanged —
+  that is surface control, not the data-plane gap this card closes.
+
+### `db/repos.py`
+
+- New narrow methods, additive, mirroring the S03/ADR-042 pattern (existing unscoped methods are
+  left in place, unmodified, for callers that do not need project-scoping):
+  `SocraticSessionsRepo.get_for_project(session_id, project_id)` and
+  `FormalizationSessionsRepo.get_for_project(session_id, project_id)`, both
+  `WHERE id=? AND project_id=?`.
+
+### GUI route handlers (`gui/views/{browse,ask,socratic,formalize}.py`)
+
+Every route handler that touches SQLite opens exactly one connection via `with
+deps.request_connection() as conn:` and threads that same `conn` through every helper/`*_deps`
+call made for the rest of that handler's execution — including a read used only to decide which
+collection/session a subsequent write applies to, and any trailing re-read used to render the
+response after a mutation. This is what "one explicit unit-of-work connection" means operationally
+here: a whole logical GUI request (validate -> look up -> mutate -> re-read-for-render) shares one
+connection end to end, never a different one for the read than the write. Helpers gain an explicit
+`conn` parameter: `_validate_collection`, `_session_row` (socratic.py, formalize.py),
+`_render_session_view` (formalize.py). Purely config-driven helpers that never touch SQLite
+(`_picker_collections`, form parsing) are unchanged. Session/document lookups that resolve a
+project-owned row for a GUI detail/mutation route use the new `get_for_project` methods instead of
+the unscoped `get`; `browse.py`'s `default`-collection lookup uses
+`deps.collections_repo(conn).get_by_project_and_name(deps.project_id, "default")`.
+
+## Out of scope
+
+S04 (retrieval-path collection filtering), S08 (provider retry/deadline bounding), S09A/S09B
+(job leases, provider deduplication, stale-job restart semantics), Postgres or multi-user support,
+any GUI visual/UX change, any new migration or schema column (no schema changes at all — this card
+is connection-lifecycle only), and any change to `formalization/engine.py`'s or
+`socratic/engine.py`'s internal multi-write transaction bodies (they already receive one coherent
+connection through their `*Deps` dataclass; this card only changes *which* connection that is —
+request-scoped instead of the singleton — not how the engines use it).
+
+## Required tests (adversarial, red-first)
+
+1. Two threads, released by a `threading.Barrier`, both create a uniquely-constrained row (e.g. a
+   `technique_cards` row sharing a `(proof_unit_id, taxonomy_version)` unique pair) through
+   independent request-scoped connections; the DB constraint -- not connection corruption --
+   resolves the race (one succeeds, one gets `IntegrityError`, no `OperationalError`/hang).
+2. Parallel fake Ask/Socratic/Formalization "requests" (built directly against `GuiDeps`, driven
+   through `TestClient` with a `threading.Barrier` forcing synchronized starts) preserve every
+   foreign key and every row of evidence -- no missing job/session/turn rows after the stress run.
+3. One request's exception-triggered rollback cannot erase or commit a *different*, concurrently
+   in-flight request's write (two connections, two barriers: one path raises after a partial
+   write, the other commits; assert the committed row survives and the rolled-back row never
+   appears).
+4. `Database.connection()` closes the connection deterministically on normal return, on a raised
+   exception, and on a simulated cancellation (`asyncio.CancelledError` raised inside the `with`
+   block) -- verified by asserting the connection raises `sqlite3.ProgrammingError` on any
+   subsequent use after each of the three exit paths.
+5. Project A cannot read or mutate Project B's socratic session, formalization session, or
+   collection by guessing its id -- `get_for_project`/`get_by_project_and_name` return `None` across
+   the project boundary even though the row exists.
+6. Post-stress `PRAGMA integrity_check` returns `ok` and `PRAGMA foreign_key_check` returns no
+   rows against the same database file used by the concurrent-request stress test.
+7. `Database.new_connection()`/`connection()` configure `foreign_keys=ON`, `journal_mode=WAL`, and
+   the configured `busy_timeout` on every connection they hand out -- not only the cached
+   `connect()` one.
+8. `VectorStore.add_chunks(chunks, fts=...)` writes through the per-call sink, not any
+   constructor-bound one, and a `VectorStore` built with `fts=None` never raises when `add_chunks`
+   is called without an override (no sink, no-op FTS write, exactly like today's `fts=None`
+   behavior for callers that never wire lexical indexing).
+
+## Merge gate
+
+64/64 deterministic concurrent fake requests (barrier-synchronized, not sleep-timed) succeed with
+zero unexpected exceptions, zero lost committed rows, zero leaked connections, `PRAGMA
+integrity_check` clean, `PRAGMA foreign_key_check` clean, and zero cross-project reads/mutations.
+
+## Compatibility / migration / rollback
+
+- **Schema:** none. No migration; no new column, table, or index. Pure connection-lifecycle and
+  GUI-wiring change.
+- **Backward compat:** `GuiDeps.ask_deps`/`socratic_deps`/`formalization_deps`/`collections_repo`
+  gain a required `conn` parameter -- a breaking signature change, but every in-repo caller is
+  GUI route code updated in this same PR (`gui/views/*.py`) plus test fixtures in
+  `tests/test_gui_app.py` and `tests/test_s01_containment.py`; `GuiDeps` has no consumer outside
+  this repository. `Database.connect()`'s existing cached-singleton contract for CLI/`migrate()`
+  is unchanged. `VectorStore.add_chunks`'s new `fts` parameter is optional and additive; every
+  existing call site (CLI, tests that never pass `fts=`) keeps its current behavior unchanged.
+- **Rollback:** revert the commit(s); no data migration to undo, since no schema or persisted-data
+  shape changed -- only which connection object serves which request, and where PRAGMAs are set.
+- **ADR:** new `docs/adr/ADR-043-isolated-per-request-sqlite-connections.md`, superseding (not
+  editing) ADR-003's one-line connection-config claim, since ADR-003 is now materially incomplete
+  about connection lifecycle and PRAGMAs. ADR-003 itself is left unedited (append-only, rule 4).
+
+## Validation environment (anticipated, same limitation as S03)
+
+This sandbox has no Python 3.12 (no root for `apt`; the network proxy blocks the GitHub
+release-asset host a standalone build would come from), and `cli.py`/`socratic/contracts.py`'s
+PEP 695 syntax blocks a further set of modules from being collected under the local Python 3.10
+sanity venv used for this card's local red/green evidence. Everything this card touches
+(`db/database.py`, `gui/*.py`, `core/vectorstore.py`, `db/repos.py`, and their tests) is
+Python-3.10-compatible and is run locally, red before each fix and green after. Required GitHub
+Actions CI on this PR's live head is the authoritative gate for anything not locally runnable, per
+roadmap rule 8.
+
+## Milestones
+
+1. **M1 -- Failing tests.** New `tests/test_gui_connection_isolation.py` reproducing the shared-
+   singleton corruption (concurrent barrier-synchronized writes against the *current* singleton
+   wiring) and the missing-`busy_timeout` gap, both red against the pre-fix `Database`/`GuiDeps`.
+2. **M2 -- `Database` connection factory.** `new_connection()`/`connection()`/`_configure()`
+   (PRAGMA + busy_timeout tests go green).
+3. **M3 -- `GuiDeps` + `gui/app.py` request-scoped wiring.** `ProviderFactory`/`*_deps`/
+   `collections_repo` gain `conn`; `_build_deps` stops using the singleton; `VectorStore.add_chunks`
+   gains the per-call `fts` override.
+4. **M4 -- GUI route handlers.** Every `gui/views/*.py` route threads its own request connection;
+   `gui/access.py` and the two new `get_for_project` repo methods close the project-id gap.
+5. **M5 -- ADR-043.** Written alongside M2/M3 (the invariant is fixed before the code that
+   implements it is documented as final, not after the fact).
+6. **M6 -- Concurrency/adversarial suite + full local suite + PR.** 64/64 concurrent fake requests,
+   integrity/foreign-key checks, cross-project denial, connection-leak-recovery tests; full
+   pytest (local-capable subset) / ruff / format / mypy green; open one S07 PR for Sol review with
+   required GitHub Actions CI green on the live head. Claude does not merge.
