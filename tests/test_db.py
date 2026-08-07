@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from paper_rag.collection_scope import resolve_collection_scope
 from paper_rag.config import AppConfig
 from paper_rag.db import (
     CompilerRunsRepo,
@@ -197,6 +198,62 @@ def test_bootstrap_idempotent_and_syncs_collections(db: Database, config: AppCon
     by_name = {r["name"]: r for r in rows}
     assert "default" in by_name and "private-notes" in by_name
     assert json.loads(by_name["private-notes"]["allowed_retention_classes_json"]) == ["local-only"]
+
+
+@pytest.mark.security_regression
+def test_bootstrap_preserves_explicit_empty_policy_as_deny_all_not_none(
+    tmp_path: Path,
+) -> None:
+    """[P1, ADR-042] `allowed_models: []` / `allowed_retention_classes: []` are an explicit
+    deny-all policy, distinct from the unset/unrestricted `None` a collection gets when the
+    config declares no policy at all. A truthy check on the list before serializing it
+    (`if ccfg.allowed_models else None`) collapses the two: `ensure_bootstrap` must persist
+    `[]` as the JSON string `"[]"`, never SQL NULL, and `resolve_collection_scope` must resolve
+    it back to an empty tuple, never `None`."""
+    config_path = tmp_path / "config.yaml"
+    config_path.write_text(
+        """
+providers:
+  local: {type: openai-compatible, base_url: http://localhost:8000/v1, requires_api_key: false}
+models:
+  local/llama: {provider: local, retention_class: local-only}
+tasks:
+  ask: {models: [local/llama]}
+collections:
+  locked-down:
+    allowed_models: []
+    allowed_retention_classes: []
+"""
+    )
+    config = AppConfig.load(config_path, env={})
+    database = Database(tmp_path / "empty-policy.sqlite3")
+    database.migrate()
+    conn = database.connect()
+    ids = ensure_bootstrap(conn, config)
+
+    row = conn.execute(
+        "SELECT allowed_models_json, allowed_retention_classes_json FROM collections "
+        "WHERE project_id=? AND name='locked-down'",
+        (ids["project_id"],),
+    ).fetchone()
+    assert row["allowed_models_json"] == "[]"
+    assert row["allowed_retention_classes_json"] == "[]"
+
+    scope = resolve_collection_scope(
+        conn, project_id=ids["project_id"], collection_name="locked-down"
+    )
+    assert scope.allowed_models == ()
+    assert scope.allowed_retention_classes == ()
+    assert scope.allowed_models is not None
+    assert scope.allowed_retention_classes is not None
+
+    # Idempotent re-run (an UPDATE, not an INSERT) must not regress the same policy back to NULL.
+    ensure_bootstrap(conn, config)
+    row2 = conn.execute(
+        "SELECT allowed_models_json FROM collections WHERE project_id=? AND name='locked-down'",
+        (ids["project_id"],),
+    ).fetchone()
+    assert row2["allowed_models_json"] == "[]"
 
 
 def test_source_documents_upsert_idempotent(db: Database, config: AppConfig) -> None:

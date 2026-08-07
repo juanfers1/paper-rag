@@ -27,6 +27,12 @@ class CollectionScope(BaseModel):
     ``allowed_paper_ids`` is the exact membership set — ``source_documents.external_id`` for this
     ``(project_id, collection_id)`` pair, nothing inferred or defaulted. A ``source_document_id``
     a candidate carries is provenance only; it never substitutes for resolving a scope here.
+
+    Policy fields are ``tuple``/``frozenset``, not ``list``, so the resolved authorization
+    object is immutable all the way down: ``model_config(frozen=True)`` alone only blocks
+    reassigning a field, it does not stop a caller from mutating a mutable value already stored
+    in one (e.g. ``scope.allowed_models.append(...)`` on a ``list`` field would silently widen
+    the in-memory authorization after resolution).
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -34,8 +40,8 @@ class CollectionScope(BaseModel):
     project_id: str
     collection_id: str
     collection_name: str
-    allowed_models: list[str] | None
-    allowed_retention_classes: list[str] | None
+    allowed_models: tuple[str, ...] | None
+    allowed_retention_classes: tuple[str, ...] | None
     allowed_paper_ids: frozenset[str]
 
     def allows_paper(self, paper_id: str) -> bool:
@@ -115,9 +121,13 @@ def resolve_collection_scope(
         project_id=project_id,
         collection_id=resolved_collection_id,
         collection_name=str(row["name"]),
-        allowed_models=json.loads(allowed_models_json) if allowed_models_json else None,
+        allowed_models=(
+            tuple(json.loads(allowed_models_json)) if allowed_models_json is not None else None
+        ),
         allowed_retention_classes=(
-            json.loads(allowed_retention_json) if allowed_retention_json else None
+            tuple(json.loads(allowed_retention_json))
+            if allowed_retention_json is not None
+            else None
         ),
         allowed_paper_ids=allowed_paper_ids,
     )

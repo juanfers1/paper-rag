@@ -188,8 +188,8 @@ def test_resolved_scope_carries_configured_model_and_retention_policy(
     scope = resolve_collection_scope(
         conn, project_id=ids["project_id"], collection_name="shared-name"
     )
-    assert scope.allowed_models == ["local/llama"]
-    assert scope.allowed_retention_classes == ["local-only"]
+    assert scope.allowed_models == ("local/llama",)
+    assert scope.allowed_retention_classes == ("local-only",)
     default_scope = resolve_collection_scope(
         conn, project_id=ids["project_id"], collection_name="default"
     )
@@ -386,3 +386,41 @@ def test_collection_scope_is_frozen() -> None:
     )
     with pytest.raises(ValidationError):
         scope.project_id = "other"  # type: ignore[misc]
+
+
+def test_collection_scope_policy_fields_are_deeply_immutable() -> None:
+    """[P2] frozen=True alone only blocks field *reassignment*; a mutable list value stored in
+    a field can still be mutated in place, silently widening a resolved scope in memory. Policy
+    fields must be tuples so no in-place mutation is even possible (ADR-042)."""
+    scope = CollectionScope(
+        project_id="p1",
+        collection_id="c1",
+        collection_name="c",
+        allowed_models=("local/llama",),
+        allowed_retention_classes=("local-only",),
+        allowed_paper_ids=frozenset({"a"}),
+    )
+    assert isinstance(scope.allowed_models, tuple)
+    assert isinstance(scope.allowed_retention_classes, tuple)
+    with pytest.raises(AttributeError):
+        scope.allowed_models.append("remote/*")  # type: ignore[union-attr]
+    with pytest.raises(AttributeError):
+        scope.allowed_retention_classes.clear()  # type: ignore[union-attr]
+    # Unaffected by the failed mutation attempts above.
+    assert scope.allowed_models == ("local/llama",)
+    assert scope.allowed_retention_classes == ("local-only",)
+
+
+def test_collection_scope_coerces_list_input_to_tuple() -> None:
+    """Callers passing plain lists (e.g. straight from ``json.loads``) still get a genuinely
+    immutable resolved scope back -- pydantic coerces list input to the declared tuple type."""
+    scope = CollectionScope(
+        project_id="p1",
+        collection_id="c1",
+        collection_name="c",
+        allowed_models=["local/llama", "local/other"],  # type: ignore[arg-type]
+        allowed_retention_classes=None,
+        allowed_paper_ids=frozenset(),
+    )
+    assert scope.allowed_models == ("local/llama", "local/other")
+    assert isinstance(scope.allowed_models, tuple)
