@@ -149,6 +149,7 @@ def test_proof_search_iterative_success() -> None:
             self.calls += 1
             source_hash = stable_hash(request.lean_source)
             if "omega" in request.lean_source or "rfl" in request.lean_source:
+                artifact_hash = stable_hash(f"artifact-{self.calls}")
                 return CompileResult(
                     exit_code=0,
                     timed_out=False,
@@ -158,7 +159,7 @@ def test_proof_search_iterative_success() -> None:
                     compiled_source_hash=source_hash,
                     compiler_attempt_id=f"compile-{self.calls}",
                     audit_attempt_id=f"audit-{self.calls}",
-                    compiled_artifact_hash=f"artifact-{self.calls}",
+                    compiled_artifact_hash=artifact_hash,
                     proof_audit=ProofAuditResult(
                         status=ProofAuditStatus.COMPLETE,
                         envelopes=[
@@ -168,10 +169,10 @@ def test_proof_search_iterative_success() -> None:
                                 target_declaration="foo",
                                 submitted_source_hash=source_hash,
                                 compiled_source_hash=source_hash,
-                                compiled_artifact_hash=f"artifact-{self.calls}",
+                                compiled_artifact_hash=artifact_hash,
                                 toolchain_id=request.toolchain_id,
                                 transitive_axioms=[],
-                            )
+                            ).model_dump(mode="json")
                         ],
                     ),
                     stdout="",
@@ -369,6 +370,7 @@ def test_bind_success_evidence_rejects_unrelated_final_code() -> None:
     code_a = "theorem a : True := trivial"
     code_b = "theorem b : True := trivial"
     hash_a = stable_hash(code_a)
+    artifact_a = stable_hash("artifact-a")
     evidence = VerificationEvidence(
         compiler_exit_code=0,
         target_declaration_exists=True,
@@ -380,7 +382,7 @@ def test_bind_success_evidence_rejects_unrelated_final_code() -> None:
         toolchain_id="fake-toolchain#123",
         compiler_attempt_id="compile-a",
         audit_attempt_id="audit-a",
-        compiled_artifact_hash="artifact-a",
+        compiled_artifact_hash=artifact_a,
         proof_audit=ProofAuditResult(
             status=ProofAuditStatus.COMPLETE,
             envelopes=[
@@ -390,10 +392,10 @@ def test_bind_success_evidence_rejects_unrelated_final_code() -> None:
                     target_declaration="a",
                     submitted_source_hash=hash_a,
                     compiled_source_hash=hash_a,
-                    compiled_artifact_hash="artifact-a",
+                    compiled_artifact_hash=artifact_a,
                     toolchain_id="fake-toolchain#123",
                     transitive_axioms=[],
-                )
+                ).model_dump(mode="json")
             ],
         ),
     )
@@ -411,7 +413,7 @@ def test_bind_success_evidence_rejects_unrelated_final_code() -> None:
         compiled_source_hash=hash_a,
         compiler_attempt_id="compile-a",
         audit_attempt_id="audit-a",
-        compiled_artifact_hash="artifact-a",
+        compiled_artifact_hash=artifact_a,
         proof_audit=evidence.proof_audit,
     )
     result = ProofSearchResult(

@@ -22,10 +22,14 @@ persistence; and migration of historical runs.
 - Add the out-of-band `ProofAuditResult` and versioned `ProofAuditEnvelope` domain contract.
 - Require one `complete`, schema-valid envelope and exact equality with independently carried
   compiler evidence before proof-search success.
+- Revalidate prebuilt envelope instances, accept only JSON-safe raw envelope values, and require
+  lowercase 64-hex SHA-256 source/artifact identities.
 - Keep parsed stdout/stderr and `transitive_axioms_json` diagnostic-only.
 - Give every compiler result explicit compiler/artifact identity. Trusted test fakes may produce a
   bound audit; untrusted/default fakes and the host subprocess compiler report `incomplete`.
 - Carry the audit contract through proof-search steps and bind success to the exact final step.
+- Reject zero or multiple matching compiler steps and bind persistence directly to the row id
+  returned for the unique inserted success step, including across same-job retries.
 - Persist the raw structured result plus independently queryable attempt, target, source,
   artifact, and toolchain fields atomically with the source/job update.
 - Add append-only migration 0007; historical rows remain `incomplete` with null audit fields.
@@ -57,8 +61,8 @@ proposition changes, `PROOF_*` state migration, or S08+ work.
 Validated from a fresh Python 3.12 environment installed with `--require-hashes` from the merged
 macOS lock, followed by editable `--no-deps --no-build-isolation` installation:
 
-- full suite: 637 collected / 634 passed / 3 documented platform skips;
-- security group: 176 selected / 175 passed / 1 platform skip;
+- full suite: 644 collected / 641 passed / 3 documented platform skips;
+- security group: 180 selected / 179 passed / 1 platform skip;
 - concurrency group: 15 selected / 14 passed / 1 platform skip;
 - mypy clean over 89 source files; Ruff check and format clean over 148 files;
 - macOS lock: 159 pinned requirements, all hashed; `pip check` clean;

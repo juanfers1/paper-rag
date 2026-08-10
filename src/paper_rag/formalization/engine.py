@@ -480,7 +480,7 @@ def _bind_success_evidence(
     if result.frozen_prefix is not None and not result.final_code.startswith(result.frozen_prefix):
         return "final_code does not preserve the frozen declaration prefix"
 
-    success_idx: int | None = None
+    matching_indices: list[int] = []
     for idx in range(len(result.steps) - 1, -1, -1):
         step = result.steps[idx]
         if step.full_code != result.final_code:
@@ -503,11 +503,16 @@ def _bind_success_evidence(
             continue
         if step.proof_audit != evidence.proof_audit:
             continue
-        success_idx = idx
-        break
+        matching_indices.append(idx)
 
-    if success_idx is None:
+    if not matching_indices:
         return "no compiler step matches final_code and verification evidence"
+    if len(matching_indices) != 1:
+        return (
+            "multiple compiler steps match final_code and verification evidence; "
+            "audit attribution is ambiguous"
+        )
+    success_idx = matching_indices[0]
 
     try:
         assert_verification_evidence(evidence)
@@ -625,7 +630,8 @@ def persist_proof_search_result(
     if not result.success:
         message = result.error_message or "proof search did not close goals"
         with conn:
-            last_run_id = _insert_search_runs(conn, session_id, job_id, toolchain_id, result)
+            run_ids = _insert_search_runs(conn, session_id, job_id, toolchain_id, result)
+            last_run_id = run_ids[-1] if run_ids else None
             _replace_job_metadata_tx(
                 conn,
                 job_id,
@@ -667,29 +673,12 @@ def persist_proof_search_result(
     updated_json = updated.model_dump_json()
 
     with conn:
-        last_run_id = _insert_search_runs(conn, session_id, job_id, toolchain_id, result)
-        # Prefer the run id of the bound success step when available.
-        success_run_id = last_run_id
-        if success_idx is not None:
-            # Runs are inserted in step order; lastrowids are sequential per insert.
-            # Re-read the run for this step's source hash to get the exact id.
-            submitted = stable_hash(result.steps[success_idx].full_code)
-            success_step = result.steps[success_idx]
-            row = conn.execute(
-                "SELECT id FROM compiler_runs WHERE session_id=? AND job_id=? "
-                "AND submitted_source_hash=? AND compiler_attempt_id=? "
-                "AND audit_attempt_id=? ORDER BY id DESC LIMIT 1",
-                (
-                    session_id,
-                    job_id,
-                    submitted,
-                    success_step.compiler_attempt_id,
-                    success_step.audit_attempt_id,
-                ),
-            ).fetchone()
-            if row is None:
-                raise RuntimeError("persisted compiler run cannot be rebound to success audit")
-            success_run_id = int(row["id"])
+        run_ids = _insert_search_runs(conn, session_id, job_id, toolchain_id, result)
+        if success_idx >= len(run_ids):
+            raise RuntimeError("persisted compiler run cannot be rebound to success audit")
+        # Bind directly to the row inserted for the unique success step. Re-querying by identity
+        # could select an older retry that shares the same job and attempt ids.
+        success_run_id = run_ids[success_idx]
 
         cursor = conn.execute(
             "UPDATE formalization_sessions SET generated_statement_json=?, "
@@ -722,9 +711,9 @@ def _insert_search_runs(
     job_id: str,
     toolchain_id: str,
     result: ProofSearchResult,
-) -> int | None:
-    """Insert compiler runs with verbatim compiler fields. Returns last run id."""
-    last_run_id: int | None = None
+) -> list[int]:
+    """Insert compiler runs with verbatim fields; return ids aligned with ``result.steps``."""
+    run_ids: list[int] = []
     for step in result.steps:
         submitted = stable_hash(step.full_code)
         # Preserve missing compiled hash as NULL — never synthesize from submitted.
@@ -766,9 +755,10 @@ def _insert_search_runs(
                 _single_audit_field(step, "toolchain_id"),
             ),
         )
-        if cur.lastrowid is not None:
-            last_run_id = int(cur.lastrowid)
-    return last_run_id
+        if cur.lastrowid is None:
+            raise RuntimeError("SQLite did not return a compiler run id")
+        run_ids.append(int(cur.lastrowid))
+    return run_ids
 
 
 def _single_audit_field(step: ProofSearchStep, field_name: str) -> str | None:

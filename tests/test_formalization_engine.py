@@ -356,7 +356,7 @@ def _closed_proof_result(
 ) -> ProofSearchResult:
     source_hash = stable_hash(source)
     compiler_attempt_id = "compile-success"
-    artifact_hash = "artifact-success"
+    artifact_hash = stable_hash("artifact-success")
     toolchain_id = "lean-a#manifest-a"
     proof_audit = ProofAuditResult(
         status=ProofAuditStatus.COMPLETE,
@@ -370,7 +370,7 @@ def _closed_proof_result(
                 compiled_artifact_hash=artifact_hash,
                 toolchain_id=toolchain_id,
                 transitive_axioms=[],
-            )
+            ).model_dump(mode="json")
         ],
     )
     step = ProofSearchStep(
@@ -435,7 +435,7 @@ def test_proof_search_retry_replaces_attempt_metadata_and_scopes_toolchain(tmp_p
     assert run["audit_attempt_id"] == "audit-success"
     assert run["audit_target_declaration"] == "finite_subgroup_cyclic"
     assert run["audit_submitted_source_hash"] == stable_hash(source)
-    assert run["audit_compiled_artifact_hash"] == "artifact-success"
+    assert run["audit_compiled_artifact_hash"] == stable_hash("artifact-success")
     assert run["audit_toolchain_id"] == "lean-a#manifest-a"
 
     persisted, retry_job_id, error = persist_proof_search_result(
@@ -488,6 +488,34 @@ def test_proof_persistence_rejects_audit_from_different_compiler_step(tmp_path: 
     assert persisted is False
     assert job_id is not None
     assert "no compiler step matches" in (error or "")
+    assert sessions.get(session_id)["generated_statement_json"] == before
+    metadata = json.loads(env["jobs"].get(job_id)["metadata_json"])
+    assert metadata["goals_closed"] is False
+
+
+@pytest.mark.security_regression
+def test_proof_persistence_rejects_duplicate_matching_attempts(tmp_path: Path) -> None:
+    env = formalization_env(tmp_path, [VALID_INTERPRETATION, VALID_STATEMENT])
+    deps = env["deps_for"]()
+    session_id = generate_ready_session(env, deps)
+    sessions = env["sessions"]
+    assert isinstance(sessions, FormalizationSessionsRepo)
+    before = sessions.get(session_id)["generated_statement_json"]
+    source = "theorem finite_subgroup_cyclic (G : Type*) [Group G] : True := by trivial"
+    result = _closed_proof_result(source, success=True)
+    duplicate = replace(result.steps[0], step_index=2)
+    result = replace(result, steps=[result.steps[0], duplicate])
+
+    persisted, job_id, error = persist_proof_search_result(
+        session_id,
+        deps=deps,
+        toolchain_id="lean-a#manifest-a",
+        result=result,
+    )
+
+    assert persisted is False
+    assert job_id is not None
+    assert "multiple compiler steps match" in (error or "")
     assert sessions.get(session_id)["generated_statement_json"] == before
     metadata = json.loads(env["jobs"].get(job_id)["metadata_json"])
     assert metadata["goals_closed"] is False

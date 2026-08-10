@@ -302,7 +302,7 @@ class FakeLeanCompiler:
                         compiled_artifact_hash=artifact_hash,
                         toolchain_id=request.toolchain_id,
                         transitive_axioms=list(self._transitive_axioms),
-                    )
+                    ).model_dump(mode="json")
                 ],
             )
         return CompileResult(

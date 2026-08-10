@@ -1426,3 +1426,28 @@ None. Q1 was resolved by Sol's approval and the merge of PR #7.
   validation passed; `pip-audit` reported no known vulnerabilities and one reviewed ignore.
 - **Status:** local gates complete — commit/push, exact-live-head CI, and independent review
   remain. The agent does not merge.
+
+### T051 — 2026-08-10 — independent-review correction
+- **From:** owner ("Proceed"), after the independent review of PR #22
+- **Branch / PR:** `agent/s05-fail-closed-proof-audit` → PR #22
+- **Refs:** T050; independent review comment on PR #22
+- **Red-first reproduction:** a `ProofAuditEnvelope` made invalid through Pydantic
+  `model_construct` or unchecked `model_copy` passed `model_validate` because existing instances
+  were not revalidated; an arbitrary non-JSON object entered the raw carrier and failed only when
+  serialized; non-digest strings satisfied all `*_hash` fields; two identical compiler/audit
+  steps were accepted and persistence selected the last row by query order.
+- **Correction:** envelope instances now revalidate always, the carrier admits only JSON-safe
+  values, and all source/artifact hashes require lowercase 64-hex SHA-256. The success binder
+  requires exactly one matching step. Compiler-run insertion returns row ids aligned with the
+  current result's steps, and success metadata binds directly to that inserted id rather than
+  querying across prior same-job retry rows.
+- **Adversarial coverage:** constructed and copied malformed model instances, non-JSON carrier
+  objects, all three bad hash shapes, and duplicate matching attempts fail closed. Duplicate
+  persistence leaves generated source unchanged and records `goals_closed: false`.
+- **Fresh frozen evidence:** full suite **641 passed, 3 platform skips**; security group **179
+  passed, 1 platform skip**; concurrency group **14 passed, 1 platform skip**; mypy clean over 89
+  source files; Ruff check/format clean over 148 files. Lock verification reported 159 pinned,
+  fully hashed requirements; `pip check` and advisory-exception validation passed; `pip-audit`
+  reported no known vulnerabilities and one reviewed ignore.
+- **Status:** local corrective gates complete — corrected-head commit/push/CI, independent
+  re-review, and conditional owner-authorized merge remain.

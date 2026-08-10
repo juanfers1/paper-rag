@@ -36,6 +36,12 @@ submitted and compiled source hashes must match, `sorryAx` must be absent, and e
 must be allowlisted. Missing identities, a non-`complete` status, zero or multiple envelopes,
 malformed fields, or any mismatch fails closed.
 
+All three source/artifact hashes are lowercase 64-hex SHA-256 values. The raw envelope carrier is
+limited to JSON-safe values, and envelope instances are always revalidated so Pydantic
+`model_construct`/unchecked-copy paths cannot bypass the schema. Successful persistence requires
+exactly one matching compiler step and uses the row id returned by that step's insert; duplicate
+step/attempt attribution fails rather than being resolved by ordering.
+
 S05 defines and validates the contract. The current host subprocess compiler always reports its
 proof audit as `incomplete`, regardless of apparently clean output. S06 supplies the real confined
 producer. S01's host-execution capability remains disabled until the full Lean exit chain passes.
