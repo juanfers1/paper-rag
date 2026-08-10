@@ -35,12 +35,14 @@ def _config() -> AppConfig:
     )
 
 
-def _repo(tmp_path: Path, config: AppConfig) -> CollectionsRepo:
+def _repo(tmp_path: Path, config: AppConfig) -> tuple[CollectionsRepo, str]:
+    """Returns (repo, project_id) -- S07/ADR-043 requires project_id at every
+    assert_collection_accessible call site."""
     database = Database(tmp_path / "test.sqlite3")
     database.migrate()
     connection = database.connect()
-    ensure_bootstrap(connection, config)
-    return CollectionsRepo(connection)
+    ids = ensure_bootstrap(connection, config)
+    return CollectionsRepo(connection), str(ids["project_id"])
 
 
 def test_visible_collections_excludes_private_by_default() -> None:
@@ -85,50 +87,68 @@ def test_visible_collections_empty_config() -> None:
 def test_assert_collection_accessible_accepts_none(tmp_path: Path) -> None:
     """None (the configured default) is always accepted; the engine resolves it."""
     config = _config()
-    repo = _repo(tmp_path, config)
-    assert_collection_accessible(None, config=config, repo=repo, allow_private=False)
-    assert_collection_accessible(None, config=config, repo=repo, allow_private=True)
+    repo, project_id = _repo(tmp_path, config)
+    assert_collection_accessible(
+        None, config=config, repo=repo, allow_private=False, project_id=project_id
+    )
+    assert_collection_accessible(
+        None, config=config, repo=repo, allow_private=True, project_id=project_id
+    )
 
 
 def test_assert_collection_accessible_accepts_default_string(tmp_path: Path) -> None:
     config = _config()
-    repo = _repo(tmp_path, config)
-    assert_collection_accessible("default", config=config, repo=repo, allow_private=False)
+    repo, project_id = _repo(tmp_path, config)
+    assert_collection_accessible(
+        "default", config=config, repo=repo, allow_private=False, project_id=project_id
+    )
 
 
 def test_assert_collection_accessible_accepts_public_without_opt_in(tmp_path: Path) -> None:
     config = _config()
-    repo = _repo(tmp_path, config)
-    assert_collection_accessible("public-papers", config=config, repo=repo, allow_private=False)
+    repo, project_id = _repo(tmp_path, config)
+    assert_collection_accessible(
+        "public-papers", config=config, repo=repo, allow_private=False, project_id=project_id
+    )
 
 
 def test_assert_collection_accessible_rejects_private_without_opt_in(tmp_path: Path) -> None:
     config = _config()
-    repo = _repo(tmp_path, config)
+    repo, project_id = _repo(tmp_path, config)
     with pytest.raises(ConfigError, match="private.*explicit opt-in"):
-        assert_collection_accessible("private-notes", config=config, repo=repo, allow_private=False)
+        assert_collection_accessible(
+            "private-notes", config=config, repo=repo, allow_private=False, project_id=project_id
+        )
 
 
 def test_assert_collection_accessible_accepts_private_with_opt_in(tmp_path: Path) -> None:
     config = _config()
-    repo = _repo(tmp_path, config)
-    assert_collection_accessible("private-notes", config=config, repo=repo, allow_private=True)
+    repo, project_id = _repo(tmp_path, config)
+    assert_collection_accessible(
+        "private-notes", config=config, repo=repo, allow_private=True, project_id=project_id
+    )
 
 
 def test_assert_collection_accessible_rejects_unknown_name(tmp_path: Path) -> None:
     config = _config()
-    repo = _repo(tmp_path, config)
+    repo, project_id = _repo(tmp_path, config)
     with pytest.raises(ConfigError, match="unknown collection 'no-such-collection'"):
         assert_collection_accessible(
-            "no-such-collection", config=config, repo=repo, allow_private=True
+            "no-such-collection",
+            config=config,
+            repo=repo,
+            allow_private=True,
+            project_id=project_id,
         )
 
 
 def test_assert_collection_accessible_accepts_project_without_opt_in(tmp_path: Path) -> None:
     """project visibility is listed but still queryable without opt-in (only private needs it)."""
     config = _config()
-    repo = _repo(tmp_path, config)
-    assert_collection_accessible("project-notes", config=config, repo=repo, allow_private=False)
+    repo, project_id = _repo(tmp_path, config)
+    assert_collection_accessible(
+        "project-notes", config=config, repo=repo, allow_private=False, project_id=project_id
+    )
 
 
 def test_collection_default_visibility_is_private() -> None:

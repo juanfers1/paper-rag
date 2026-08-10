@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import logging
 import secrets
+import sqlite3
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any, cast
@@ -54,7 +55,6 @@ from paper_rag.providers import LLMProvider, ProviderRegistry
 from paper_rag.retrieval import (
     STATEMENTS_COLLECTION,
     TECHNIQUE_CARDS_COLLECTION,
-    ChunkFtsIndex,
     EmbeddingIndex,
 )
 
@@ -578,26 +578,28 @@ def _build_deps(
         logger.warning("storage warning: %s", finding.render())
     db_path = resolved.db
     chroma_path = resolved.chroma
-    # check_same_thread=False: FastAPI serves requests in a worker thread. Safe under
-    # single-user loopback with WAL mode and serialized writes; not built for concurrency.
+    # S07/ADR-043: check_same_thread reverts to the safe default (True). Every request
+    # now opens its own connection via GuiDeps.request_connection() -- there is no
+    # longer a shared singleton for FastAPI's worker threads to race on.
     database = Database(
         db_path,
-        check_same_thread=False,
         private_parent=not config.path_is_external("db"),
     )
     database.migrate()
-    connection = database.connect()
-    ids = ensure_bootstrap(connection, config)
+    with database.connection() as bootstrap_conn:
+        ids = ensure_bootstrap(bootstrap_conn, config)
     project_id = str(ids["project_id"])
 
     selected_embedder = (
         embedder if embedder is not None else _make_embedder(config.retrieval.embedder)
     )
     private_chroma_parent = not config.path_is_external("chroma")
+    # S07/ADR-043: no ChunkFtsIndex bound here. The long-lived connection it used to
+    # wrap is gone; route handlers pass a request-scoped ChunkFtsIndex(conn) per call
+    # via VectorStore.add_chunks(..., fts=...).
     store = VectorStore(
         chroma_path,
         selected_embedder,
-        fts=ChunkFtsIndex(connection),
         private_parent=private_chroma_parent,
     )
     statements_index = EmbeddingIndex(
@@ -615,9 +617,10 @@ def _build_deps(
 
     engine = PolicyEngine(config)
 
-    def provider_factory(prompt_version: str, selected_config: AppConfig) -> ProviderRegistry:
+    def provider_factory(
+        prompt_version: str, selected_config: AppConfig, conn: sqlite3.Connection
+    ) -> ProviderRegistry:
         clients = client_factory(selected_config)
-        conn = database.connect()
         # Redaction parity with cli.py::Runtime.registry — the same secret values flow
         # into ProviderRegistry so provider errors/text are redacted before persistence.
         secret_values = [

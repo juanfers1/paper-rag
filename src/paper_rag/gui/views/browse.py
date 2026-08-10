@@ -10,6 +10,10 @@ it saves the uploaded PDF under ``paths.raw_pdfs`` and indexes it with the local
 embedder (``ingest_pdf`` → ``chunk_paper`` → ``store.add_chunks`` → source-document
 upsert). No provider call is involved, so the ADR-039 preview→confirm flow does not
 apply; being state-changing, it is a POST guarded by the CSRF middleware.
+
+S07/ADR-043: every handler that touches SQLite opens exactly one request-scoped
+connection via ``deps.request_connection()`` and threads it through every repo/helper
+it calls for the rest of the request; no handler reaches ``deps.database.connect()``.
 """
 
 from __future__ import annotations
@@ -33,6 +37,7 @@ from paper_rag.db import (
 from paper_rag.formalization import render_formalization_report
 from paper_rag.gui.access import visible_collections
 from paper_rag.gui.deps import GuiDeps
+from paper_rag.retrieval import ChunkFtsIndex
 from paper_rag.socratic import render_socratic_report
 from paper_rag.storage import write_private_bytes
 
@@ -47,11 +52,11 @@ def _deps(request: Request) -> GuiDeps:
 @router.get("/", response_class=HTMLResponse, include_in_schema=False)
 def overview(request: Request) -> HTMLResponse:
     deps = _deps(request)
-    connection = deps.database.connect()
-    socratic_sessions = SocraticSessionsRepo(connection).list_all(project_id=deps.project_id)
-    formalization_sessions = FormalizationSessionsRepo(connection).list_all(
-        project_id=deps.project_id
-    )
+    with deps.request_connection() as connection:
+        socratic_sessions = SocraticSessionsRepo(connection).list_all(project_id=deps.project_id)
+        formalization_sessions = FormalizationSessionsRepo(connection).list_all(
+            project_id=deps.project_id
+        )
     papers = deps.store.list_papers()
     collections = visible_collections(deps.config)
     recent_socratic = [
@@ -147,31 +152,36 @@ def upload_paper(request: Request, file: Annotated[UploadFile, File(...)]) -> Re
         file.file.read(),
         private_parent=not deps.config.path_is_external("raw_pdfs"),
     )
-    try:
-        paper = ingest_pdf(target)
-        chunks = chunk_paper(paper, deps.config.chunking)
-        deps.store.add_chunks(chunks)
-    except Exception as exc:  # unreadable/corrupt PDF: fail with a visible banner
-        target.unlink(missing_ok=True)
-        return templates.TemplateResponse(
-            request,
-            "papers.html",
-            _papers_context(deps, error=f"could not ingest '{filename}': {exc}"),
+    with deps.request_connection() as connection:
+        try:
+            paper = ingest_pdf(target)
+            chunks = chunk_paper(paper, deps.config.chunking)
+            # S07/ADR-043: no long-lived ChunkFtsIndex bound through VectorStore;
+            # pass a request-scoped one per call so lexical indexing keeps working.
+            deps.store.add_chunks(chunks, fts=ChunkFtsIndex(connection))
+        except Exception as exc:  # unreadable/corrupt PDF: fail with a visible banner
+            target.unlink(missing_ok=True)
+            return templates.TemplateResponse(
+                request,
+                "papers.html",
+                _papers_context(deps, error=f"could not ingest '{filename}': {exc}"),
+            )
+        collection_row = deps.collections_repo(connection).get_by_project_and_name(
+            deps.project_id, "default"
         )
-    collection_row = deps.collections_repo().get_by_name("default")
-    if collection_row is not None:
-        SourceDocumentsRepo(deps.database.connect()).upsert(
-            collection_id=str(collection_row["id"]),
-            external_id=paper.id,
-            title=paper.title,
-            content_hash=paper.content_hash,
-            metadata={
-                "authors": paper.authors,
-                "source_path": str(paper.source_path),
-                "num_chunks": len(chunks),
-                "page_count": paper.page_count,
-            },
-        )
+        if collection_row is not None:
+            SourceDocumentsRepo(connection).upsert(
+                collection_id=str(collection_row["id"]),
+                external_id=paper.id,
+                title=paper.title,
+                content_hash=paper.content_hash,
+                metadata={
+                    "authors": paper.authors,
+                    "source_path": str(paper.source_path),
+                    "num_chunks": len(chunks),
+                    "page_count": paper.page_count,
+                },
+            )
     return RedirectResponse(url="/papers", status_code=303)
 
 
@@ -204,17 +214,24 @@ def collections(
 @router.get("/telemetry", response_class=HTMLResponse, include_in_schema=False)
 def telemetry(request: Request) -> HTMLResponse:
     deps = _deps(request)
-    connection = deps.database.connect()
-    socratic_report = render_socratic_report(
-        sessions=SocraticSessionsRepo(connection),
-        turns=SocraticTurnsRepo(connection),
-        calls=ProviderCallsRepo(connection),
-    )
-    formalization_report = render_formalization_report(
-        sessions=FormalizationSessionsRepo(connection),
-        jobs=JobsRepo(connection),
-        compiler_runs=CompilerRunsRepo(connection),
-    )
+    with deps.request_connection() as connection:
+        # S07 fix (Sol PR #19 review point 2): project_id must reach the repo query
+        # itself -- render_*_report calls sessions.list_all(project_id=...), a scoped
+        # SQL WHERE, not a post-hoc filter over an unscoped read. Omitting this
+        # argument here is exactly the bug that let project B's sessions, hint text,
+        # and cost leak into project A's telemetry.
+        socratic_report = render_socratic_report(
+            sessions=SocraticSessionsRepo(connection),
+            turns=SocraticTurnsRepo(connection),
+            calls=ProviderCallsRepo(connection),
+            project_id=deps.project_id,
+        )
+        formalization_report = render_formalization_report(
+            sessions=FormalizationSessionsRepo(connection),
+            jobs=JobsRepo(connection),
+            compiler_runs=CompilerRunsRepo(connection),
+            project_id=deps.project_id,
+        )
     templates = request.app.state.templates
     return templates.TemplateResponse(
         request,
