@@ -53,7 +53,7 @@ retrieval before the implementation.
 2. baseline and fusion captured provider payloads, metadata, citations, and logs contain zero
    private canaries even when a fake signal leaks them;
 3. a scoped public chunk id that collides with a private ProofUnit id cannot substitute the
-   private statement/proof at final fusion serialization;
+   private statement/proof at final fusion serialization or fusion-evaluation scoring;
 4. the fusion service independently removes a leaky signal's private ranklist entry/candidate;
 5. Socratic frozen context, final prompt, and metadata contain only the public ProofUnit while
    private statement/proof/technique canaries exist in the same repositories;

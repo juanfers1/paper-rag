@@ -25,6 +25,7 @@ from paper_rag.db import (
     ensure_bootstrap,
 )
 from paper_rag.domain.errors import PolicyViolationError
+from paper_rag.eval.fusion_runner import _candidate_texts
 from paper_rag.formalization import FormalizationDeps, start_formalization
 from paper_rag.policy import PolicyEngine
 from paper_rag.providers import (
@@ -33,7 +34,7 @@ from paper_rag.providers import (
     ProviderRegistry,
     RetryPolicy,
 )
-from paper_rag.retrieval import FusionDeps, SignalHit, fused_retrieve
+from paper_rag.retrieval import Candidate, FusionDeps, SignalHit, fused_retrieve
 from paper_rag.retrieval.context import (
     UNTRUSTED_CONTEXT_END,
     UNTRUSTED_CONTEXT_START,
@@ -468,6 +469,18 @@ def test_fusion_provider_payload_rechecks_candidate_id_collisions(tmp_path: Path
     assert "PRIVATE_PROOF_CANARY" not in payload
     assert "private-paper" not in payload
     assert [source.paper_id for source in answer.sources] == ["public-paper"]
+
+    collision_hit = CollidingChunkSignal().retrieve("collision", 1, scope=scope)[0]
+    evaluation_text = "\n".join(
+        _candidate_texts(
+            Candidate(candidate_id="private-unit", paper_id="public-paper"),
+            hits=[collision_hit],
+            proof_units=units,
+        )
+    )
+    assert "PUBLIC_COLLISION_CARRIER" in evaluation_text
+    assert "PRIVATE_STATEMENT_CANARY" not in evaluation_text
+    assert "PRIVATE_PROOF_CANARY" not in evaluation_text
 
 
 def test_socratic_and_formalization_payloads_exclude_cross_scope_canaries(

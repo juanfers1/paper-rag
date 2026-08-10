@@ -119,6 +119,7 @@ def resolve_frozen_context(
         if (
             (unit := proof_units.get(candidate.candidate_id)) is not None
             and unit["status"] == "validated"
+            and str(unit["paper_id"]) == candidate.paper_id
             and scope.allows_paper(str(unit["paper_id"]))
         )
     ]

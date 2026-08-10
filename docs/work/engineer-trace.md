@@ -1367,6 +1367,9 @@ None. Q1 was resolved by Sol's approval and the merge of PR #7.
 - **Correction:** final fusion serialization accepts ProofUnit text only when the unit is
   validated, its canonical paper equals the candidate paper, and that paper remains authorized by
   the resolved scope. Chunk fallback likewise requires matching candidate id, paper, and scope.
+  The same candidate-paper binding now governs fusion-evaluation proof text, parser provenance,
+  v1 positive matching, and Socratic frozen-context resolution, closing the collision class at
+  every remaining fused-candidate lookup.
   Socratic evaluation now derives grounding, hashes, provider metadata, and persisted context ids
   from the excerpts that actually survived serialization; a fully filtered higher-level context
   records a no-provider refusal.
