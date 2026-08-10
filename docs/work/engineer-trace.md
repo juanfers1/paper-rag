@@ -72,6 +72,16 @@ an in-place rewrite of history.
 - **Open branches:** intentionally not stored as a durable fact. Query live with
   `gh pr list --state open`; branch/PR state changes faster than this file.
 - **Recently merged:**
+  - `fix/s03-canonical-collection-scope` → **PR #18** (merged `5a7cc4a`,
+    2026-08-07) — canonical collection scope.
+  - `fix/s02b-corrective` → **PR #17** (merged `3020320`, 2026-08-01) —
+    post-merge S02B trust-boundary corrections.
+  - `fix/s02b-canonical-paths` → **PR #16** (merged `8de0641`, 2026-08-01) —
+    canonical paths and storage ownership.
+  - `chore/s02a-reproducible-dependencies` → **PR #15** (merged `6da2a6f`,
+    2026-08-01) — reproducible dependency locks and advisory gates.
+  - `fix/s01-emergency-containment` → **PR #14** (merged `cb55fe6`,
+    2026-07-31) — emergency containment and honest defaults.
   - `chore/trace-roadmap-directive` → **PR #12** (merged `35e9dc5`,
     2026-07-27) — roadmap-directive trace bookkeeping (T016–T019). Two
     re-review cycles; both P1 contradictions closed before approval.
@@ -83,20 +93,13 @@ an in-place rewrite of history.
     protocol file. First merge under the engineer↔Sol workflow; went through 4
     Sol reviews.
   - `fix/ci-ruff-format-pr0-plan` → **PR #8** (`7a4099e`, 2026-07-27) — CI unblock.
-- **Latest completed directive:** roadmap (PR #11) merged; trace bookkeeping
-  (PR #12) merged; **S01 directive issued** (Sol/Codex, see T020). S01 v1 was
-  **not approved** on PR #14 (T026, six findings); the v2 rework applying Sol's
-  six design-review amendments landed (T028/T029) and was **again not approved**
-  on head `907a9f7` (T030, four evidence findings). The evidence corrections are
-  implemented and locally green (T030), **awaiting push + live-tip CI + Sol
-  re-review**. Not merged.
-- **Next directive (authorized):** implement **S01 only** (emergency
-  containment + honest defaults) from the merged roadmap. **All three S01
-  gates are satisfied** — (a) PR #11 approved — done; (b) PR #11 owner-merged
-  — done; (c) explicit S01-only directive — **done, issued by Sol/Codex**
-  (T020). S01 is **authorized**; begin immediately after corrected PR #13 is
-  owner-merged, branching from latest green `main`. No further authorization
-  required.
+- **Latest completed directive:** S01, S02A, S02B (including its corrective
+  follow-up), and S03 are owner-merged through PR #18. S07 is implemented in
+  PR #19; Sol's second re-review accepted the concurrency and connection-cleanup
+  corrections but found one remaining telemetry query-boundary defect. T043
+  records its correction; exact-head CI and Sol re-review remain required.
+- **Next directive (authorized):** complete **S07 only** on PR #19. Do not begin
+  S04 or another roadmap card until S07 is approved and owner-merged.
 - **Release posture (per the merged roadmap, will be enforced by S01):**
   - **NO-GO for remote RAG generation** over the shared index; re-enable only
     after S03+S04+S07+S08+S09B+S10.
@@ -1230,3 +1233,24 @@ None. Q1 was resolved by Sol's approval and the merge of PR #7.
   validation, and the derived-ignore advisory scan passed (zero findings, one reviewed ignore).
 - **Scope/status:** no S03 or Phase 0a work is included. Live-head CI remains required before
   Sol re-review. The agent does not merge; the owner merges after approval.
+
+### T043 — 2026-08-10 — corrective action
+- **From:** owner/Codex, addressing Sol's second review of PR #19
+- **Branch / PR:** `fix/s07-isolated-request-connections` → PR #19
+- **Refs:** Sol re-review dated 2026-08-10;
+  `docs/plans/hardening-s07-isolated-request-connections.md`, round 2
+- **Directive:** close the remaining telemetry isolation boundary. Project-scoped GUI reports must
+  constrain sessions, turns, jobs, and cost-bearing evidence in SQL, not fetch foreign rows and
+  filter them after the read. Preserve whole-database CLI reports. Add metadata/relationship
+  collision canaries and prove the executed GUI queries are scoped. Refresh the stale PR body.
+- **Correction:** `JobsRepo.list_for_task` and `SocraticTurnsRepo.list_all_with_jobs` now accept an
+  optional project id. Formalization telemetry filters jobs before parsing the untrusted
+  `formalization_session_id` metadata; Socratic telemetry requires both the joined session and job
+  to belong to the requested project. The real `/telemetry` route regression seeds a foreign
+  formalization job claiming a local session and a local Socratic turn referencing a foreign job,
+  then verifies both distinctive foreign costs are absent. Its connection-level SQL trace also
+  requires the project predicates, preventing a Python-side-filter false green.
+- **Local verification:** full suite **606 passed, 3 platform skips**; focused telemetry/default-CLI
+  callers green; security and concurrency marker groups green; mypy clean over 87 source files;
+  Ruff check and format clean over 145 files.
+- **Status:** in-progress — push, exact-live-head CI, PR-body refresh, and Sol re-review remain.

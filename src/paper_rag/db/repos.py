@@ -262,7 +262,19 @@ class JobsRepo:
     def get(self, job_id: str) -> sqlite3.Row | None:
         return self._conn.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
 
-    def list_for_task(self, task_name: str) -> list[sqlite3.Row]:
+    def list_for_task(
+        self,
+        task_name: str,
+        *,
+        project_id: str | None = None,
+    ) -> list[sqlite3.Row]:
+        if project_id is not None:
+            return list(
+                self._conn.execute(
+                    "SELECT * FROM jobs WHERE task_name=? AND project_id=? ORDER BY started_at, id",
+                    (task_name, project_id),
+                )
+            )
         return list(
             self._conn.execute(
                 "SELECT * FROM jobs WHERE task_name=? ORDER BY started_at, id",
@@ -801,7 +813,24 @@ class SocraticTurnsRepo:
             )
         )
 
-    def list_all_with_jobs(self) -> list[sqlite3.Row]:
+    def list_all_with_jobs(
+        self,
+        *,
+        project_id: str | None = None,
+    ) -> list[sqlite3.Row]:
+        if project_id is not None:
+            return list(
+                self._conn.execute(
+                    "SELECT socratic_turns.*, jobs.metadata_json AS job_metadata_json "
+                    "FROM socratic_turns "
+                    "JOIN socratic_sessions ON socratic_sessions.id=socratic_turns.session_id "
+                    "JOIN jobs ON jobs.id=socratic_turns.job_id "
+                    "WHERE socratic_sessions.project_id=? AND jobs.project_id=? "
+                    "ORDER BY socratic_turns.session_id, socratic_turns.level, "
+                    "socratic_turns.created_at, socratic_turns.id",
+                    (project_id, project_id),
+                )
+            )
         return list(
             self._conn.execute(
                 "SELECT socratic_turns.*, jobs.metadata_json AS job_metadata_json "

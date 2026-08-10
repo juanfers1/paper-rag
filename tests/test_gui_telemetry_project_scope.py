@@ -159,6 +159,7 @@ def _seed_formalization_session(
 
 def test_telemetry_route_never_leaks_another_projects_sessions_text_or_cost(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     config_path = tmp_path / "config.yaml"
     config_path.write_text(
@@ -210,6 +211,47 @@ def test_telemetry_route_never_leaks_another_projects_sessions_text_or_cost(
             statement="PROJECT-B-SOCRATIC-CANARY-STATEMENT-TEXT",
             cost=0.918273,
         )
+        # A turn has separate foreign keys to its session and job but no schema
+        # constraint that both belong to the same project. A malformed/forged row
+        # must therefore be rejected by the scoped join, not trusted because its
+        # session is local.
+        foreign_socratic_job_id, _ = jobs.get_or_create(
+            project_id=other_project_id,
+            task_name="proof_guidance",
+            idempotency_key="foreign-job-local-socratic-session",
+            requested_model_id="fake/model",
+            prompt_version="hint_v1_n2",
+            config_hash="config",
+            input_content_hash="foreign-socratic-collision",
+            metadata={
+                "socratic_session_id": "session-a-socratic",
+                "grounded": True,
+            },
+        )
+        jobs.finish(foreign_socratic_job_id, status="succeeded")
+        socratic_turns.add(
+            session_id="session-a-socratic",
+            level=2,
+            hint_text="PROJECT-B-JOB-ON-PROJECT-A-SESSION",
+            job_id=foreign_socratic_job_id,
+            guard_passed=True,
+            guard_violations=[],
+            retrieval_context_ids=["pu-foreign"],
+        )
+        calls.insert(
+            job_id=foreign_socratic_job_id,
+            provider_name="fake",
+            protocol="openai-compatible",
+            requested_model_id="fake/model",
+            effective_model_id="fake/model",
+            status="ok",
+            input_tokens=10,
+            output_tokens=10,
+            estimated_cost_usd=0.666666,
+            pricing_snapshot=None,
+            latency_ms=1,
+            fallback_used=False,
+        )
         _seed_formalization_session(
             sessions=formalization_sessions,
             jobs=jobs,
@@ -228,6 +270,46 @@ def test_telemetry_route_never_leaks_another_projects_sessions_text_or_cost(
             statement="PROJECT-B-FORMALIZATION-CANARY-STATEMENT-TEXT",
             cost=0.837465,
         )
+        # Metadata is not protected by a foreign key. A foreign job can therefore
+        # claim a local session id unless the jobs query itself is project-scoped.
+        collision_job_id, _ = jobs.get_or_create(
+            project_id=other_project_id,
+            task_name="formalization",
+            idempotency_key="foreign-job-local-session-collision",
+            requested_model_id="fake/model",
+            prompt_version="interpretation_v1",
+            config_hash="config",
+            input_content_hash="foreign-collision",
+            metadata={
+                "formalization_session_id": "session-a-formalization",
+                "formalization_step": "interpretation",
+            },
+        )
+        jobs.finish(collision_job_id, status="succeeded")
+        calls.insert(
+            job_id=collision_job_id,
+            provider_name="fake",
+            protocol="openai-compatible",
+            requested_model_id="fake/model",
+            effective_model_id="fake/model",
+            status="ok",
+            input_tokens=10,
+            output_tokens=10,
+            estimated_cost_usd=0.777777,
+            pricing_snapshot=None,
+            latency_ms=1,
+            fallback_used=False,
+        )
+
+    traced_sql: list[str] = []
+    original_new_connection = database.new_connection
+
+    def traced_new_connection() -> sqlite3.Connection:
+        connection = original_new_connection()
+        connection.set_trace_callback(traced_sql.append)
+        return connection
+
+    monkeypatch.setattr(database, "new_connection", traced_new_connection)
 
     embedder = DeterministicHashEmbedder()
     store = VectorStore(tmp_path / "chroma", embedder)
@@ -264,11 +346,41 @@ def test_telemetry_route_never_leaks_another_projects_sessions_text_or_cost(
     assert "session-b-socratic-CANARY" not in response.text
     assert "PROJECT-B-SOCRATIC-CANARY-STATEMENT-TEXT" not in response.text
     assert "0.918273" not in response.text
+    assert "0.666666" not in response.text
     assert "session-b-formalization-CANARY" not in response.text
     assert "PROJECT-B-FORMALIZATION-CANARY-STATEMENT-TEXT" not in response.text
     assert "0.837465" not in response.text
+    assert "0.777777" not in response.text
 
     # Sanity: project A's own data is present, so the scoping isn't an accidental
     # empty report that would trivially pass the canary assertions above.
     assert "session-a-socratic" in response.text
     assert "session-a-formalization" in response.text
+    assert "$0.020000" in response.text
+
+    # Query-boundary guard: the GUI request must constrain both job-bearing
+    # telemetry reads in SQL. Output-only assertions would miss an unscoped read
+    # followed by a Python-side filter.
+    normalized_sql = [" ".join(statement.split()) for statement in traced_sql]
+    formalization_job_queries = [
+        statement
+        for statement in normalized_sql
+        if "FROM jobs WHERE task_name='formalization'" in statement
+    ]
+    assert formalization_job_queries
+    assert all("AND project_id=" in statement for statement in formalization_job_queries)
+    assert all(project_a in statement for statement in formalization_job_queries)
+    assert all(other_project_id not in statement for statement in formalization_job_queries)
+
+    socratic_turn_queries = [
+        statement
+        for statement in normalized_sql
+        if "FROM socratic_turns JOIN socratic_sessions" in statement
+    ]
+    assert socratic_turn_queries
+    assert all(
+        "WHERE socratic_sessions.project_id=" in statement and "AND jobs.project_id=" in statement
+        for statement in socratic_turn_queries
+    )
+    assert all(statement.count(project_a) == 2 for statement in socratic_turn_queries)
+    assert all(other_project_id not in statement for statement in socratic_turn_queries)

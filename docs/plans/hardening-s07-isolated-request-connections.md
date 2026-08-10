@@ -356,3 +356,36 @@ Items 4-8 were already satisfied at the original PR head and are unchanged by th
    integrity/foreign-key checks, cross-project denial, connection-leak-recovery tests; full
    pytest (local-capable subset) / ruff / format / mypy green; open one S07 PR for Sol review with
    required GitHub Actions CI green on the live head. Claude does not merge.
+
+## Sol re-review round 2 -- telemetry joins scoped at the SQL boundary
+
+Sol's re-review of the round-1 corrective head accepted the real concurrency gate and connection
+configuration cleanup, but found that telemetry still crossed the project boundary below the
+session query:
+
+- `render_formalization_report` selected every formalization job, then associated jobs to the
+  already-scoped sessions using the unvalidated `formalization_session_id` JSON metadata field. A
+  project-B job could name a project-A session and make B's provider cost appear in A's report.
+- `render_socratic_report` selected every joined turn/job row before retaining only rows whose
+  session id appeared in the scoped session set. That fetched foreign rows across the trust
+  boundary and also trusted a turn whose session belonged to A but whose separately referenced
+  job belonged to B (the schema has no constraint requiring those projects to match).
+
+The correction extends the existing repository reads with an optional `project_id`, preserving
+their whole-database behavior when omitted for CLI callers. The GUI telemetry path supplies its
+project id end to end:
+
+- `JobsRepo.list_for_task(..., project_id=...)` filters jobs in SQL before formalization metadata is
+  parsed or any job id reaches provider-cost aggregation.
+- `SocraticTurnsRepo.list_all_with_jobs(project_id=...)` joins `socratic_sessions` and requires
+  both the session and the referenced job to belong to the requested project. Requiring both sides
+  fails closed if a malformed cross-project turn/job relationship exists.
+
+The route regression now creates both cross-project relationships -- formalization metadata that
+names a local session and a local Socratic turn that references a foreign job -- with distinctive
+foreign costs and asserts neither can enter project A's report. It also traces the real request
+connection and requires project predicates on both telemetry queries, so a future unscoped read
+followed by a Python-side filter cannot pass merely because foreign canaries are absent from
+rendered HTML.
+The CLI-default telemetry tests remain unchanged and green, proving omission of `project_id` still
+produces the intentional whole-database report.

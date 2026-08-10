@@ -47,7 +47,7 @@ def render_formalization_report(
     session_ids = {str(row["id"]) for row in session_rows}
     jobs_by_session: dict[str, list[str]] = defaultdict(list)
     elaboration_attempts: set[str] = set()
-    for job in jobs.list_for_task(FORMALIZATION_TASK):
+    for job in jobs.list_for_task(FORMALIZATION_TASK, project_id=project_id):
         metadata = json.loads(job["metadata_json"] or "{}")
         session_id = metadata.get("formalization_session_id")
         if not isinstance(session_id, str):

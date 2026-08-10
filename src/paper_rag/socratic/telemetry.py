@@ -35,7 +35,7 @@ def render_socratic_report(
     """
 
     session_rows = sessions.list_all(project_id=project_id)
-    turn_rows = turns.list_all_with_jobs()
+    turn_rows = turns.list_all_with_jobs(project_id=project_id)
     turns_by_session: dict[str, list] = defaultdict(list)
     for row in turn_rows:
         turns_by_session[str(row["session_id"])].append(row)
