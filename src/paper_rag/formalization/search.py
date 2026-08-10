@@ -1,7 +1,7 @@
 """Closed-loop proof search engine (ProofSearchEngine).
 
 Drives iterative tactic generation and verification against the sandboxed Lean 4 compiler
-(SubprocessLeanCompiler / LeanCompiler protocol).
+(the confined OCI compiler / LeanCompiler protocol).
 """
 
 from __future__ import annotations

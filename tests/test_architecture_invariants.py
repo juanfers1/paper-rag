@@ -83,7 +83,7 @@ def test_formalization_package_never_reaches_a_proof_verification_status() -> No
     assert violations == []
 
 
-def test_untrusted_lean_process_execution_is_confined_to_sandbox_module() -> None:
+def test_untrusted_lean_process_execution_is_confined_to_oci_module() -> None:
     source = Path(__file__).resolve().parents[1] / "src" / "paper_rag"
     targets = (
         list((source / "formalization").rglob("*.py"))
@@ -92,7 +92,7 @@ def test_untrusted_lean_process_execution_is_confined_to_sandbox_module() -> Non
     )
     violations: list[str] = []
     for path in targets:
-        if path.name == "sandbox.py":
+        if path.name == "oci.py":
             continue
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
         imports_subprocess = any(
@@ -114,6 +114,19 @@ def test_untrusted_lean_process_execution_is_confined_to_sandbox_module() -> Non
         if imports_subprocess or direct_os_execution:
             violations.append(str(path.relative_to(source)))
     assert violations == []
+
+
+def test_removed_host_lean_runner_cannot_reappear() -> None:
+    """ADR-053 supersedes ADR-033: production has no callable host Lean fallback."""
+    source = Path(__file__).resolve().parents[1] / "src" / "paper_rag"
+    banned = ("SubprocessLeanCompiler", "run_sandboxed", "build_network_prefix")
+    violations: list[str] = []
+    for path in source.rglob("*.py"):
+        text = path.read_text(encoding="utf-8")
+        for name in banned:
+            if name in text:
+                violations.append(f"{path.relative_to(source)} references {name}")
+    assert violations == [], "host Lean execution primitive returned:\n" + "\n".join(violations)
 
 
 def test_gui_package_never_imports_provider_clients_directly() -> None:

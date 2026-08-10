@@ -20,6 +20,7 @@ that step's exact ``PAPERRAG_CI_GROUP`` value. Together the two halves cover bot
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Any
 
@@ -132,3 +133,24 @@ def test_contract_module_carries_no_group_marker() -> None:
         "test_ci_workflow_contract must not declare pytestmark; it has to run in the "
         "unconditional full-suite step"
     )
+
+
+def test_sandbox_e2e_is_a_distinct_required_linux_job() -> None:
+    workflow = _load_workflow()
+    jobs = workflow.get("jobs") or {}
+    assert "sandbox-e2e" in jobs, "S06 requires a distinct non-optional sandbox-e2e job"
+    job = jobs["sandbox-e2e"]
+    assert job.get("runs-on") == "ubuntu-latest"
+    steps = [step for step in job.get("steps", []) if isinstance(step, dict)]
+    named = {str(step.get("name")): step for step in steps if step.get("name")}
+    assert "sandbox-fixture-image" in named
+    build = str(named["sandbox-fixture-image"].get("run", ""))
+    assert "tests/oci-fixture/Dockerfile" in build and "docker build --pull" in build
+    dockerfile = WORKFLOW_PATH.parents[2] / "tests" / "oci-fixture" / "Dockerfile"
+    dockerfile_text = dockerfile.read_text(encoding="utf-8")
+    assert re.search(r"^FROM\s+\S+@sha256:[0-9a-f]{64}$", dockerfile_text, re.MULTILINE)
+
+    step = named.get("sandbox-e2e")
+    assert step is not None
+    assert '-m "sandbox_e2e"' in str(step.get("run", ""))
+    assert (step.get("env") or {}).get("PAPERRAG_CI_GROUP") == "sandbox-e2e"

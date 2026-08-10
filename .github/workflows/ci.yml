@@ -113,3 +113,34 @@ jobs:
           IGNORES="$(python -m tools.advisories pip-audit-args)"
           echo "pip-audit ignores: ${IGNORES:-<none>}"
           python -m pip_audit --skip-editable --progress-spinner off $IGNORES
+
+  # S06/ADR-053: a distinct mandatory Linux job executes the real Docker boundary. The
+  # fixture image is based on a digest-pinned image and contains hostile canaries; it does not
+  # claim to be Lean. Its purpose is to prove the production OCI orchestrator's filesystem,
+  # network, PID, output, scratch, timeout, cancellation, and cleanup controls.
+  sandbox-e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements/linux-py312.txt
+      - name: lock-check
+        run: python -m tools.lockfile verify --platform-id linux-py312
+      - name: frozen-install
+        run: |
+          python -m pip install --require-hashes -r requirements/linux-py312.txt
+          python -m pip install -e . --no-deps --no-build-isolation
+      - name: sandbox-fixture-image
+        run: >
+          docker build --pull
+          --tag paper-rag-s06-fixture:ci
+          --file tests/oci-fixture/Dockerfile
+          tests/oci-fixture
+      - name: sandbox-e2e
+        env:
+          PAPERRAG_CI_GROUP: sandbox-e2e
+        run: python -m pytest -m "sandbox_e2e"

@@ -181,12 +181,25 @@ class FormalizationConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     lean_toolchain: str = "leanprover/lean4:v4.25.0"
+    # S06/ADR-053: the operator-built image contains the pinned Lake dependency closure and
+    # trusted compile/audit entrypoints. It must be pulled/provisioned out of band; execution
+    # never accepts a mutable tag or performs an implicit network pull.
+    lean_oci_image: str | None = Field(
+        default=None,
+        pattern=r"^[^\s@]+@sha256:[0-9a-f]{64}$",
+    )
+    lean_oci_runtime: Literal["docker"] = "docker"
     # Owner-provisioned Lake project (pinned lean-toolchain + built Mathlib). PR-4 never
     # installs it (ADR-030); the sandbox refuses to run when it is absent. None until the
     # owner supplies a path (e.g. in config.yaml or via the F5 CLI).
     lean_project_dir: Path | None = None
-    elab_timeout_s: int = Field(default=60, gt=0)
-    memory_cap_gb: int = Field(default=4, gt=0)
+    elab_timeout_s: int = Field(default=60, gt=0, le=60)
+    memory_cap_gb: int = Field(default=4, gt=0, le=4)
+    pids_limit: int = Field(default=64, gt=0, le=64)
+    output_cap_bytes: int = Field(default=4 * 1024 * 1024, gt=0, le=4 * 1024 * 1024)
+    scratch_mb: int = Field(default=256, gt=0, le=256)
+    nofile_limit: int = Field(default=256, gt=0, le=256)
+    cpu_limit: float = Field(default=1.0, gt=0, le=1.0)
     network_disabled: Literal[True] = True
     refuse_if_toolchain_absent: Literal[True] = True
     max_cost_per_session_usd: float = Field(default=1.0, gt=0)

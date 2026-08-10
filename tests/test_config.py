@@ -219,8 +219,13 @@ def test_formalization_defaults_pin_owner_decisions(tmp_path: Path) -> None:
     cfg = AppConfig.load(write(tmp_path, VALID), env={})
 
     assert cfg.formalization.lean_toolchain == "leanprover/lean4:v4.25.0"
+    assert cfg.formalization.lean_oci_image is None
+    assert cfg.formalization.lean_oci_runtime == "docker"
     assert cfg.formalization.elab_timeout_s == 60
     assert cfg.formalization.memory_cap_gb == 4
+    assert cfg.formalization.pids_limit == 64
+    assert cfg.formalization.output_cap_bytes == 4 * 1024 * 1024
+    assert cfg.formalization.scratch_mb == 256
     assert cfg.formalization.network_disabled is True
     assert cfg.formalization.refuse_if_toolchain_absent is True
     assert cfg.formalization.max_cost_per_session_usd == 1.0
@@ -231,7 +236,17 @@ def test_formalization_defaults_pin_owner_decisions(tmp_path: Path) -> None:
     "formalization_yaml",
     [
         "elab_timeout_s: 0",
+        "elab_timeout_s: 61",
         "memory_cap_gb: 0",
+        "memory_cap_gb: 5",
+        "pids_limit: 65",
+        "output_cap_bytes: 4194305",
+        "scratch_mb: 257",
+        "nofile_limit: 257",
+        "cpu_limit: 1.1",
+        "lean_oci_runtime: podman",
+        "lean_oci_image: ghcr.io/example/lean:latest",
+        "lean_oci_image: ghcr.io/example/lean@sha256:ABCDEF",
         "network_disabled: false",
         "refuse_if_toolchain_absent: false",
         "max_cost_per_session_usd: 0",

@@ -135,8 +135,12 @@ La escalada máxima es +1; una violación de contrato se oculta sin retry autom�
 
 ## Formalización del enunciado y Lean
 
-PR-4 requiere un proyecto Lake + Mathlib aprovisionado y fijado por el propietario. Configure
-`formalization.lean_project_dir`; paper-rag no instala Lean ni descarga Mathlib. Luego ejecute:
+La identidad de formalización requiere un proyecto Lake fijado por el propietario, pero S06 nunca
+lo monta ni ejecuta Lean en el host. Configure `formalization.lean_project_dir` para procedencia y
+un `formalization.lean_oci_image` revisado y fijado como `repositorio@sha256:...`; la imagen contiene
+las dependencias y los puntos de entrada de compilación/auditoría. paper-rag no descarga la imagen,
+Lean ni Mathlib. La capacidad permanece deshabilitada hasta el levantamiento explícito del gate de
+S01. Luego ejecute:
 
 ```bash
 paper-rag formalize start "ENUNCIADO INFORMAL"

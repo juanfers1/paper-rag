@@ -1,5 +1,9 @@
 # PR-4 runbook — statement formalization and Lean elaboration
 
+> **S06 update:** ADR-053 supersedes the host-process instructions and acceptance evidence retained
+> later in this historical PR-4 runbook. Current production construction is OCI-only, never mounts
+> the owner project, and remains S01-disabled until the reviewed exit-gate lift.
+
 PR-4 turns an informal mathematical statement into a human-confirmed normalized interpretation,
 generates a `sorry`-bodied Lean declaration, and checks that the declaration elaborates in a
 pinned, owner-provisioned Lean 4 + Mathlib project. The terminal success state for this workflow is
@@ -50,6 +54,8 @@ Configure the project path:
 formalization:
   lean_toolchain: "leanprover/lean4:v4.25.0"
   lean_project_dir: /absolute/path/to/pinned-mathlib-project
+  lean_oci_image: ghcr.io/OWNER/IMAGE@sha256:FULL_64_HEX_DIGEST
+  lean_oci_runtime: docker
   elab_timeout_s: 60
   memory_cap_gb: 4
   network_disabled: true
@@ -58,9 +64,11 @@ formalization:
   auto_confirm_interpretation: false
 ```
 
-A relative `lean_project_dir` is resolved relative to `config.yaml` by the CLI. The recorded
-`toolchain_id` combines the `lean-toolchain` content with a hash of `lake-manifest.json`; a missing
-or mismatched pin is refused rather than attributed to an unknown toolchain.
+A relative `lean_project_dir` is resolved relative to `config.yaml` by the CLI. Under ADR-053 the
+directory is read only for provenance and is never mounted into execution. The recorded
+`toolchain_id` combines the `lean-toolchain` content, a hash of `lake-manifest.json`, and the full
+OCI image digest. The image must already exist locally and provide the fixed compile/audit
+entrypoints; mutable tags, implicit pulls, missing pins, and host fallback are refused.
 
 ## 3. Start and inspect an interpretation
 
