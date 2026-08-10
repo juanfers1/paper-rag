@@ -17,8 +17,9 @@ ceiling failures.
 
 - Delete the host execution primitive and its public exports; only `formalization.oci` may launch
   the Docker CLI.
-- Require one locally provisioned digest-pinned image and fixed compile/audit entrypoints. Never
-  pull, invoke a shell, accept another runtime, or fall back to host Lean.
+- Require one locally provisioned digest-pinned image and fixed compile/audit entrypoints. Force
+  the standard local Unix daemon socket without inherited Docker context/proxy state. Never pull,
+  invoke a shell, accept another runtime, or fall back to host Lean.
 - Keep the owner project outside every container. Read its two pin files only to bind the existing
   manifest identity to the complete image digest.
 - Stage one generated source file and one artifact file under a fresh private root. Verify exact
@@ -28,8 +29,8 @@ ceiling failures.
 - Construct S05 evidence only from strict audit JSON plus host-known source/artifact/toolchain and
   attempt identities. Candidate-visible output remains diagnostic.
 - Enforce the S06 hard ceilings in validated config and in Docker arguments: 64 PIDs, 4 MiB combined
-  output, 256 MiB scratch, 60 seconds, 4 GiB, 256 file descriptors, and one CPU, all reducible but
-  never increasable.
+  output, 256 MiB scratch, one shared 60-second compile-plus-audit deadline, 4 GiB, 256 file
+  descriptors, and one CPU, all reducible but never increasable.
 - Keep `capabilities.real_lean_execution` pinned false. Gate lifting follows only after this card is
   independently approved and owner-merged.
 
@@ -39,7 +40,8 @@ ceiling failures.
 - staging symlink/unapproved entry and mutable/missing image/runtime;
 - PID exhaustion, scratch flood, stdout flood, timeout, cancellation, and surviving-container
   checks;
-- malformed, duplicate/trailing, conflicting, truncated, and candidate-stdout audit data;
+- malformed, duplicate-object, duplicate-key/trailing, conflicting, truncated, and candidate-stdout
+  audit data;
 - exact source/artifact/image/toolchain/compiler-attempt/audit-attempt binding; and
 - persistence of timeout as a failed elaboration with a non-success compiler row.
 

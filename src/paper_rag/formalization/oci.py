@@ -45,7 +45,7 @@ class ConfinedExecutionPolicy(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    timeout_s: int = Field(default=60, gt=0, le=60)
+    timeout_s: float = Field(default=60, gt=0, le=60)
     memory_cap_gb: int = Field(default=4, gt=0, le=4)
     pids_limit: int = Field(default=64, gt=0, le=64)
     output_cap_bytes: int = Field(default=4 * 1024 * 1024, gt=0, le=4 * 1024 * 1024)
@@ -104,7 +104,7 @@ class ConfinedExecutionRequest:
     input_container_path: str
     output_file: Path | None
     output_container_path: str | None
-    timeout_s: int
+    timeout_s: float
     memory_cap_gb: int
     pids_limit: int
     output_cap_bytes: int
@@ -136,6 +136,15 @@ class _AuditPayload(BaseModel):
 
     target_declaration: str = Field(min_length=1)
     transitive_axioms: list[str]
+
+
+def _reject_duplicate_json_keys(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    result: dict[str, object] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"duplicate JSON object key: {key}")
+        result[key] = value
+    return result
 
 
 def validate_digest_pinned_image(image: str) -> None:
@@ -212,6 +221,7 @@ class OciLeanCompiler:
 
     def compile(self, request: CompileRequest) -> CompileResult:
         self._cancel_event.clear()
+        attempt_deadline = time.monotonic() + request.timeout_s
         policy = self._settings.policy
         if request.timeout_s > policy.timeout_s:
             raise LeanToolchainError("requested timeout exceeds the confined execution ceiling")
@@ -341,6 +351,7 @@ class OciLeanCompiler:
                 diagnostic_axioms=diagnostic_axioms,
                 unsolved_goals=unsolved_goals,
                 remaining_output=remaining_output,
+                remaining_timeout_s=attempt_deadline - time.monotonic(),
             )
 
     def _audit_artifact(
@@ -356,8 +367,34 @@ class OciLeanCompiler:
         diagnostic_axioms: list[str],
         unsolved_goals: int,
         remaining_output: int,
+        remaining_timeout_s: float,
     ) -> CompileResult:
         audit_attempt_id = uuid.uuid4().hex
+        if remaining_timeout_s <= 0:
+            exhausted = ConfinedExecutionResult(
+                exit_code=-9,
+                timed_out=True,
+                cancelled=False,
+                output_truncated=False,
+                stdout="",
+                stderr="",
+                duration_ms=0,
+            )
+            return self._make_result(
+                compile_run=compile_run,
+                source_hash=source_hash,
+                compiler_attempt_id=compiler_attempt_id,
+                unsolved_goals=unsolved_goals,
+                diagnostic_axioms=diagnostic_axioms,
+                target_declaration_exists=False,
+                compiled_artifact_hash=artifact_hash,
+                audit_attempt_id=None,
+                proof_audit=ProofAuditResult(
+                    status=ProofAuditStatus.INCOMPLETE,
+                    detail="compile exhausted the combined compile/audit wall-time budget",
+                ),
+                audit_run=exhausted,
+            )
         with _private_stage() as audit_dir_raw:
             audit_dir = Path(audit_dir_raw)
             artifact_path = audit_dir / "Candidate.olean"
@@ -376,7 +413,7 @@ class OciLeanCompiler:
                     input_container_path=_AUDIT_ARTIFACT_IN_CONTAINER,
                     output_file=None,
                     output_container_path=None,
-                    timeout_s=request.timeout_s,
+                    timeout_s=remaining_timeout_s,
                     memory_cap_gb=request.memory_cap_gb,
                     output_cap_bytes=remaining_output,
                 )
@@ -422,9 +459,9 @@ class OciLeanCompiler:
                 duration_ms=duration_ms,
             )
         try:
-            decoded = json.loads(audit_run.stdout)
+            decoded = json.loads(audit_run.stdout, object_pairs_hook=_reject_duplicate_json_keys)
             payload = _AuditPayload.model_validate(decoded)
-        except (json.JSONDecodeError, ValidationError, TypeError) as exc:
+        except (ValueError, ValidationError, TypeError) as exc:
             return self._make_result(
                 compile_run=compile_run,
                 source_hash=source_hash,
@@ -532,7 +569,7 @@ class OciLeanCompiler:
         input_container_path: str,
         output_file: Path | None,
         output_container_path: str | None,
-        timeout_s: int,
+        timeout_s: float,
         memory_cap_gb: int,
         output_cap_bytes: int,
     ) -> ConfinedExecutionRequest:
@@ -567,6 +604,19 @@ class DockerOciExecutionBackend:
         self._runtime = runtime
 
     def execute(self, request: ConfinedExecutionRequest) -> ConfinedExecutionResult:
+        try:
+            ConfinedExecutionPolicy(
+                timeout_s=request.timeout_s,
+                memory_cap_gb=request.memory_cap_gb,
+                pids_limit=request.pids_limit,
+                output_cap_bytes=request.output_cap_bytes,
+                scratch_mb=request.scratch_mb,
+                nofile_limit=request.nofile_limit,
+                cpus=request.cpus,
+            )
+        except ValidationError as exc:
+            raise LeanToolchainError(f"OCI request exceeds a confinement ceiling: {exc}") from exc
+        deadline = time.monotonic() + request.timeout_s
         runtime = shutil.which(self._runtime)
         if runtime is None:
             raise LeanToolchainError(
@@ -577,10 +627,17 @@ class DockerOciExecutionBackend:
         self._verify_mount(request.staging_root, request.input_file)
         if request.output_file is not None:
             self._verify_mount(request.staging_root, request.output_file)
-        self._assert_image_local(runtime, request.image)
+        self._assert_image_local(
+            runtime,
+            request.image,
+            timeout_s=self._remaining_timeout(deadline, maximum=15),
+        )
 
         container_name = f"paper-rag-lean-{uuid.uuid4().hex}"
-        create = self._run_small(self._create_argv(runtime, container_name, request), timeout_s=15)
+        create = self._run_small(
+            self._create_argv(runtime, container_name, request),
+            timeout_s=self._remaining_timeout(deadline, maximum=15),
+        )
         if create.returncode != 0:
             raise LeanToolchainError(f"OCI container creation failed: {create.stderr.strip()}")
         container_id = create.stdout.strip()
@@ -629,7 +686,6 @@ class DockerOciExecutionBackend:
             ]
             for reader in readers:
                 reader.start()
-            deadline = time.monotonic() + request.timeout_s
             while proc.poll() is None:
                 if request.cancel_event.is_set():
                     cancelled = True
@@ -732,8 +788,8 @@ class DockerOciExecutionBackend:
         if not path.resolve(strict=True).is_relative_to(root):
             raise LeanToolchainError(f"OCI mount escapes its private staging root: {path}")
 
-    def _assert_image_local(self, runtime: str, image: str) -> None:
-        inspected = self._run_small([runtime, "image", "inspect", image], timeout_s=15)
+    def _assert_image_local(self, runtime: str, image: str, *, timeout_s: float) -> None:
+        inspected = self._run_small([runtime, "image", "inspect", image], timeout_s=timeout_s)
         if inspected.returncode != 0:
             raise LeanToolchainError(
                 f"digest-pinned OCI image is not present locally; refusing implicit pull: {image}"
@@ -759,7 +815,14 @@ class DockerOciExecutionBackend:
                 f"{result.stderr.strip()}"
             )
 
-    def _run_small(self, argv: list[str], *, timeout_s: int) -> subprocess.CompletedProcess[str]:
+    @staticmethod
+    def _remaining_timeout(deadline: float, *, maximum: float) -> float:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise LeanToolchainError("confined execution wall-time budget was exhausted")
+        return min(remaining, maximum)
+
+    def _run_small(self, argv: list[str], *, timeout_s: float) -> subprocess.CompletedProcess[str]:
         try:
             return subprocess.run(
                 argv,
@@ -777,4 +840,9 @@ class DockerOciExecutionBackend:
         """Use only the local default socket and a fixed executable search path."""
 
         runtime_dir = str(Path(runtime).parent)
-        return {"PATH": os.pathsep.join((runtime_dir, "/usr/bin", "/bin"))}
+        return {
+            "PATH": os.pathsep.join((runtime_dir, "/usr/bin", "/bin")),
+            "HOME": "/nonexistent",
+            "DOCKER_CONFIG": "/nonexistent/paper-rag-docker-config",
+            "DOCKER_HOST": "unix:///var/run/docker.sock",
+        }

@@ -115,6 +115,7 @@ def test_malformed_or_duplicate_audit_output_fails_closed(tmp_path: Path) -> Non
         '{"target_declaration":"wanted","transitive_axioms":[]}\n'
         '{"target_declaration":"wanted","transitive_axioms":[]}',
         '{"target_declaration":"other","transitive_axioms":[]}',
+        '{"target_declaration":"other","target_declaration":"wanted","transitive_axioms":[]}',
     ):
         backend = RecordingBackend(audit_stdout=raw)
         compiler = OciLeanCompiler(settings(tmp_path / stable_hash(raw)[:8]), backend=backend)
@@ -139,6 +140,54 @@ def test_output_truncation_cannot_produce_a_complete_audit(tmp_path: Path) -> No
     result = compiler.compile(request(compiler.toolchain_id))
     assert result.proof_audit.status is ProofAuditStatus.TRUNCATED
     assert result.target_declaration_exists is False
+
+
+@pytest.mark.security_regression
+def test_compile_and_audit_share_one_wall_time_budget(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    now = [100.0]
+    monkeypatch.setattr("paper_rag.formalization.oci.time.monotonic", lambda: now[0])
+    backend = RecordingBackend()
+    original = backend.execute
+
+    def advance_after_compile(req):  # type: ignore[no-untyped-def]
+        result = original(req)
+        if req.entrypoint.endswith("/compile"):
+            now[0] += 4.0
+        return result
+
+    backend.execute = advance_after_compile  # type: ignore[method-assign]
+    compiler = OciLeanCompiler(settings(tmp_path), backend=backend)
+    result = compiler.compile(request(compiler.toolchain_id))
+
+    assert result.proof_audit.status is ProofAuditStatus.COMPLETE
+    assert len(backend.requests) == 2
+    assert backend.requests[1].timeout_s == pytest.approx(6.0)  # type: ignore[attr-defined]
+
+
+@pytest.mark.security_regression
+def test_compile_that_exhausts_wall_budget_never_launches_audit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    now = [100.0]
+    monkeypatch.setattr("paper_rag.formalization.oci.time.monotonic", lambda: now[0])
+    backend = RecordingBackend()
+    original = backend.execute
+
+    def exhaust_after_compile(req):  # type: ignore[no-untyped-def]
+        result = original(req)
+        now[0] += 11.0
+        return result
+
+    backend.execute = exhaust_after_compile  # type: ignore[method-assign]
+    compiler = OciLeanCompiler(settings(tmp_path), backend=backend)
+    result = compiler.compile(request(compiler.toolchain_id))
+
+    assert len(backend.requests) == 1
+    assert result.timed_out is True
+    assert result.target_declaration_exists is False
+    assert result.proof_audit.status is ProofAuditStatus.INCOMPLETE
 
 
 @pytest.mark.security_regression
@@ -245,3 +294,54 @@ def test_docker_argv_has_every_confinement_flag_and_only_staged_file_mounts(
     assert str(source) in rendered and str(artifact) in rendered
     assert str(owner) not in rendered and "CANARY" not in rendered
     assert "HOME=/home/sandbox" in rendered
+
+
+def test_docker_cli_is_forced_to_the_local_socket_without_host_config_or_proxies() -> None:
+    env = DockerOciExecutionBackend._cli_env("/usr/bin/docker")
+    assert env == {
+        "PATH": "/usr/bin:/usr/bin:/bin",
+        "HOME": "/nonexistent",
+        "DOCKER_CONFIG": "/nonexistent/paper-rag-docker-config",
+        "DOCKER_HOST": "unix:///var/run/docker.sock",
+    }
+    assert not any("PROXY" in name or "CONTEXT" in name for name in env)
+
+
+@pytest.mark.security_regression
+def test_backend_revalidates_hard_ceilings_before_runtime_discovery(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stage = tmp_path / "stage"
+    stage.mkdir()
+    source = stage / "Candidate.lean"
+    source.write_text(SOURCE, encoding="utf-8")
+    manifest = stage / "manifest.json"
+    manifest.write_text("{}", encoding="utf-8")
+    req = ConfinedExecutionRequest(
+        image=IMAGE,
+        entrypoint="/opt/paper-rag/bin/compile",
+        args=("/input/Candidate.lean",),
+        staging_root=stage,
+        approved_names=frozenset({"Candidate.lean", "manifest.json"}),
+        input_file=source,
+        input_container_path="/input/Candidate.lean",
+        output_file=None,
+        output_container_path=None,
+        timeout_s=60,
+        memory_cap_gb=4,
+        pids_limit=65,
+        output_cap_bytes=4 * 1024 * 1024,
+        scratch_mb=256,
+        nofile_limit=256,
+        cpus=1.0,
+        cancel_event=threading.Event(),
+    )
+    discoveries: list[str] = []
+    monkeypatch.setattr(
+        "paper_rag.formalization.oci.shutil.which",
+        lambda name: discoveries.append(name) or "/usr/bin/docker",
+    )
+
+    with pytest.raises(LeanToolchainError, match="confinement ceiling"):
+        DockerOciExecutionBackend().execute(req)
+    assert discoveries == []

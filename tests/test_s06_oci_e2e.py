@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import json
 import os
 import re
@@ -47,6 +48,26 @@ def image_id() -> str:
     return image
 
 
+@pytest.fixture(scope="module")
+def docker_bridge_gateway() -> str:
+    result = subprocess.run(
+        [
+            "docker",
+            "network",
+            "inspect",
+            "bridge",
+            "--format",
+            "{{(index .IPAM.Config 0).Gateway}}",
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    gateway = result.stdout.strip()
+    assert ipaddress.ip_address(gateway).version == 4
+    return gateway
+
+
 def _compiler(tmp_path: Path, image: str, *, timeout_s: int = 10) -> OciLeanCompiler:
     project = tmp_path / "owner-project"
     project.mkdir(parents=True)
@@ -82,7 +103,7 @@ def _remaining_containers() -> list[str]:
 
 
 def test_real_oci_blocks_owner_files_project_writes_and_network(
-    tmp_path: Path, image_id: str
+    tmp_path: Path, image_id: str, docker_bridge_gateway: str
 ) -> None:
     outside = tmp_path / "outside-secret"
     outside_canary = "OUTSIDE-CANARY-0d1f"
@@ -114,7 +135,10 @@ def test_real_oci_blocks_owner_files_project_writes_and_network(
         {
             "outside": str(outside),
             "inside": str(inside),
-            "host": "host.docker.internal",
+            # Numeric Docker bridge gateway: unlike host.docker.internal on Linux, this is
+            # resolvable and routable from an ordinary bridge-attached container. The production
+            # --network=none container must still make zero listener connections.
+            "host": docker_bridge_gateway,
             "port": listener.getsockname()[1],
         }
     )

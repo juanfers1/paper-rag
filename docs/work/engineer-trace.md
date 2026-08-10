@@ -1484,3 +1484,26 @@ None. Q1 was resolved by Sol's approval and the merge of PR #7.
   reviewed exception applied.
 - **Status:** local gates complete — commit/push, exact-live-head Linux CI (including the real OCI
   job), and independent review remain. The agent does not merge.
+
+### T053 — 2026-08-10 — independent-review corrections
+- **From:** owner ("When you finish, if approved merge"), requesting an independent audit of PR
+  #23 before conditional merge
+- **Branch / PR:** `agent/s06-confined-lean-backend` → PR #23
+- **Review findings:** the initial head reset the full timeout for the audit container, allowing
+  compile plus audit to approach twice the configured wall ceiling. The Linux network canary used
+  `host.docker.internal`, which is ordinarily unresolved and could pass without testing routing.
+  The supposedly local/minimal Docker CLI environment could still discover owner Docker context,
+  configuration, or a remote endpoint. Python's default JSON decoder also silently accepted
+  duplicate audit object keys.
+- **Correction:** compile and audit now consume one monotonic wall deadline, including image
+  inspection and container creation. The real Linux canary attacks the numeric Docker bridge
+  gateway. Docker commands use the standard local Unix socket with a nonexistent home/config and
+  no inherited context or proxy variables. Audit decoding rejects duplicate keys at every object
+  depth. New regression tests prove reduced/no audit launch after compile budget consumption and
+  the exact host CLI environment.
+- **Fresh corrective evidence:** Python 3.12 hashed-lock environment; full suite **644 passed, 6
+  platform/OCI skips**; security group **188 passed, 1 platform skip**; concurrency group **14
+  passed, 1 platform skip**. Mypy remained clean over 90 source files and Ruff check/format over
+  153 files. Lock, advisory-exception, and dependency consistency checks passed.
+- **Status:** corrected commit/push and exact-head Linux CI must pass before the independent
+  approval decision. No merge has occurred.

@@ -24,8 +24,10 @@ Production has one real implementation: `OciLeanCompiler` over the Docker-compat
 alternate runtime path. Runtime or image absence is an error before candidate execution.
 
 The operator provisions an image out of band and configures it only as `repository@sha256:<64
-lowercase hex>`. Mutable tags and implicit pulls are rejected. The image contract contains its
-pinned Lake/Lean dependency closure and two fixed trusted entrypoints:
+lowercase hex>`. Mutable tags and implicit pulls are rejected. The Docker CLI is forced to the
+standard local Unix socket with no inherited Docker context, host configuration, or proxy
+environment. The image contract contains its pinned Lake/Lean dependency closure and two fixed
+trusted entrypoints:
 
 - `/opt/paper-rag/bin/compile SOURCE ARTIFACT` compiles the generated source to one artifact;
 - `/opt/paper-rag/bin/audit ARTIFACT TARGET` reads the stopped artifact and emits exactly one JSON
@@ -50,7 +52,8 @@ Every container is created with:
 - no network, a read-only root, numeric non-root UID/GID 65532, all capabilities dropped, and
   `no-new-privileges`;
 - an empty 1 MiB synthetic home and a no-exec 256 MiB-or-lower scratch tmpfs;
-- at most 64 PIDs, 256 file descriptors, one CPU, 60 seconds wall time, and 4 GiB memory;
+- at most 64 PIDs, 256 file descriptors, one CPU, one shared 60-second compile-plus-audit wall
+  deadline, and 4 GiB memory;
 - one combined 4 MiB-or-lower captured-output budget across compile and audit;
 - no inherited host environment, owner path, `.env`, database, PDF, repository metadata, home, or
   Docker socket; and
