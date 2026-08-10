@@ -60,6 +60,7 @@ def test_migrate_from_empty_then_idempotent(tmp_path: Path) -> None:
         "0004_lexical_index",
         "0005_socratic_sessions",
         "0006_formalization",
+        "0007_proof_audit_evidence",
     ]
     assert d.migrate() == []
     # chunk_fts accepts the ADR-018 delete-then-insert idiom and BM25 queries.
@@ -91,6 +92,7 @@ def test_migrate_pr0_database_to_pr1(tmp_path: Path) -> None:
         "0004_lexical_index",
         "0005_socratic_sessions",
         "0006_formalization",
+        "0007_proof_audit_evidence",
     ]
     assert upgraded.connect().execute("SELECT COUNT(*) FROM proof_units").fetchone()[0] == 0
 
@@ -110,6 +112,7 @@ def test_migrate_pr1_database_to_pr2(tmp_path: Path) -> None:
         "0004_lexical_index",
         "0005_socratic_sessions",
         "0006_formalization",
+        "0007_proof_audit_evidence",
     ]
     table = (
         upgraded.connect()
@@ -141,7 +144,11 @@ def test_migrate_pr2_database_to_pr3(tmp_path: Path) -> None:
     old.close()
 
     upgraded = Database(path, migrations_dir=migrations)
-    assert upgraded.migrate() == ["0005_socratic_sessions", "0006_formalization"]
+    assert upgraded.migrate() == [
+        "0005_socratic_sessions",
+        "0006_formalization",
+        "0007_proof_audit_evidence",
+    ]
     tables = {
         row["name"]
         for row in upgraded.connect().execute("SELECT name FROM sqlite_master WHERE type='table'")
@@ -173,12 +180,64 @@ def test_migrate_pr3_database_to_pr4(tmp_path: Path) -> None:
     old.close()
 
     upgraded = Database(path, migrations_dir=migrations)
-    assert upgraded.migrate() == ["0006_formalization"]
+    assert upgraded.migrate() == ["0006_formalization", "0007_proof_audit_evidence"]
     tables = {
         row["name"]
         for row in upgraded.connect().execute("SELECT name FROM sqlite_master WHERE type='table'")
     }
     assert {"formalization_sessions", "compiler_runs"} <= tables
+
+
+@pytest.mark.security_regression
+def test_migration_0007_marks_historical_compiler_runs_audit_incomplete(
+    tmp_path: Path, config: AppConfig
+) -> None:
+    migrations = Path(__file__).resolve().parents[1] / "migrations"
+    pre_s05 = tmp_path / "pre-s05-migrations"
+    pre_s05.mkdir()
+    for name in (
+        "0001_init.sql",
+        "0002_eval_provenance.sql",
+        "0003_proof_units.sql",
+        "0004_lexical_index.sql",
+        "0005_socratic_sessions.sql",
+        "0006_formalization.sql",
+    ):
+        shutil.copyfile(migrations / name, pre_s05 / name)
+
+    path = tmp_path / "historical.sqlite3"
+    old = Database(path, migrations_dir=pre_s05)
+    old.migrate()
+    ids = ensure_bootstrap(old.connect(), config)
+    session_id = FormalizationSessionsRepo(old.connect()).create(
+        project_id=ids["project_id"], statement_text="True"
+    )
+    job_id, _ = JobsRepo(old.connect()).get_or_create(
+        project_id=ids["project_id"],
+        task_name="formalization",
+        idempotency_key="historical-run",
+        requested_model_id=None,
+        prompt_version="statement_v1",
+        config_hash=config.config_hash,
+        input_content_hash="h" * 64,
+    )
+    old.connect().execute(
+        "INSERT INTO compiler_runs (session_id, job_id, toolchain_id, "
+        "submitted_source_hash, compiled_source_hash, exit_code, timed_out, "
+        "target_declaration_exists, unsolved_goals, transitive_axioms_json) "
+        "VALUES (?, ?, ?, ?, ?, 0, 0, 1, 0, '[]')",
+        (session_id, job_id, "lean#old", "s" * 64, "s" * 64),
+    )
+    old.connect().commit()
+    old.close()
+
+    upgraded = Database(path, migrations_dir=migrations)
+    assert upgraded.migrate() == ["0007_proof_audit_evidence"]
+    row = upgraded.connect().execute("SELECT * FROM compiler_runs").fetchone()
+    assert row["audit_status"] == "incomplete"
+    assert row["audit_format_version"] is None
+    assert row["audit_envelope_json"] is None
+    assert row["audit_attempt_id"] is None
 
 
 def test_foreign_keys_enforced(db: Database) -> None:

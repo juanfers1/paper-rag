@@ -183,8 +183,8 @@ listed order and rebase/retest after the preceding migration lands.
 |---|---|---|
 | ADR-041 | S02A | dependency lock and advisory policy |
 | ADR-042 | S03 | collection identity as a data-plane invariant |
-| ADR-043 | S05 | structured fail-closed proof audit evidence |
-| ADR-044 | S06 | confined OCI execution superseding ADR-033 |
+| ADR-052 | S05 | structured fail-closed proof audit evidence (043 was already assigned) |
+| ADR-053 | S06 | confined OCI execution superseding ADR-033 (044 was already assigned) |
 | ADR-045 | S09A | execution leases, fencing, indeterminate outcomes, result artifacts |
 | ADR-046 | S10 | DB-backed approvals and budget reservations |
 | ADR-047 | S11 | hostile-browser loopback boundary and local assets |
@@ -449,7 +449,8 @@ candidate and target; raw compiler stdout is never evidence by omission.
 
 **In scope**
 
-- Add ADR-043 defining the structured audit envelope and fail-closed behavior.
+- Add ADR-052 defining the structured audit envelope and fail-closed behavior (ADR-043 was already
+  assigned to S07 before S05 began).
 - Distinguish explicit “no axioms” from missing, malformed, duplicate, conflicting, decoy, or
   truncated audit data.
 - Define an out-of-band structured audit result contract supplied by a trusted execution backend,
@@ -494,7 +495,7 @@ process trees, or use the network.
 
 **In scope**
 
-- Add ADR-044 superseding ADR-033's host-process assumptions.
+- Add ADR-053 superseding ADR-033's host-process assumptions (ADR-044 was already assigned to S04).
 - Define a reusable confined-execution policy plus `LeanExecutionBackend`; production accepts only
   the Docker-compatible OCI implementation. No silent host fallback.
 - Run as non-root in a digest-pinned image with a read-only root/toolchain, minimal generated input,

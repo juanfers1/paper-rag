@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -16,6 +17,7 @@ from paper_rag.db import (
     SourceDocumentsRepo,
     ensure_bootstrap,
 )
+from paper_rag.domain.proof_audit import ProofAuditEnvelope, ProofAuditResult, ProofAuditStatus
 from paper_rag.domain.verification import VerificationEvidence, VerificationStatus
 from paper_rag.errors import ConfigError, FormalizationError, LeanToolchainError
 from paper_rag.formalization import (
@@ -353,6 +355,24 @@ def _closed_proof_result(
     source: str, *, success: bool, error_message: str | None = None
 ) -> ProofSearchResult:
     source_hash = stable_hash(source)
+    compiler_attempt_id = "compile-success"
+    artifact_hash = stable_hash("artifact-success")
+    toolchain_id = "lean-a#manifest-a"
+    proof_audit = ProofAuditResult(
+        status=ProofAuditStatus.COMPLETE,
+        envelopes=[
+            ProofAuditEnvelope(
+                audit_attempt_id="audit-success",
+                compiler_attempt_id=compiler_attempt_id,
+                target_declaration="finite_subgroup_cyclic",
+                submitted_source_hash=source_hash,
+                compiled_source_hash=source_hash,
+                compiled_artifact_hash=artifact_hash,
+                toolchain_id=toolchain_id,
+                transitive_axioms=[],
+            ).model_dump(mode="json")
+        ],
+    )
     step = ProofSearchStep(
         step_index=1,
         tactic_code="trivial",
@@ -365,15 +385,24 @@ def _closed_proof_result(
         duration_ms=1,
         target_declaration_exists=True,
         compiled_source_hash=source_hash,
+        compiler_attempt_id=compiler_attempt_id,
+        audit_attempt_id="audit-success",
+        compiled_artifact_hash=artifact_hash,
+        proof_audit=proof_audit,
     )
     evidence = VerificationEvidence(
         compiler_exit_code=0,
         target_declaration_exists=True,
         unsolved_goals=0,
-        transitive_axioms=[],
         axiom_allowlist=["propext", "Classical.choice", "Quot.sound"],
         compiled_source_hash=source_hash,
         submitted_source_hash=source_hash,
+        target_declaration="finite_subgroup_cyclic",
+        toolchain_id=toolchain_id,
+        compiler_attempt_id=compiler_attempt_id,
+        audit_attempt_id="audit-success",
+        compiled_artifact_hash=artifact_hash,
+        proof_audit=proof_audit,
     )
     return ProofSearchResult(
         success=success,
@@ -399,6 +428,15 @@ def test_proof_search_retry_replaces_attempt_metadata_and_scopes_toolchain(tmp_p
     assert persisted is True
     assert error is None
     assert first_job_id is not None
+    run = env["compiler_runs"].list_for_session(session_id)[-1]
+    assert run["audit_status"] == "complete"
+    assert run["audit_format_version"] == "proof-audit-v1"
+    assert run["compiler_attempt_id"] == "compile-success"
+    assert run["audit_attempt_id"] == "audit-success"
+    assert run["audit_target_declaration"] == "finite_subgroup_cyclic"
+    assert run["audit_submitted_source_hash"] == stable_hash(source)
+    assert run["audit_compiled_artifact_hash"] == stable_hash("artifact-success")
+    assert run["audit_toolchain_id"] == "lean-a#manifest-a"
 
     persisted, retry_job_id, error = persist_proof_search_result(
         session_id,
@@ -425,6 +463,62 @@ def test_proof_search_retry_replaces_attempt_metadata_and_scopes_toolchain(tmp_p
         result=_closed_proof_result(source, success=False, error_message="other toolchain"),
     )
     assert other_toolchain_job_id != first_job_id
+
+
+@pytest.mark.security_regression
+def test_proof_persistence_rejects_audit_from_different_compiler_step(tmp_path: Path) -> None:
+    env = formalization_env(tmp_path, [VALID_INTERPRETATION, VALID_STATEMENT])
+    deps = env["deps_for"]()
+    session_id = generate_ready_session(env, deps)
+    sessions = env["sessions"]
+    assert isinstance(sessions, FormalizationSessionsRepo)
+    before = sessions.get(session_id)["generated_statement_json"]
+    source = "theorem finite_subgroup_cyclic (G : Type*) [Group G] : True := by trivial"
+    result = _closed_proof_result(source, success=True)
+    mismatched_step = replace(result.steps[0], compiler_attempt_id="different-compile")
+    result = replace(result, steps=[mismatched_step])
+
+    persisted, job_id, error = persist_proof_search_result(
+        session_id,
+        deps=deps,
+        toolchain_id="lean-a#manifest-a",
+        result=result,
+    )
+
+    assert persisted is False
+    assert job_id is not None
+    assert "no compiler step matches" in (error or "")
+    assert sessions.get(session_id)["generated_statement_json"] == before
+    metadata = json.loads(env["jobs"].get(job_id)["metadata_json"])
+    assert metadata["goals_closed"] is False
+
+
+@pytest.mark.security_regression
+def test_proof_persistence_rejects_duplicate_matching_attempts(tmp_path: Path) -> None:
+    env = formalization_env(tmp_path, [VALID_INTERPRETATION, VALID_STATEMENT])
+    deps = env["deps_for"]()
+    session_id = generate_ready_session(env, deps)
+    sessions = env["sessions"]
+    assert isinstance(sessions, FormalizationSessionsRepo)
+    before = sessions.get(session_id)["generated_statement_json"]
+    source = "theorem finite_subgroup_cyclic (G : Type*) [Group G] : True := by trivial"
+    result = _closed_proof_result(source, success=True)
+    duplicate = replace(result.steps[0], step_index=2)
+    result = replace(result, steps=[result.steps[0], duplicate])
+
+    persisted, job_id, error = persist_proof_search_result(
+        session_id,
+        deps=deps,
+        toolchain_id="lean-a#manifest-a",
+        result=result,
+    )
+
+    assert persisted is False
+    assert job_id is not None
+    assert "multiple compiler steps match" in (error or "")
+    assert sessions.get(session_id)["generated_statement_json"] == before
+    metadata = json.loads(env["jobs"].get(job_id)["metadata_json"])
+    assert metadata["goals_closed"] is False
 
 
 class RefusingCompiler:

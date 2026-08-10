@@ -31,7 +31,7 @@ from paper_rag.domain.verification import (
 )
 
 if TYPE_CHECKING:
-    from paper_rag.formalization.search import ProofSearchResult
+    from paper_rag.formalization.search import ProofSearchResult, ProofSearchStep
 from paper_rag.errors import ConfigError, FormalizationError, LeanToolchainError
 from paper_rag.formalization.interpretation import (
     INTERPRETATION_PROMPT_VERSION,
@@ -453,6 +453,7 @@ def _create_elaboration_job(
 
 def _bind_success_evidence(
     result: ProofSearchResult,
+    expected_toolchain_id: str | None = None,
 ) -> tuple[VerificationEvidence, int] | str:
     """Bind verification evidence to ``result.final_code`` and its compiler step.
 
@@ -461,6 +462,8 @@ def _bind_success_evidence(
     evidence = result.verification_evidence
     if evidence is None:
         return "proof search reported success without verification evidence"
+    if expected_toolchain_id is not None and evidence.toolchain_id != expected_toolchain_id:
+        return "verification evidence toolchain_id does not match persistence toolchain_id"
 
     final_hash = stable_hash(result.final_code)
     if evidence.submitted_source_hash != final_hash:
@@ -477,7 +480,7 @@ def _bind_success_evidence(
     if result.frozen_prefix is not None and not result.final_code.startswith(result.frozen_prefix):
         return "final_code does not preserve the frozen declaration prefix"
 
-    success_idx: int | None = None
+    matching_indices: list[int] = []
     for idx in range(len(result.steps) - 1, -1, -1):
         step = result.steps[idx]
         if step.full_code != result.final_code:
@@ -488,17 +491,28 @@ def _bind_success_evidence(
             continue
         if step.unsolved_goals != evidence.unsolved_goals:
             continue
-        if list(step.transitive_axioms) != list(evidence.transitive_axioms):
-            continue
         if step.target_declaration_exists != evidence.target_declaration_exists:
             continue
         if step.compiled_source_hash != evidence.compiled_source_hash:
             continue
-        success_idx = idx
-        break
+        if step.compiler_attempt_id != evidence.compiler_attempt_id:
+            continue
+        if step.audit_attempt_id != evidence.audit_attempt_id:
+            continue
+        if step.compiled_artifact_hash != evidence.compiled_artifact_hash:
+            continue
+        if step.proof_audit != evidence.proof_audit:
+            continue
+        matching_indices.append(idx)
 
-    if success_idx is None:
+    if not matching_indices:
         return "no compiler step matches final_code and verification evidence"
+    if len(matching_indices) != 1:
+        return (
+            "multiple compiler steps match final_code and verification evidence; "
+            "audit attribution is ambiguous"
+        )
+    success_idx = matching_indices[0]
 
     try:
         assert_verification_evidence(evidence)
@@ -552,6 +566,10 @@ def persist_proof_search_result(
                     "unsolved_goals": step.unsolved_goals,
                     "transitive_axioms": step.transitive_axioms,
                     "compiled_source_hash": step.compiled_source_hash,
+                    "compiler_attempt_id": step.compiler_attempt_id,
+                    "audit_attempt_id": step.audit_attempt_id,
+                    "compiled_artifact_hash": step.compiled_artifact_hash,
+                    "proof_audit": step.proof_audit.model_dump(mode="json"),
                 }
                 for step in result.steps
             ],
@@ -612,7 +630,8 @@ def persist_proof_search_result(
     if not result.success:
         message = result.error_message or "proof search did not close goals"
         with conn:
-            last_run_id = _insert_search_runs(conn, session_id, job_id, toolchain_id, result)
+            run_ids = _insert_search_runs(conn, session_id, job_id, toolchain_id, result)
+            last_run_id = run_ids[-1] if run_ids else None
             _replace_job_metadata_tx(
                 conn,
                 job_id,
@@ -625,7 +644,7 @@ def persist_proof_search_result(
             _finish_job_tx(conn, job_id, status="succeeded")
         return False, job_id, message
 
-    bound = _bind_success_evidence(result)
+    bound = _bind_success_evidence(result, expected_toolchain_id=toolchain_id)
     if isinstance(bound, str):
         message = bound
         with conn:
@@ -654,20 +673,12 @@ def persist_proof_search_result(
     updated_json = updated.model_dump_json()
 
     with conn:
-        last_run_id = _insert_search_runs(conn, session_id, job_id, toolchain_id, result)
-        # Prefer the run id of the bound success step when available.
-        success_run_id = last_run_id
-        if success_idx is not None:
-            # Runs are inserted in step order; lastrowids are sequential per insert.
-            # Re-read the run for this step's source hash to get the exact id.
-            submitted = stable_hash(result.steps[success_idx].full_code)
-            row = conn.execute(
-                "SELECT id FROM compiler_runs WHERE session_id=? AND job_id=? "
-                "AND submitted_source_hash=? ORDER BY id DESC LIMIT 1",
-                (session_id, job_id, submitted),
-            ).fetchone()
-            if row is not None:
-                success_run_id = int(row["id"])
+        run_ids = _insert_search_runs(conn, session_id, job_id, toolchain_id, result)
+        if success_idx >= len(run_ids):
+            raise RuntimeError("persisted compiler run cannot be rebound to success audit")
+        # Bind directly to the row inserted for the unique success step. Re-querying by identity
+        # could select an older retry that shares the same job and attempt ids.
+        success_run_id = run_ids[success_idx]
 
         cursor = conn.execute(
             "UPDATE formalization_sessions SET generated_statement_json=?, "
@@ -700,9 +711,9 @@ def _insert_search_runs(
     job_id: str,
     toolchain_id: str,
     result: ProofSearchResult,
-) -> int | None:
-    """Insert compiler runs with verbatim compiler fields. Returns last run id."""
-    last_run_id: int | None = None
+) -> list[int]:
+    """Insert compiler runs with verbatim fields; return ids aligned with ``result.steps``."""
+    run_ids: list[int] = []
     for step in result.steps:
         submitted = stable_hash(step.full_code)
         # Preserve missing compiled hash as NULL — never synthesize from submitted.
@@ -711,7 +722,12 @@ def _insert_search_runs(
             "INSERT INTO compiler_runs (session_id, job_id, toolchain_id, "
             "submitted_source_hash, compiled_source_hash, exit_code, timed_out, "
             "target_declaration_exists, unsolved_goals, transitive_axioms_json, "
-            "stdout, stderr, duration_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "stdout, stderr, duration_ms, compiler_attempt_id, compiled_artifact_hash, "
+            "audit_status, audit_format_version, audit_envelope_json, audit_attempt_id, "
+            "audit_target_declaration, "
+            "audit_submitted_source_hash, audit_compiled_source_hash, "
+            "audit_compiled_artifact_hash, audit_toolchain_id) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 session_id,
                 job_id,
@@ -726,11 +742,38 @@ def _insert_search_runs(
                 step.stdout,
                 step.stderr,
                 step.duration_ms,
+                step.compiler_attempt_id,
+                step.compiled_artifact_hash,
+                step.proof_audit.status.value,
+                _single_audit_field(step, "schema_version"),
+                json.dumps(step.proof_audit.model_dump(mode="json"), sort_keys=True),
+                step.audit_attempt_id,
+                _single_audit_field(step, "target_declaration"),
+                _single_audit_field(step, "submitted_source_hash"),
+                _single_audit_field(step, "compiled_source_hash"),
+                _single_audit_field(step, "compiled_artifact_hash"),
+                _single_audit_field(step, "toolchain_id"),
             ),
         )
-        if cur.lastrowid is not None:
-            last_run_id = int(cur.lastrowid)
-    return last_run_id
+        if cur.lastrowid is None:
+            raise RuntimeError("SQLite did not return a compiler run id")
+        run_ids.append(int(cur.lastrowid))
+    return run_ids
+
+
+def _single_audit_field(step: ProofSearchStep, field_name: str) -> str | None:
+    """Return a field only from one schema-valid envelope; never synthesize evidence."""
+    from paper_rag.domain.proof_audit import ProofAuditEnvelope
+
+    audit = step.proof_audit
+    if len(audit.envelopes) != 1:
+        return None
+    try:
+        envelope = ProofAuditEnvelope.model_validate(audit.envelopes[0])
+    except ValueError:
+        return None
+    value = getattr(envelope, field_name)
+    return str(value)
 
 
 def _replace_job_metadata_tx(
@@ -860,6 +903,10 @@ def elaborate_statement(
         stdout=result.stdout,
         stderr=result.stderr,
         duration_ms=result.duration_ms,
+        compiler_attempt_id=result.compiler_attempt_id,
+        audit_attempt_id=result.audit_attempt_id,
+        compiled_artifact_hash=result.compiled_artifact_hash,
+        proof_audit=result.proof_audit,
     )
     deps.jobs.merge_metadata(job_id, {"compiler_run_id": run_id})
     evidence = StatementElaborationEvidence(

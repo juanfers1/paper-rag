@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from paper_rag.config import stable_hash
+from paper_rag.domain.proof_audit import ProofAuditResult
 from paper_rag.domain.verification import (
     VerificationEvidence,
     assert_verification_evidence,
@@ -88,6 +89,10 @@ class ProofSearchStep:
     duration_ms: int
     target_declaration_exists: bool
     compiled_source_hash: str | None
+    compiler_attempt_id: str | None = None
+    audit_attempt_id: str | None = None
+    compiled_artifact_hash: str | None = None
+    proof_audit: ProofAuditResult = field(default_factory=ProofAuditResult)
     timed_out: bool = False
 
 
@@ -132,6 +137,10 @@ def _step_from_compile(
         duration_ms=res.duration_ms,
         target_declaration_exists=bool(res.target_declaration_exists),
         compiled_source_hash=res.compiled_source_hash,
+        compiler_attempt_id=res.compiler_attempt_id,
+        audit_attempt_id=res.audit_attempt_id,
+        compiled_artifact_hash=res.compiled_artifact_hash,
+        proof_audit=res.proof_audit,
         timed_out=bool(res.timed_out),
     )
 
@@ -141,15 +150,22 @@ def _evidence_for(
     full_code: str,
     res: Any,
     axiom_allowlist: list[str],
+    target_declaration: str,
+    toolchain_id: str,
 ) -> VerificationEvidence:
     return VerificationEvidence(
         compiler_exit_code=res.exit_code,
         target_declaration_exists=res.target_declaration_exists,
         unsolved_goals=res.unsolved_goals,
-        transitive_axioms=list(res.transitive_axioms),
         axiom_allowlist=axiom_allowlist,
         compiled_source_hash=res.compiled_source_hash,
         submitted_source_hash=stable_hash(full_code),
+        target_declaration=target_declaration,
+        toolchain_id=toolchain_id,
+        compiler_attempt_id=res.compiler_attempt_id,
+        audit_attempt_id=res.audit_attempt_id,
+        compiled_artifact_hash=res.compiled_artifact_hash,
+        proof_audit=res.proof_audit,
     )
 
 
@@ -221,7 +237,13 @@ class ProofSearchEngine:
             _step_from_compile(step_index=0, tactic_code="initial", full_code=current_code, res=res)
         )
 
-        ev_0 = _evidence_for(full_code=current_code, res=res, axiom_allowlist=self.axiom_allowlist)
+        ev_0 = _evidence_for(
+            full_code=current_code,
+            res=res,
+            axiom_allowlist=self.axiom_allowlist,
+            target_declaration=target_decl_name,
+            toolchain_id=self.toolchain_id,
+        )
         try:
             assert_verification_evidence(ev_0)
             # Already closed without search (no sorry body, or already proved).
@@ -351,6 +373,10 @@ class ProofSearchEngine:
                         duration_ms=0,
                         target_declaration_exists=bool(res.target_declaration_exists),
                         compiled_source_hash=res.compiled_source_hash,
+                        compiler_attempt_id=res.compiler_attempt_id,
+                        audit_attempt_id=res.audit_attempt_id,
+                        compiled_artifact_hash=res.compiled_artifact_hash,
+                        proof_audit=res.proof_audit,
                         timed_out=bool(res.timed_out),
                     )
                 )
@@ -374,7 +400,11 @@ class ProofSearchEngine:
             current_code = candidate_code
 
             evidence = _evidence_for(
-                full_code=candidate_code, res=res, axiom_allowlist=self.axiom_allowlist
+                full_code=candidate_code,
+                res=res,
+                axiom_allowlist=self.axiom_allowlist,
+                target_declaration=target_decl_name,
+                toolchain_id=self.toolchain_id,
             )
             try:
                 # Evidence must describe this exact candidate source.

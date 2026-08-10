@@ -9,6 +9,11 @@ from enum import StrEnum
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from paper_rag.domain.proof_audit import (
+    ProofAuditEnvelope,
+    ProofAuditResult,
+    ProofAuditStatus,
+)
 from paper_rag.errors import PaperRagError
 
 
@@ -54,10 +59,15 @@ class VerificationEvidence(BaseModel):
     compiler_exit_code: int
     target_declaration_exists: bool
     unsolved_goals: int = Field(ge=0)
-    transitive_axioms: list[str]
     axiom_allowlist: list[str]
     compiled_source_hash: str
     submitted_source_hash: str
+    target_declaration: str
+    toolchain_id: str
+    compiler_attempt_id: str | None
+    audit_attempt_id: str | None
+    compiled_artifact_hash: str | None
+    proof_audit: ProofAuditResult
 
 
 def can_transition(current: VerificationStatus, new: VerificationStatus) -> bool:
@@ -126,16 +136,54 @@ def assert_verification_evidence(evidence: VerificationEvidence) -> None:
         problems.append("target declaration does not exist")
     if evidence.unsolved_goals != 0:
         problems.append(f"unsolved_goals == {evidence.unsolved_goals}, expected 0")
-    if "sorryAx" in evidence.transitive_axioms:
-        problems.append("'sorryAx' present in transitive axioms (proof contains sorry)")
-    non_allowlisted = [
-        ax
-        for ax in evidence.transitive_axioms
-        if ax != "sorryAx" and ax not in evidence.axiom_allowlist
-    ]
-    if non_allowlisted:
-        problems.append(f"non-allowlisted axioms: {non_allowlisted}")
     if evidence.compiled_source_hash != evidence.submitted_source_hash:
         problems.append("compiled_source_hash != submitted_source_hash")
+
+    envelope: ProofAuditEnvelope | None = None
+    if evidence.proof_audit.status is not ProofAuditStatus.COMPLETE:
+        problems.append(
+            f"proof audit status is {evidence.proof_audit.status.value}, expected complete"
+        )
+    if len(evidence.proof_audit.envelopes) != 1:
+        problems.append(
+            f"proof audit supplied {len(evidence.proof_audit.envelopes)} envelopes, "
+            "expected exactly 1"
+        )
+    elif evidence.proof_audit.status is ProofAuditStatus.COMPLETE:
+        try:
+            envelope = ProofAuditEnvelope.model_validate(evidence.proof_audit.envelopes[0])
+        except ValueError as exc:
+            problems.append(f"proof audit envelope is malformed: {exc}")
+
+    if envelope is not None:
+        bindings = (
+            ("compiler_attempt_id", envelope.compiler_attempt_id, evidence.compiler_attempt_id),
+            ("audit_attempt_id", envelope.audit_attempt_id, evidence.audit_attempt_id),
+            ("target_declaration", envelope.target_declaration, evidence.target_declaration),
+            (
+                "submitted_source_hash",
+                envelope.submitted_source_hash,
+                evidence.submitted_source_hash,
+            ),
+            ("compiled_source_hash", envelope.compiled_source_hash, evidence.compiled_source_hash),
+            (
+                "compiled_artifact_hash",
+                envelope.compiled_artifact_hash,
+                evidence.compiled_artifact_hash,
+            ),
+            ("toolchain_id", envelope.toolchain_id, evidence.toolchain_id),
+        )
+        for name, audited, expected in bindings:
+            if expected is None or audited != expected:
+                problems.append(f"proof audit {name} does not match compiler evidence")
+        if "sorryAx" in envelope.transitive_axioms:
+            problems.append("'sorryAx' present in transitive axioms (proof contains sorry)")
+        non_allowlisted = [
+            ax
+            for ax in envelope.transitive_axioms
+            if ax != "sorryAx" and ax not in evidence.axiom_allowlist
+        ]
+        if non_allowlisted:
+            problems.append(f"non-allowlisted axioms: {non_allowlisted}")
     if problems:
         raise VerificationError("cannot mark PROOF_VERIFIED: " + "; ".join(problems))

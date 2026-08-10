@@ -333,7 +333,7 @@ def test_run_sandboxed_applies_memory_rlimit_on_linux(tmp_path: Path) -> None:
 # --- FakeLeanCompiler ---------------------------------------------------------------------
 
 
-def test_fake_lean_compiler_default_is_clean_and_records_requests() -> None:
+def test_fake_lean_compiler_default_audit_is_incomplete_and_records_requests() -> None:
     fake = FakeLeanCompiler()
     request = CompileRequest(
         session_id="s",
@@ -347,6 +347,8 @@ def test_fake_lean_compiler_default_is_clean_and_records_requests() -> None:
     assert result.timed_out is False
     assert result.target_declaration_exists is True
     assert result.transitive_axioms == ["sorryAx"]
+    assert result.proof_audit.status.value == "incomplete"
+    assert result.proof_audit.envelopes == []
     assert result.compiled_source_hash == stable_hash(request.lean_source)
     assert fake.requests == [request]
 

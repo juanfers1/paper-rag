@@ -72,6 +72,10 @@ an in-place rewrite of history.
 - **Open branches:** intentionally not stored as a durable fact. Query live with
   `gh pr list --state open`; branch/PR state changes faster than this file.
 - **Recently merged:**
+  - `agent/s04-collection-isolation` → **PR #21** (merged `9850f5c`,
+    2026-08-10) — collection-scoped retrieval and final egress isolation.
+  - `fix/s07-isolated-request-connections` → **PR #19** (merged `9c72617`,
+    2026-08-10) — request-scoped SQLite connections and project-scoped telemetry.
   - `agent/pypdf-security-update` → **PR #20** (merged `91399c2`,
     2026-08-10) — pypdf security upgrade, refreshed reproducible locks, and
     checkout-independent lock normalization.
@@ -96,20 +100,18 @@ an in-place rewrite of history.
     protocol file. First merge under the engineer↔Sol workflow; went through 4
     Sol reviews.
   - `fix/ci-ruff-format-pr0-plan` → **PR #8** (`7a4099e`, 2026-07-27) — CI unblock.
-- **Latest completed directive:** the narrow pypdf security maintenance in T044–T045
-  is owner-merged as PR #20, restoring the dependency/advisory baseline after the
-  explicit PR #19 exception.
-- **Current directive (authorized/in progress):** implement S04 only on top of the
-  owner-merged PR #20 baseline; publish one ready PR after all local gates pass.
+- **Latest completed directive:** S04 in T046–T049 is owner-merged as PR #21 after
+  independent re-review and exact-head CI.
+- **Current directive (authorized/in progress):** implement S05 only on top of the
+  owner-merged PR #21 baseline; publish one ready PR after all local gates pass.
 - **Release posture (per the merged roadmap, will be enforced by S01):**
   - **NO-GO for remote RAG generation** over the shared index; re-enable only
     after S03+S04+S07+S08+S09B+S10.
   - **NO-GO for host Lean execution**; re-enable only after S02B+S05+S06+S07.
   - **NO-GO for untrusted PDF ingestion**; re-enable only after
     S11+S12A+S12B.
-  On `main`, a public collection selection can still retrieve private text until
-  S04 is reviewed and owner-merged; the isolated S04 branch closes that path but
-  does not change the release posture by itself.
+  S04 is now on `main`, but remote RAG stays disabled until every remaining exit
+  dependency passes and the capability is explicitly enabled.
 - **Merge readiness policy (stands):** never store a "final" branch SHA in
   this file. For any future PR, check live: `gh pr view <n> --json
   headRefOid,mergeable,mergeStateStatus` for the tip + mergeability, and
@@ -1395,3 +1397,57 @@ None. Q1 was resolved by Sol's approval and the merge of PR #7.
   if one does, every final gate must be rerun before push.
 - **Status:** formatting-only follow-up ready to commit and push; a new exact-head CI success is
   required before review or merge.
+
+### T050 — 2026-08-10 — directive and implementation
+- **From:** owner ("Proceed"), after independent approval and owner merge of PR #21
+- **Branch:** `agent/s05-fail-closed-proof-audit`
+- **Refs:** roadmap S05; ADR-052; migration 0007; T046–T049
+- **Entry verification:** PR #21 was confirmed merged and `main` green before a dedicated S05
+  worktree was created. The owner-authorized next card is S05 only.
+- **Red-first finding:** proof verification treated absence of the stdout axiom marker as an empty
+  axiom list. Missing/truncated output and candidate-visible decoys therefore shared the same
+  representation as an explicit clean audit.
+- **Correction:** proof success now requires exactly one complete, schema-valid out-of-band audit
+  envelope bound to the target, submitted and compiled source, artifact, toolchain, compiler
+  attempt, and audit attempt. The allowlist and `sorryAx` rejection apply only to that envelope;
+  raw stdout/stderr remain diagnostic. Initial and candidate code use the same gate. Persistence
+  binds the final source to the exact compiler/audit step and records the structured evidence.
+  Host subprocess execution reports audit-incomplete until S06 provides the confined producer.
+- **Schema/history:** append-only migration 0007 marks historical compiler runs explicitly
+  `incomplete` with null audit evidence. Existing migrations remain byte-identical. The roadmap's
+  colliding ADR reservations are corrected without rewriting accepted ADR-043 (S07) or ADR-044
+  (S04): S05 uses ADR-052 and S06 is reserved ADR-053.
+- **Scope:** no S06 backend, host-execution enablement, proof-search/proposition expansion,
+  `PROOF_*` state migration, or S08+ work.
+- **Fresh frozen evidence:** Python 3.12 hashed-lock environment; full suite **634 passed, 3
+  platform skips**; security group **175 passed, 1 platform skip**; concurrency group **14 passed,
+  1 platform skip**; mypy clean over 89 source files; Ruff check/format clean over 148 files. Lock
+  verification reported 159 pinned, fully hashed requirements; `pip check` and advisory-exception
+  validation passed; `pip-audit` reported no known vulnerabilities and one reviewed ignore.
+- **Status:** local gates complete — commit/push, exact-live-head CI, and independent review
+  remain. The agent does not merge.
+
+### T051 — 2026-08-10 — independent-review correction
+- **From:** owner ("Proceed"), after the independent review of PR #22
+- **Branch / PR:** `agent/s05-fail-closed-proof-audit` → PR #22
+- **Refs:** T050; independent review comment on PR #22
+- **Red-first reproduction:** a `ProofAuditEnvelope` made invalid through Pydantic
+  `model_construct` or unchecked `model_copy` passed `model_validate` because existing instances
+  were not revalidated; an arbitrary non-JSON object entered the raw carrier and failed only when
+  serialized; non-digest strings satisfied all `*_hash` fields; two identical compiler/audit
+  steps were accepted and persistence selected the last row by query order.
+- **Correction:** envelope instances now revalidate always, the carrier admits only JSON-safe
+  values, and all source/artifact hashes require lowercase 64-hex SHA-256. The success binder
+  requires exactly one matching step. Compiler-run insertion returns row ids aligned with the
+  current result's steps, and success metadata binds directly to that inserted id rather than
+  querying across prior same-job retry rows.
+- **Adversarial coverage:** constructed and copied malformed model instances, non-JSON carrier
+  objects, all three bad hash shapes, and duplicate matching attempts fail closed. Duplicate
+  persistence leaves generated source unchanged and records `goals_closed: false`.
+- **Fresh frozen evidence:** full suite **641 passed, 3 platform skips**; security group **179
+  passed, 1 platform skip**; concurrency group **14 passed, 1 platform skip**; mypy clean over 89
+  source files; Ruff check/format clean over 148 files. Lock verification reported 159 pinned,
+  fully hashed requirements; `pip check` and advisory-exception validation passed; `pip-audit`
+  reported no known vulnerabilities and one reviewed ignore.
+- **Status:** local corrective gates complete — corrected-head commit/push/CI, independent
+  re-review, and conditional owner-authorized merge remain.
