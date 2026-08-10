@@ -5,6 +5,8 @@ import sqlite3
 import uuid
 from typing import TypedDict
 
+from paper_rag.domain.proof_audit import ProofAuditEnvelope, ProofAuditResult
+
 
 def _uuid() -> str:
     return uuid.uuid4().hex
@@ -988,13 +990,29 @@ class CompilerRunsRepo:
         stdout: str | None,
         stderr: str | None,
         duration_ms: int | None,
+        compiler_attempt_id: str | None = None,
+        audit_attempt_id: str | None = None,
+        compiled_artifact_hash: str | None = None,
+        proof_audit: ProofAuditResult | None = None,
     ) -> int:
+        proof_audit = proof_audit or ProofAuditResult()
+        envelope: ProofAuditEnvelope | None = None
+        if len(proof_audit.envelopes) == 1:
+            try:
+                envelope = ProofAuditEnvelope.model_validate(proof_audit.envelopes[0])
+            except ValueError:
+                pass
         with self._conn:
             cur = self._conn.execute(
                 "INSERT INTO compiler_runs (session_id, job_id, toolchain_id, "
                 "submitted_source_hash, compiled_source_hash, exit_code, timed_out, "
                 "target_declaration_exists, unsolved_goals, transitive_axioms_json, "
-                "stdout, stderr, duration_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "stdout, stderr, duration_ms, compiler_attempt_id, compiled_artifact_hash, "
+                "audit_status, audit_format_version, audit_envelope_json, audit_attempt_id, "
+                "audit_target_declaration, "
+                "audit_submitted_source_hash, audit_compiled_source_hash, "
+                "audit_compiled_artifact_hash, audit_toolchain_id) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     session_id,
                     job_id,
@@ -1009,6 +1027,17 @@ class CompilerRunsRepo:
                     stdout,
                     stderr,
                     duration_ms,
+                    compiler_attempt_id,
+                    compiled_artifact_hash,
+                    proof_audit.status.value,
+                    envelope.schema_version if envelope else None,
+                    json.dumps(proof_audit.model_dump(mode="json"), sort_keys=True),
+                    audit_attempt_id,
+                    envelope.target_declaration if envelope else None,
+                    envelope.submitted_source_hash if envelope else None,
+                    envelope.compiled_source_hash if envelope else None,
+                    envelope.compiled_artifact_hash if envelope else None,
+                    envelope.toolchain_id if envelope else None,
                 ),
             )
         if cur.lastrowid is None:

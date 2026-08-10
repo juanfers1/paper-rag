@@ -27,6 +27,11 @@ from pathlib import Path
 
 from paper_rag.config import content_hash, stable_hash
 from paper_rag.config.schema import FormalizationConfig
+from paper_rag.domain.proof_audit import (
+    ProofAuditEnvelope,
+    ProofAuditResult,
+    ProofAuditStatus,
+)
 from paper_rag.errors import LeanToolchainError
 from paper_rag.formalization.lean import CompileRequest, CompileResult
 from paper_rag.formalization.statements import first_declaration_name
@@ -260,6 +265,7 @@ class FakeLeanCompiler:
         stdout: str = "",
         stderr: str = "",
         duration_ms: int = 1,
+        trusted_audit: bool = False,
     ) -> None:
         self._exit_code = exit_code
         self._timed_out = timed_out
@@ -269,17 +275,47 @@ class FakeLeanCompiler:
         self._stdout = stdout
         self._stderr = stderr
         self._duration_ms = duration_ms
+        self._trusted_audit = trusted_audit
         self.requests: list[CompileRequest] = []
 
     def compile(self, request: CompileRequest) -> CompileResult:
         self.requests.append(request)
+        compiler_attempt_id = f"fake-compile-{len(self.requests)}"
+        source_hash = stable_hash(request.lean_source)
+        artifact_hash = stable_hash(
+            {"compiled_source_hash": source_hash, "toolchain_id": request.toolchain_id}
+        )
+        target = first_declaration_name(request.lean_source)
+        proof_audit = ProofAuditResult()
+        audit_attempt_id: str | None = None
+        if self._trusted_audit and target is not None:
+            audit_attempt_id = f"fake-audit-{len(self.requests)}"
+            proof_audit = ProofAuditResult(
+                status=ProofAuditStatus.COMPLETE,
+                envelopes=[
+                    ProofAuditEnvelope(
+                        audit_attempt_id=audit_attempt_id,
+                        compiler_attempt_id=compiler_attempt_id,
+                        target_declaration=target,
+                        submitted_source_hash=source_hash,
+                        compiled_source_hash=source_hash,
+                        compiled_artifact_hash=artifact_hash,
+                        toolchain_id=request.toolchain_id,
+                        transitive_axioms=list(self._transitive_axioms),
+                    )
+                ],
+            )
         return CompileResult(
             exit_code=self._exit_code,
             timed_out=self._timed_out,
             target_declaration_exists=self._target_declaration_exists,
             unsolved_goals=self._unsolved_goals,
             transitive_axioms=list(self._transitive_axioms),
-            compiled_source_hash=stable_hash(request.lean_source),
+            compiled_source_hash=source_hash,
+            compiler_attempt_id=compiler_attempt_id,
+            audit_attempt_id=audit_attempt_id,
+            compiled_artifact_hash=artifact_hash,
+            proof_audit=proof_audit,
             stdout=self._stdout,
             stderr=self._stderr,
             duration_ms=self._duration_ms,
@@ -346,6 +382,7 @@ class SubprocessLeanCompiler:
         target_exists, unsolved_goals, transitive_axioms = parse_lean_output(
             raw.stdout, raw.stderr, declaration_name=declaration_name, exit_code=exit_code
         )
+        compiler_attempt_id = uuid.uuid4().hex
         return CompileResult(
             exit_code=exit_code,
             timed_out=raw.timed_out,
@@ -353,6 +390,12 @@ class SubprocessLeanCompiler:
             unsolved_goals=unsolved_goals,
             transitive_axioms=transitive_axioms,
             compiled_source_hash=stable_hash(request.lean_source),
+            compiler_attempt_id=compiler_attempt_id,
+            compiled_artifact_hash=None,
+            proof_audit=ProofAuditResult(
+                status=ProofAuditStatus.INCOMPLETE,
+                detail="trusted proof-audit backend is unavailable until S06",
+            ),
             stdout=raw.stdout,
             stderr=raw.stderr,
             duration_ms=raw.duration_ms,

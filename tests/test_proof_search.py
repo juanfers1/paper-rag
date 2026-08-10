@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import pytest
+
 from paper_rag.config import stable_hash
+from paper_rag.domain.proof_audit import ProofAuditEnvelope, ProofAuditResult, ProofAuditStatus
 from paper_rag.domain.verification import VerificationEvidence
 from paper_rag.formalization.sandbox import FakeLeanCompiler
 from paper_rag.formalization.search import (
@@ -118,7 +121,9 @@ def test_build_candidate_rejects_string_whitespace_header_games() -> None:
 
 
 def test_proof_search_already_verified() -> None:
-    compiler = FakeLeanCompiler(exit_code=0, unsolved_goals=0, transitive_axioms=[])
+    compiler = FakeLeanCompiler(
+        exit_code=0, unsolved_goals=0, transitive_axioms=[], trusted_audit=True
+    )
     provider = MockTacticProvider([])
     engine = ProofSearchEngine(
         compiler=compiler,
@@ -151,6 +156,24 @@ def test_proof_search_iterative_success() -> None:
                     unsolved_goals=0,
                     transitive_axioms=[],
                     compiled_source_hash=source_hash,
+                    compiler_attempt_id=f"compile-{self.calls}",
+                    audit_attempt_id=f"audit-{self.calls}",
+                    compiled_artifact_hash=f"artifact-{self.calls}",
+                    proof_audit=ProofAuditResult(
+                        status=ProofAuditStatus.COMPLETE,
+                        envelopes=[
+                            ProofAuditEnvelope(
+                                audit_attempt_id=f"audit-{self.calls}",
+                                compiler_attempt_id=f"compile-{self.calls}",
+                                target_declaration="foo",
+                                submitted_source_hash=source_hash,
+                                compiled_source_hash=source_hash,
+                                compiled_artifact_hash=f"artifact-{self.calls}",
+                                toolchain_id=request.toolchain_id,
+                                transitive_axioms=[],
+                            )
+                        ],
+                    ),
                     stdout="",
                     stderr="",
                     duration_ms=5,
@@ -350,10 +373,29 @@ def test_bind_success_evidence_rejects_unrelated_final_code() -> None:
         compiler_exit_code=0,
         target_declaration_exists=True,
         unsolved_goals=0,
-        transitive_axioms=[],
         axiom_allowlist=["propext", "Classical.choice", "Quot.sound"],
         compiled_source_hash=hash_a,
         submitted_source_hash=hash_a,
+        target_declaration="a",
+        toolchain_id="fake-toolchain#123",
+        compiler_attempt_id="compile-a",
+        audit_attempt_id="audit-a",
+        compiled_artifact_hash="artifact-a",
+        proof_audit=ProofAuditResult(
+            status=ProofAuditStatus.COMPLETE,
+            envelopes=[
+                ProofAuditEnvelope(
+                    audit_attempt_id="audit-a",
+                    compiler_attempt_id="compile-a",
+                    target_declaration="a",
+                    submitted_source_hash=hash_a,
+                    compiled_source_hash=hash_a,
+                    compiled_artifact_hash="artifact-a",
+                    toolchain_id="fake-toolchain#123",
+                    transitive_axioms=[],
+                )
+            ],
+        ),
     )
     step = ProofSearchStep(
         step_index=0,
@@ -367,6 +409,10 @@ def test_bind_success_evidence_rejects_unrelated_final_code() -> None:
         duration_ms=1,
         target_declaration_exists=True,
         compiled_source_hash=hash_a,
+        compiler_attempt_id="compile-a",
+        audit_attempt_id="audit-a",
+        compiled_artifact_hash="artifact-a",
+        proof_audit=evidence.proof_audit,
     )
     result = ProofSearchResult(
         success=True,
@@ -414,3 +460,24 @@ def test_decoy_print_axioms_cannot_bypass_sorry_check() -> None:
     )
     assert target_exists is True
     assert axioms == ["sorryAx"]
+
+
+@pytest.mark.security_regression
+def test_clean_stdout_decoy_cannot_replace_missing_structured_audit() -> None:
+    compiler = FakeLeanCompiler(
+        exit_code=0,
+        unsolved_goals=0,
+        transitive_axioms=[],
+        stdout="'target' depends on axioms: []",
+        stderr="'target' depends on axioms: []",
+        trusted_audit=False,
+    )
+    result = ProofSearchEngine(
+        compiler=compiler,
+        provider=MockTacticProvider([]),  # type: ignore[arg-type]
+        model_id="fake/model",
+        toolchain_id="fake-toolchain#123",
+    ).search("session-decoy", "theorem target : True := trivial")
+
+    assert result.success is False
+    assert result.steps[0].proof_audit.status is ProofAuditStatus.INCOMPLETE

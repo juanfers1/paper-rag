@@ -1,5 +1,6 @@
 import pytest
 
+from paper_rag.domain.proof_audit import ProofAuditResult, ProofAuditStatus
 from paper_rag.domain.verification import (
     StatementElaborationEvidence,
     VerificationError,
@@ -11,14 +12,31 @@ from paper_rag.domain.verification import (
 
 
 def evidence(**changes) -> VerificationEvidence:  # type: ignore[no-untyped-def]
+    axioms = changes.pop("transitive_axioms", ["propext"])
+    envelope = {
+        "schema_version": "proof-audit-v1",
+        "audit_attempt_id": "audit-1",
+        "compiler_attempt_id": "compile-1",
+        "target_declaration": "wanted",
+        "submitted_source_hash": "same",
+        "compiled_source_hash": "same",
+        "compiled_artifact_hash": "artifact",
+        "toolchain_id": "lean#manifest",
+        "transitive_axioms": axioms,
+    }
     values = {
         "compiler_exit_code": 0,
         "target_declaration_exists": True,
         "unsolved_goals": 0,
-        "transitive_axioms": ["propext"],
         "axiom_allowlist": ["propext"],
         "compiled_source_hash": "same",
         "submitted_source_hash": "same",
+        "target_declaration": "wanted",
+        "toolchain_id": "lean#manifest",
+        "compiler_attempt_id": "compile-1",
+        "audit_attempt_id": "audit-1",
+        "compiled_artifact_hash": "artifact",
+        "proof_audit": ProofAuditResult(status=ProofAuditStatus.COMPLETE, envelopes=[envelope]),
     }
     values.update(changes)
     return VerificationEvidence(**values)
@@ -57,6 +75,73 @@ def test_audited_clean_proof_can_be_verified() -> None:
         VerificationStatus.PROOF_VERIFIED,
         evidence(),
     )
+
+
+@pytest.mark.parametrize(
+    ("audit", "message"),
+    [
+        (ProofAuditResult(), "status is incomplete"),
+        (
+            ProofAuditResult(status=ProofAuditStatus.COMPLETE, envelopes=[]),
+            "expected exactly 1",
+        ),
+        (
+            ProofAuditResult(status=ProofAuditStatus.DUPLICATE, envelopes=[{}, {}]),
+            "status is duplicate",
+        ),
+        (
+            ProofAuditResult(status=ProofAuditStatus.CONFLICTING, envelopes=[{}, {}]),
+            "status is conflicting",
+        ),
+        (
+            ProofAuditResult(
+                status=ProofAuditStatus.COMPLETE,
+                envelopes=[{"schema_version": "proof-audit-v1", "transitive_axioms": "[]"}],
+            ),
+            "malformed",
+        ),
+        (
+            ProofAuditResult(status=ProofAuditStatus.TRUNCATED),
+            "status is truncated",
+        ),
+    ],
+)
+@pytest.mark.security_regression
+def test_missing_duplicate_malformed_conflicting_or_truncated_audit_fails_closed(
+    audit: ProofAuditResult, message: str
+) -> None:
+    with pytest.raises(VerificationError, match=message):
+        assert_transition(
+            VerificationStatus.PROOF_AUDITED,
+            VerificationStatus.PROOF_VERIFIED,
+            evidence(proof_audit=audit),
+        )
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("target_declaration", "other"),
+        ("compiler_attempt_id", "compile-other"),
+        ("audit_attempt_id", "audit-other"),
+        ("submitted_source_hash", "other-source"),
+        ("compiled_source_hash", "other-source"),
+        ("compiled_artifact_hash", "other-artifact"),
+        ("toolchain_id", "other-toolchain"),
+    ],
+)
+@pytest.mark.security_regression
+def test_audit_envelope_must_bind_every_compiler_fact(field: str, value: str) -> None:
+    clean = evidence()
+    envelope = dict(clean.proof_audit.envelopes[0])
+    envelope[field] = value
+    audit = ProofAuditResult(status=ProofAuditStatus.COMPLETE, envelopes=[envelope])
+    with pytest.raises(VerificationError, match=field):
+        assert_transition(
+            VerificationStatus.PROOF_AUDITED,
+            VerificationStatus.PROOF_VERIFIED,
+            clean.model_copy(update={"proof_audit": audit}),
+        )
 
 
 def elaboration_evidence(**changes) -> StatementElaborationEvidence:  # type: ignore[no-untyped-def]
