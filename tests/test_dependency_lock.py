@@ -40,10 +40,31 @@ from tools.lockfile import (
     read_declarations,
     requirement_name,
 )
+from tools.regen_lock import _normalize_local_project_path
 
 pytestmark = pytest.mark.security_regression
 
 LOCK_IDS = sorted(LOCK_FILES)
+
+
+def test_lock_generation_normalizes_checkout_specific_project_paths() -> None:
+    """The same graph must not differ merely because the checkout path changed."""
+
+    body = (
+        "pypdf==6.15.0 \\\n"
+        "    --hash=sha256:deadbeef\n"
+        "    # via paper-rag (/private/tmp/isolation/work/pyproject.toml)\n"
+        "typing-extensions==4.0.0\n"
+        "    # via\n"
+        "    #   paper-rag (/home/runner/work/project/pyproject.toml)\n"
+    )
+
+    normalized = _normalize_local_project_path(body)
+
+    assert "/private/tmp/isolation" not in normalized
+    assert "/home/runner/work" not in normalized
+    assert "# via paper-rag (pyproject.toml)" in normalized
+    assert "#   paper-rag (pyproject.toml)" in normalized
 
 
 # --- the lock must exist, and be a real hashed lock ---------------------------

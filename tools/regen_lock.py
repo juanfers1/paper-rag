@@ -22,6 +22,7 @@ deliberate act rather than an accident.
 from __future__ import annotations
 
 import argparse
+import re
 import subprocess
 import sys
 import tempfile
@@ -59,6 +60,8 @@ PIP_COMPILE_FLAGS = (
     "dev",
 )
 
+_LOCAL_PROJECT_VIA = re.compile(r"(paper-rag) \([^\n)]*/pyproject\.toml\)")
+
 
 def default_platform_id() -> str:
     """Platform id for the *running* interpreter."""
@@ -88,6 +91,17 @@ def _compile_to(destination: Path) -> None:
         raise SystemExit(f"pip-compile failed with exit code {result.returncode}")
 
 
+def _normalize_local_project_path(body: str) -> str:
+    """Remove checkout-specific paths from pip-compile's ``# via`` comments.
+
+    ``--no-header`` removes pip-tools' banner but not the absolute source path it
+    writes for the local editable project. Without this normalization, identical
+    resolutions differ between a normal checkout, an isolated worktree, and CI.
+    """
+
+    return _LOCAL_PROJECT_VIA.sub(r"\1 (pyproject.toml)", body)
+
+
 def _with_header(body: str) -> str:
     fingerprint = declarations_fingerprint()
     header = (
@@ -99,7 +113,7 @@ def _with_header(body: str) -> str:
         f"{FINGERPRINT_HEADER} {fingerprint}\n"
         "#\n"
     )
-    return header + body
+    return header + _normalize_local_project_path(body)
 
 
 def generate(platform_id: str) -> int:
