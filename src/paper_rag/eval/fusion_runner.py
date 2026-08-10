@@ -50,11 +50,7 @@ def _validated_candidate_unit(
     candidate: Candidate, proof_units: ProofUnitsRepo
 ) -> sqlite3.Row | None:
     unit = proof_units.get(candidate.candidate_id)
-    if (
-        unit is None
-        or unit["status"] != "validated"
-        or str(unit["paper_id"]) != candidate.paper_id
-    ):
+    if unit is None or unit["status"] != "validated" or str(unit["paper_id"]) != candidate.paper_id:
         return None
     return unit
 

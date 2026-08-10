@@ -1381,3 +1381,17 @@ None. Q1 was resolved by Sol's approval and the merge of PR #7.
   vulnerabilities and one reviewed ignore.
 - **Status:** local corrective gates complete; commit/push, exact-live-head CI, thread resolution,
   independent re-review, and owner-authorized merge remain.
+
+### T049 — 2026-08-10 — CI formatting correction
+- **From:** exact-head PR #21 CI after the final fused-candidate namespace audit
+- **Branch / PR:** `agent/s04-collection-isolation` → PR #21
+- **Evidence:** full Linux tests, security regressions, concurrency regressions, and Ruff lint all
+  passed. Ruff format alone rejected `src/paper_rag/eval/fusion_runner.py`.
+- **Root cause:** both macOS and Linux frozen locks use Ruff 0.15.22; this was not tool or platform
+  drift. A readability-only manual rewrap was made after the last local formatter invocation, so
+  the pushed file had never passed the final pinned format check.
+- **Correction:** reran the pinned formatter on the file and reran repository-wide Ruff format and
+  lint checks. The process rule is now explicit: no manual edit may follow the final format gate;
+  if one does, every final gate must be rerun before push.
+- **Status:** formatting-only follow-up ready to commit and push; a new exact-head CI success is
+  required before review or merge.
