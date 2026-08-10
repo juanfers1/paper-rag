@@ -17,6 +17,7 @@ from rich.table import Table
 
 from paper_rag import storage
 from paper_rag.cards import CARD_PROMPT_VERSION, CardDeps, extract_cards
+from paper_rag.collection_scope import resolve_collection_scope
 from paper_rag.config import AppConfig, load_env, missing_provider_secrets
 from paper_rag.core import (
     AbstentionAnswer,
@@ -599,7 +600,7 @@ def index_resync_scope(
 def ask_command(
     ctx: typer.Context,
     question: Annotated[str, typer.Argument()],
-    collection: Annotated[str | None, typer.Option("--collection")] = None,
+    collection: Annotated[str, typer.Option("--collection")] = "default",
     top_k: Annotated[int | None, typer.Option("--top-k", min=1)] = None,
     prompt_version: Annotated[str, typer.Option("--prompt-version")] = "ask-v1",
     mode: Annotated[str | None, typer.Option("--mode", help="baseline or fusion")] = None,
@@ -610,19 +611,24 @@ def ask_command(
         raise EvalError("--mode must be baseline or fusion")
     selected_mode = cast(Literal["baseline", "fusion"], selected_mode_value)
     connection = runtime.database.connect()
+    scope = resolve_collection_scope(
+        connection,
+        project_id=runtime.ids["project_id"],
+        collection_name=collection,
+    )
     result = ask(
         question,
         deps=AskDeps(
             store=runtime.store,
             engine=PolicyEngine(runtime.config),
             providers=None,
+            scope=scope,
+            connection=connection,
             top_k=top_k or runtime.config.retrieval.top_k,
-            collection=collection,
             mode=selected_mode,
             fusion=(_fusion_deps(runtime, top_k=top_k) if selected_mode == "fusion" else None),
             provider_factory=lambda: runtime.registry(prompt_version=prompt_version),
             jobs=JobsRepo(connection),
-            project_id=runtime.ids["project_id"],
             prompt_version=prompt_version,
         ),
     )
@@ -676,15 +682,20 @@ def _config_with_session_cap(runtime: Runtime, cap: float | None) -> AppConfig:
 def _socratic_deps(
     runtime: Runtime,
     *,
-    collection: str | None = None,
+    collection: str | None = "default",
     max_cost_per_session_usd: float | None = None,
 ) -> SocraticDeps:
     selected_config = _config_with_session_cap(runtime, max_cost_per_session_usd)
-    if collection == "default":
-        collection = None
-    if collection is not None and collection not in selected_config.collections:
+    if not collection:
+        raise ConfigError("Socratic retrieval requires an explicit collection")
+    if collection != "default" and collection not in selected_config.collections:
         raise ConfigError(f"unknown configured collection '{collection}'")
     connection = runtime.database.connect()
+    scope = resolve_collection_scope(
+        connection,
+        project_id=runtime.ids["project_id"],
+        collection_name=collection,
+    )
     return SocraticDeps(
         config=selected_config,
         engine=PolicyEngine(selected_config),
@@ -698,8 +709,9 @@ def _socratic_deps(
         turns=SocraticTurnsRepo(connection),
         proof_units=ProofUnitsRepo(connection),
         cards=TechniqueCardsRepo(connection),
+        scope=scope,
+        connection=connection,
         project_id=runtime.ids["project_id"],
-        collection=collection,
     )
 
 
@@ -724,7 +736,7 @@ def socratic_start(
         str,
         typer.Option("--progress", help="Proof progress already made by the user."),
     ] = "",
-    collection: Annotated[str | None, typer.Option("--collection")] = None,
+    collection: Annotated[str, typer.Option("--collection")] = "default",
     max_cost_per_session_usd: Annotated[
         float | None,
         typer.Option(
@@ -897,14 +909,19 @@ def _formalization_config(runtime: Runtime) -> AppConfig:
 def _formalization_deps(
     runtime: Runtime,
     *,
-    collection: str | None = None,
+    collection: str | None = "default",
 ) -> FormalizationDeps:
     selected_config = _formalization_config(runtime)
-    if collection == "default":
-        collection = None
-    if collection is not None and collection not in selected_config.collections:
+    if not collection:
+        raise ConfigError("formalization requires an explicit collection")
+    if collection != "default" and collection not in selected_config.collections:
         raise ConfigError(f"unknown configured collection '{collection}'")
     connection = runtime.database.connect()
+    scope = resolve_collection_scope(
+        connection,
+        project_id=runtime.ids["project_id"],
+        collection_name=collection,
+    )
     return FormalizationDeps(
         config=selected_config,
         engine=PolicyEngine(selected_config),
@@ -915,8 +932,8 @@ def _formalization_deps(
         jobs=JobsRepo(connection),
         sessions=FormalizationSessionsRepo(connection),
         compiler_runs=CompilerRunsRepo(connection),
+        scope=scope,
         project_id=runtime.ids["project_id"],
-        collection=collection,
     )
 
 
@@ -973,7 +990,7 @@ def _render_formalization_step(step: FormalizationStep) -> None:
 def formalize_start(
     ctx: typer.Context,
     statement: Annotated[str, typer.Argument(help="The informal mathematical statement.")],
-    collection: Annotated[str | None, typer.Option("--collection")] = None,
+    collection: Annotated[str, typer.Option("--collection")] = "default",
 ) -> None:
     runtime = _runtime(ctx)
     step = start_formalization(
@@ -1316,6 +1333,7 @@ def eval_run(
     task: Annotated[str, typer.Option("--task")] = "retrieval-baseline",
     models_config: Annotated[Path | None, typer.Option("--models-config")] = None,
     split: Annotated[str, typer.Option("--split")] = "dev",
+    collection: Annotated[str, typer.Option("--collection")] = "default",
     levels: Annotated[
         str | None,
         typer.Option("--levels", help="Comma-separated Socratic levels, for example 1,2,3."),
@@ -1323,6 +1341,12 @@ def eval_run(
 ) -> None:
     runtime = _runtime(ctx)
     examples, runs = _eval_repos(runtime)
+    scope_connection = runtime.database.connect()
+    scope = resolve_collection_scope(
+        scope_connection,
+        project_id=runtime.ids["project_id"],
+        collection_name=collection,
+    )
     if levels is not None and task != "socratic-hints":
         raise EvalError("--levels is only valid for task socratic-hints")
     if task == "retrieval-baseline":
@@ -1332,6 +1356,7 @@ def eval_run(
             examples_repo=examples,
             runs_repo=runs,
             config=runtime.config,
+            scope=scope,
             split=split,
             repo_root=runtime.config_path.parent,
             proof_units_repo=ProofUnitsRepo(runtime.database.connect()),
@@ -1344,6 +1369,7 @@ def eval_run(
                 examples_repo=examples,
                 runs_repo=runs,
                 config=runtime.config,
+                scope=scope,
                 split=split,
                 repo_root=runtime.config_path.parent,
             ),
@@ -1351,7 +1377,9 @@ def eval_run(
     elif task == "model-output":
         if models_config is None:
             raise EvalError("--models-config is required for task model-output")
-        model_ids, collection = _models_routing(models_config)
+        model_ids, model_collection = _models_routing(models_config)
+        if model_collection is not None and model_collection != collection:
+            raise EvalError("models config collection must match --collection")
         run_id = run_model_output(
             dataset_id,
             model_ids=model_ids,
@@ -1360,19 +1388,18 @@ def eval_run(
             config=runtime.config,
             engine=PolicyEngine(runtime.config),
             providers=runtime.registry(prompt_version="hint-v0"),
+            scope=scope,
+            connection=scope_connection,
             store=runtime.store,
             split=split,
-            collection=collection,
             repo_root=runtime.config_path.parent,
         )
     elif task == "socratic-hints":
         if models_config is None:
             raise EvalError("--models-config is required for task socratic-hints")
-        model_ids, collection = _models_routing(models_config)
-        if collection == "default":
-            collection = None
-        if collection is not None and collection not in runtime.config.collections:
-            raise EvalError(f"unknown configured collection '{collection}'")
+        model_ids, model_collection = _models_routing(models_config)
+        if model_collection is not None and model_collection != collection:
+            raise EvalError("models config collection must match --collection")
         connection = runtime.database.connect()
         fusion = _fusion_deps(runtime)
         run_id = run_socratic_hints(
@@ -1387,8 +1414,9 @@ def eval_run(
                 provider_factory=lambda: runtime.registry(prompt_version=HINT_PROMPT_VERSION),
                 proof_units=fusion.proof_units,
                 cards=TechniqueCardsRepo(connection),
+                scope=scope,
+                connection=connection,
                 split=split,
-                collection=collection,
                 repo_root=runtime.config_path.parent,
             ),
             levels=_hint_levels(levels),

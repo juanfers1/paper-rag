@@ -17,6 +17,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from typing import Literal
 
+from paper_rag.collection_scope import resolve_collection_scope
 from paper_rag.config import AppConfig
 from paper_rag.core import AskDeps, VectorStore
 from paper_rag.db import (
@@ -125,18 +126,23 @@ class GuiDeps:
         top_k: int | None = None,
         prompt_version: str = "ask-v1",
     ) -> AskDeps:
+        scope = resolve_collection_scope(
+            conn,
+            project_id=self.project_id,
+            collection_name=collection or "default",
+        )
         fusion = self._fusion_deps(conn, top_k=top_k) if mode == "fusion" else None
         return AskDeps(
             store=self.store,
             engine=self.engine,
             providers=None,
+            scope=scope,
+            connection=conn,
             top_k=top_k or self.config.retrieval.top_k,
-            collection=collection,
             mode=mode,
             fusion=fusion,
             provider_factory=lambda: self.provider_factory(prompt_version, self.config, conn),
             jobs=JobsRepo(conn),
-            project_id=self.project_id,
             prompt_version=prompt_version,
         )
 
@@ -152,10 +158,15 @@ class GuiDeps:
             values = self.config.model_dump(mode="python")
             values["socratic"]["max_cost_per_session_usd"] = max_cost_per_session_usd
             selected_config = AppConfig.model_validate(values)
-        if collection == "default":
-            collection = None
-        if collection is not None and collection not in selected_config.collections:
+        if not collection:
+            raise ConfigError("Socratic retrieval requires an explicit collection")
+        if collection != "default" and collection not in selected_config.collections:
             raise ConfigError(f"unknown configured collection '{collection}'")
+        scope = resolve_collection_scope(
+            conn,
+            project_id=self.project_id,
+            collection_name=collection,
+        )
         return SocraticDeps(
             config=selected_config,
             engine=PolicyEngine(selected_config),
@@ -168,8 +179,9 @@ class GuiDeps:
             turns=SocraticTurnsRepo(conn),
             proof_units=ProofUnitsRepo(conn),
             cards=TechniqueCardsRepo(conn),
+            scope=scope,
+            connection=conn,
             project_id=self.project_id,
-            collection=collection,
         )
 
     def formalization_deps(
@@ -179,10 +191,15 @@ class GuiDeps:
         collection: str | None,
     ) -> FormalizationDeps:
         selected_config = self._formalization_config()
-        if collection == "default":
-            collection = None
-        if collection is not None and collection not in selected_config.collections:
+        if not collection:
+            raise ConfigError("formalization requires an explicit collection")
+        if collection != "default" and collection not in selected_config.collections:
             raise ConfigError(f"unknown configured collection '{collection}'")
+        scope = resolve_collection_scope(
+            conn,
+            project_id=self.project_id,
+            collection_name=collection,
+        )
         return FormalizationDeps(
             config=selected_config,
             engine=PolicyEngine(selected_config),
@@ -192,8 +209,8 @@ class GuiDeps:
             jobs=JobsRepo(conn),
             sessions=FormalizationSessionsRepo(conn),
             compiler_runs=CompilerRunsRepo(conn),
+            scope=scope,
             project_id=self.project_id,
-            collection=collection,
         )
 
     def collections_repo(self, conn: sqlite3.Connection) -> CollectionsRepo:

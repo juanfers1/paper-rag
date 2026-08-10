@@ -46,10 +46,11 @@ pytestmark = pytest.mark.security_regression
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
-# The four visibilities S01 must sweep. ``None`` is the default (no collection
-# policy); the rest are configured in _config_yaml with no model restrictions, so
+# The four visibilities S01 must sweep. The literal ``default`` collection follows
+# the same resolved-scope path as every named collection; the rest are configured
+# in _config_yaml with no model restrictions, so
 # policy admits every one of them and containment is provably what refuses.
-COLLECTION_VISIBILITIES = (None, "private-notes", "project-notes", "public-papers")
+COLLECTION_VISIBILITIES = ("default", "private-notes", "project-notes", "public-papers")
 
 
 # --- helpers -----------------------------------------------------------------
@@ -314,13 +315,65 @@ def test_local_loopback_provider_still_reaches_its_inner_transport() -> None:
 
 def _database(tmp_path: Path, config: AppConfig) -> tuple[Any, Any, str]:
     """Real migrated SQLite + bootstrap. Returns (database, connection, project_id)."""
-    from paper_rag.db import Database, ensure_bootstrap
+    from paper_rag.db import Database, SourceDocumentsRepo, ensure_bootstrap
 
     database = Database(tmp_path / "data.sqlite3", check_same_thread=False)
     database.migrate()
     connection = database.connect()
     ids = ensure_bootstrap(connection, config)
+    documents = SourceDocumentsRepo(connection)
+    for row in connection.execute("SELECT id FROM collections").fetchall():
+        documents.upsert(
+            collection_id=str(row["id"]),
+            external_id="paper-1",
+            title="Universal Properties",
+            content_hash="d" * 64,
+            metadata={"authors": ["A. Author"]},
+        )
     return database, connection, str(ids["project_id"])
+
+
+def _scope(connection: Any, project_id: str, collection: str) -> Any:
+    from paper_rag.collection_scope import resolve_collection_scope
+
+    return resolve_collection_scope(connection, project_id=project_id, collection_name=collection)
+
+
+def _seed_proof_unit(connection: Any, project_id: str, scope: Any, config: AppConfig) -> Any:
+    from paper_rag.db import JobsRepo, ProofUnitsRepo, SourceDocumentsRepo
+
+    source = SourceDocumentsRepo(connection).get_by_collection_and_external_id(
+        scope.collection_id, "paper-1"
+    )
+    assert source is not None
+    fixture_job, _ = JobsRepo(connection).get_or_create(
+        project_id=project_id,
+        task_name="segmentation",
+        idempotency_key=f"segment:s01-containment:{scope.collection_id}",
+        requested_model_id="fake/model",
+        prompt_version="seg-v1",
+        config_hash=config.config_hash,
+        input_content_hash="d" * 64,
+    )
+    proof_units = ProofUnitsRepo(connection)
+    proof_units.add_proposed(
+        unit_id="proof-unit-1",
+        source_document_id=str(source["id"]),
+        paper_id="paper-1",
+        statement_text="Every cone has a limit.",
+        proof_text="Use the universal property.",
+        char_start=0,
+        char_end=56,
+        statement_char_start=0,
+        statement_char_end=23,
+        proof_char_start=24,
+        proof_char_end=56,
+        statement_kind="theorem",
+        parser_version="v0",
+        job_id=fixture_job,
+    )
+    proof_units.set_review("proof-unit-1", status="validated", review_metadata={"reviewer": "test"})
+    return proof_units
 
 
 def _contained_registry(
@@ -365,7 +418,7 @@ class _StaticStore:
     def __init__(self) -> None:
         self.queries: list[str] = []
 
-    def query(self, question: str, top_k: int) -> list[Any]:
+    def query(self, question: str, top_k: int, *, scope: Any) -> list[Any]:
         from paper_rag.core.models import Hit
 
         self.queries.append(question)
@@ -398,10 +451,11 @@ class _StaticStore:
 class _StaticSignal:
     """Deterministic local retrieval signal (no provider involvement)."""
 
-    def __init__(self, name: str = "lexical") -> None:
+    def __init__(self, name: str = "lexical", *, proof_id: str | None = None) -> None:
         self.name = name
+        self.proof_id = proof_id
 
-    def retrieve(self, query: str, top_k: int) -> list[Any]:
+    def retrieve(self, query: str, top_k: int, *, scope: Any) -> list[Any]:
         from paper_rag.config import PARSER_VERSION
         from paper_rag.retrieval import SignalHit
 
@@ -412,6 +466,7 @@ class _StaticSignal:
                 score=1.0,
                 paper_id="paper-1",
                 chunk_id="chunk-1",
+                proof_id=self.proof_id,
                 text=query,
                 start_index=0,
                 parser_version=PARSER_VERSION,
@@ -462,7 +517,7 @@ def _assert_containment_refused(excinfo: Any, context: str) -> None:
 
 @pytest.mark.parametrize("collection", COLLECTION_VISIBILITIES)
 def test_baseline_ask_refuses_remote_transport_for_every_collection(
-    tmp_path: Path, collection: str | None
+    tmp_path: Path, collection: str
 ) -> None:
     """Real ``core.ask.ask()`` per visibility, with the collection actually wired.
 
@@ -484,10 +539,10 @@ def test_baseline_ask_refuses_remote_transport_for_every_collection(
         store=store,
         engine=PolicyEngine(config),
         providers=_contained_registry(config, connection, project_id, remote_contained(spy)),
-        collection=collection,
+        scope=_scope(connection, project_id, collection),
+        connection=connection,
         top_k=3,
         jobs=JobsRepo(connection),
-        project_id=project_id,
     )
 
     with pytest.raises(PaperRagError) as excinfo:
@@ -519,7 +574,8 @@ def test_fusion_ask_refuses_remote_transport_when_the_gate_admits(tmp_path: Path
         store=_StaticStore(),
         engine=PolicyEngine(config),
         providers=_contained_registry(config, connection, project_id, remote_contained(spy)),
-        collection="public-papers",
+        scope=_scope(connection, project_id, "public-papers"),
+        connection=connection,
         mode="fusion",
         fusion=FusionDeps(
             config=config.retrieval,
@@ -527,7 +583,6 @@ def test_fusion_ask_refuses_remote_transport_when_the_gate_admits(tmp_path: Path
             proof_units=ProofUnitsRepo(connection),
         ),
         jobs=JobsRepo(connection),
-        project_id=project_id,
     )
 
     with pytest.raises(PaperRagError) as excinfo:
@@ -561,7 +616,8 @@ def test_fusion_abstention_still_works_and_sends_nothing(tmp_path: Path) -> None
         store=_StaticStore(),
         engine=PolicyEngine(config),
         providers=_contained_registry(config, connection, project_id, remote_contained(spy)),
-        collection="private-notes",
+        scope=_scope(connection, project_id, "private-notes"),
+        connection=connection,
         mode="fusion",
         fusion=FusionDeps(
             config=config.retrieval,
@@ -569,7 +625,6 @@ def test_fusion_abstention_still_works_and_sends_nothing(tmp_path: Path) -> None
             proof_units=ProofUnitsRepo(connection),
         ),
         jobs=JobsRepo(connection),
-        project_id=project_id,
     )
 
     answer = ask("what is a limit?", deps=deps)
@@ -587,7 +642,6 @@ def test_socratic_hint_refuses_remote_transport(tmp_path: Path) -> None:
     """Sol P1 #2: Socratic guidance loads context and generates — gate it too."""
     from paper_rag.db import (
         JobsRepo,
-        ProofUnitsRepo,
         SocraticSessionsRepo,
         SocraticTurnsRepo,
         TechniqueCardsRepo,
@@ -604,6 +658,8 @@ def test_socratic_hint_refuses_remote_transport(tmp_path: Path) -> None:
     )
     _db, connection, project_id = _database(tmp_path, config)
     spy = SpyTransport()
+    scope = _scope(connection, project_id, "private-notes")
+    proof_units = _seed_proof_unit(connection, project_id, scope, config)
     # The Socratic path validates the registry's prompt version before generating;
     # a mismatch aborts early and the zero-call assertion would prove nothing.
     registry = _contained_registry(
@@ -619,16 +675,17 @@ def test_socratic_hint_refuses_remote_transport(tmp_path: Path) -> None:
         provider_factory=lambda: registry,
         fusion=FusionDeps(
             config=config.retrieval,
-            signals={"lexical": _StaticSignal()},
-            proof_units=ProofUnitsRepo(connection),
+            signals={"lexical": _StaticSignal(proof_id="proof-unit-1")},
+            proof_units=proof_units,
         ),
         jobs=JobsRepo(connection),
         sessions=SocraticSessionsRepo(connection),
         turns=SocraticTurnsRepo(connection),
-        proof_units=ProofUnitsRepo(connection),
+        proof_units=proof_units,
         cards=TechniqueCardsRepo(connection),
         project_id=project_id,
-        collection="private-notes",
+        scope=scope,
+        connection=connection,
     )
 
     with pytest.raises(PaperRagError) as excinfo:
@@ -666,10 +723,10 @@ def test_loopback_provider_reaches_transport_through_baseline_ask(tmp_path: Path
         store=_StaticStore(),
         engine=PolicyEngine(config),
         providers=_contained_registry(config, connection, project_id, local),
-        collection="public-papers",
+        scope=_scope(connection, project_id, "public-papers"),
+        connection=connection,
         top_k=3,
         jobs=JobsRepo(connection),
-        project_id=project_id,
     )
 
     answer = ask("what is a limit?", deps=deps)

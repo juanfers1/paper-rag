@@ -9,6 +9,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
+from paper_rag.collection_scope import CollectionScope
 from paper_rag.config import PARSER_VERSION, AppConfig, stable_hash
 from paper_rag.db import (
     EvaluationExamplesRepo,
@@ -34,6 +35,7 @@ class FusionEvalDeps:
     examples_repo: EvaluationExamplesRepo
     runs_repo: EvaluationRunsRepo
     config: AppConfig
+    scope: CollectionScope
     split: str = "dev"
     prompt_version: str = FUSION_PROMPT_VERSION
     repo_root: Path | None = None
@@ -106,7 +108,7 @@ def _example_rows(
     *,
     deps: FusionEvalDeps,
 ) -> list[RetrievalResultInput]:
-    result = fused_retrieve(_query_text(example), deps=deps.fusion)
+    result = fused_retrieve(_query_text(example), deps=deps.fusion, scope=deps.scope)
     all_hits = [hit for ranklist in result.ranklists.values() for hit in ranklist]
     rows: list[RetrievalResultInput] = []
     seen_carriers: set[tuple[str, str]] = set()

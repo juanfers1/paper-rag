@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING
 
 from pydantic import BaseModel, ConfigDict
 
+from paper_rag.collection_scope import CollectionScope
 from paper_rag.config import AppConfig, idempotency_key, stable_hash
 from paper_rag.db import CompilerRunsRepo, FormalizationSessionsRepo, JobsRepo
 from paper_rag.domain.errors import BudgetExceededError
@@ -84,8 +85,8 @@ class FormalizationDeps:
     jobs: JobsRepo
     sessions: FormalizationSessionsRepo
     compiler_runs: CompilerRunsRepo
+    scope: CollectionScope
     project_id: str
-    collection: str | None = None
 
 
 class _CostCapExceeded(Exception):
@@ -186,7 +187,11 @@ def _prepare_generation(
             **extra_metadata,
         },
     )
-    decision = deps.engine.decide(FORMALIZATION_TASK, deps.collection)
+    decision = deps.engine.decide(
+        FORMALIZATION_TASK,
+        deps.scope.collection_name,
+        collection_scope=deps.scope,
+    )
     model_id = decision.chain[0]
     providers = deps.provider_factory()
     job_id, _ = providers.ensure_job(model_id, request)
@@ -226,7 +231,8 @@ def _prepare_generation(
             providers,
             FORMALIZATION_TASK,
             request,
-            deps.collection,
+            deps.scope.collection_name,
+            collection_scope=deps.scope,
         )
     except BudgetExceededError as exc:
         message = str(exc)
@@ -303,7 +309,7 @@ def start_formalization(statement_text: str, *, deps: FormalizationDeps) -> Form
     session_id = deps.sessions.create(
         project_id=deps.project_id,
         statement_text=statement_text,
-        collection=deps.collection,
+        collection=deps.scope.collection_name,
     )
     return _propose_interpretation(session_id, statement_text, deps=deps)
 

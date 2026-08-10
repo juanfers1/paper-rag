@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import sqlite3
 import time
 from collections import defaultdict
 from collections.abc import Callable
@@ -11,6 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import cast
 
+from paper_rag.collection_scope import CollectionScope
 from paper_rag.config import AppConfig, canonical_json, stable_hash
 from paper_rag.db import (
     EvaluationExamplesRepo,
@@ -54,8 +56,9 @@ class SocraticEvalDeps:
     provider_factory: Callable[[], ProviderRegistry]
     proof_units: ProofUnitsRepo
     cards: TechniqueCardsRepo
+    scope: CollectionScope
+    connection: sqlite3.Connection
     split: str = "dev"
-    collection: str | None = None
     prompt_version: str = HINT_PROMPT_VERSION
     repo_root: Path | None = None
 
@@ -332,11 +335,16 @@ def run_socratic_hints(
                 example.payload.user_progress,
                 fusion=deps.fusion,
                 proof_units=deps.proof_units,
+                scope=deps.scope,
             )
             units, technique_vocab, context = load_context_material(
                 state,
                 proof_units=deps.proof_units,
                 cards=deps.cards,
+                scope=deps.scope,
+                connection=deps.connection,
+                max_bytes=deps.config.retrieval.context_max_bytes,
+                max_tokens=deps.config.retrieval.context_max_tokens,
             )
         except Exception as exc:  # noqa: BLE001 - isolate one evaluation example
             logger.exception("Socratic evaluation retrieval failed: %s", example.id)
@@ -447,8 +455,9 @@ def run_socratic_hints(
                     provider_registry(),
                     "proof_guidance",
                     request,
-                    deps.collection,
+                    deps.scope.collection_name,
                     requested_model_id=model_id,
+                    collection_scope=deps.scope,
                 )
                 hint_text = apply_grounding_notice(generated.text, grounded=state.grounded)
                 report = check_contract(

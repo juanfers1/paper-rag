@@ -69,7 +69,7 @@ def _picker_collections(deps: GuiDeps, *, allow_private: bool) -> list[dict[str,
 def _parse_start_form(
     statement: str, progress: str, collection: str, allow_private: str
 ) -> SocraticStartForm:
-    coll = collection.strip() or None
+    coll = collection.strip() or "default"
     return SocraticStartForm(
         statement=statement.strip(),
         progress=progress.strip(),

@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from paper_rag.collection_scope import resolve_collection_scope
 from paper_rag.config import AppConfig, stable_hash
 from paper_rag.db import (
     CompilerRunsRepo,
@@ -12,6 +13,7 @@ from paper_rag.db import (
     FormalizationSessionsRepo,
     JobsRepo,
     ProviderCallsRepo,
+    SourceDocumentsRepo,
     ensure_bootstrap,
 )
 from paper_rag.domain.verification import VerificationEvidence, VerificationStatus
@@ -98,6 +100,15 @@ def formalization_env(tmp_path: Path, outputs: list[str], *, cap: float = 1.0): 
     database.migrate()
     connection = database.connect()
     ids = ensure_bootstrap(connection, config)
+    SourceDocumentsRepo(connection).upsert(
+        collection_id=ids["default_collection_id"],
+        external_id="formalization-fixture",
+        title="Formalization fixture",
+        content_hash="f" * 64,
+    )
+    scope = resolve_collection_scope(
+        connection, project_id=ids["project_id"], collection_name="default"
+    )
     jobs = JobsRepo(connection)
     calls = ProviderCallsRepo(connection)
     sessions = FormalizationSessionsRepo(connection)
@@ -123,6 +134,7 @@ def formalization_env(tmp_path: Path, outputs: list[str], *, cap: float = 1.0): 
             jobs=jobs,
             sessions=sessions,
             compiler_runs=compiler_runs,
+            scope=scope,
             project_id=ids["project_id"],
         )
 
@@ -303,6 +315,7 @@ def test_deps_config_mismatch_is_rejected(tmp_path: Path) -> None:
         jobs=deps.jobs,
         sessions=deps.sessions,
         compiler_runs=deps.compiler_runs,
+        scope=deps.scope,
         project_id=deps.project_id,
     )
     with pytest.raises(ConfigError):

@@ -1,7 +1,9 @@
+import json
 from pathlib import Path
 
 import pytest
 
+from paper_rag.collection_scope import resolve_collection_scope
 from paper_rag.config import AppConfig, ChunkingConfig
 from paper_rag.core import (
     AskDeps,
@@ -12,8 +14,10 @@ from paper_rag.core import (
     ingest_pdf,
     retrieve,
 )
+from paper_rag.db import Database, JobsRepo, SourceDocumentsRepo, ensure_bootstrap
 from paper_rag.policy import PolicyEngine
 from paper_rag.providers import GenerationRequest, GenerationResult
+from paper_rag.retrieval.context import UNTRUSTED_CONTEXT_END, UNTRUSTED_CONTEXT_START
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -71,7 +75,24 @@ def indexed_store(tmp_path: Path):  # type: ignore[no-untyped-def]
     ]
     store = VectorStore(tmp_path / "chroma", DeterministicHashEmbedder())
     first = store.add_chunks(chunks)
-    return store, papers, chunks, first
+    cfg = config(tmp_path)
+    database = Database(tmp_path / "db.sqlite3")
+    database.migrate()
+    connection = database.connect()
+    ids = ensure_bootstrap(connection, cfg)
+    documents = SourceDocumentsRepo(connection)
+    for paper in papers:
+        documents.upsert(
+            collection_id=ids["default_collection_id"],
+            external_id=paper.id,
+            title=paper.title,
+            content_hash=paper.content_hash,
+            metadata={"authors": paper.authors},
+        )
+    scope = resolve_collection_scope(
+        connection, project_id=ids["project_id"], collection_name="default"
+    )
+    return store, papers, chunks, first, cfg, connection, scope
 
 
 def test_ingest_uses_all_pages_and_stable_content_id() -> None:
@@ -94,12 +115,12 @@ def test_chunk_ids_are_stable() -> None:
 
 
 def test_index_retrieve_list_and_reconstruct(indexed_store) -> None:  # type: ignore[no-untyped-def]
-    store, papers, chunks, first = indexed_store
+    store, papers, chunks, first, _cfg, _connection, scope = indexed_store
     assert first.added == len(chunks) and first.existing == 0
     second = store.add_chunks(chunks)
     assert second.added == 0 and second.existing == len(chunks)
 
-    hits = retrieve(store, "Yoneda representable functor natural transformations", 5)
+    hits = retrieve(store, "Yoneda representable functor natural transformations", 5, scope=scope)
     assert hits[0].paper_id == papers[0].id
     assert len(store.list_papers()) == 3
     reconstructed = store.get_paper_text(papers[0].id)
@@ -107,15 +128,18 @@ def test_index_retrieve_list_and_reconstruct(indexed_store) -> None:  # type: ig
 
 
 def test_ask_uses_policy_and_returns_source_refs(indexed_store, tmp_path: Path) -> None:  # type: ignore[no-untyped-def]
-    store, papers, _, _ = indexed_store
+    store, papers, _, _, cfg, connection, scope = indexed_store
     registry = AnsweringRegistry()
     result = ask(
         "How does the Yoneda lemma use a universal property?",
         deps=AskDeps(
             store=store,
-            engine=PolicyEngine(config(tmp_path)),
+            engine=PolicyEngine(cfg),
             providers=registry,  # type: ignore[arg-type]
+            scope=scope,
+            connection=connection,
             top_k=3,
+            jobs=JobsRepo(connection),
         ),
     )
     assert result.record_id == 42
@@ -134,16 +158,15 @@ def test_ask_uses_policy_and_returns_source_refs(indexed_store, tmp_path: Path) 
         store,
         "How does the Yoneda lemma use a universal property?",
         3,
+        scope=scope,
     )
-    expected_context = "\n\n".join(
-        f"[{index}] {hit.title} ({', '.join(hit.authors) or 'unknown authors'})\n"
-        f"chunk={hit.chunk_id}\n{hit.text}"
-        for index, hit in enumerate(expected_hits, start=1)
-    )
-    assert registry.requests[0].messages[0].content == (
-        "Question:\nHow does the Yoneda lemma use a universal property?\n\n"
-        f"Paper excerpts:\n{expected_context}"
-    )
+    prompt = registry.requests[0].messages[0].content
+    assert UNTRUSTED_CONTEXT_START in prompt
+    payload = prompt.split(UNTRUSTED_CONTEXT_START + "\n", 1)[1].split(
+        "\n" + UNTRUSTED_CONTEXT_END, 1
+    )[0]
+    excerpts = [json.loads(line) for line in payload.splitlines()]
+    assert [excerpt["text"] for excerpt in excerpts] == [hit.text for hit in expected_hits]
     assert registry.requests[0].metadata == {
         "retrieval_context_ids": [hit.chunk_id for hit in expected_hits],
         "retrieval_mode": "baseline",

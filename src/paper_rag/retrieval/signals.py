@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Any, Literal, Protocol, cast
 import chromadb
 from pydantic import BaseModel, ConfigDict, Field
 
+from paper_rag.collection_scope import CollectionScope
 from paper_rag.db.repos import ProofUnitsRepo, TechniqueCardsRepo
 from paper_rag.storage import ensure_private_dir
 
@@ -48,7 +49,7 @@ class SignalHit(BaseModel):
 class RetrievalSignal(Protocol):
     name: str
 
-    def retrieve(self, query: str, top_k: int) -> list[SignalHit]: ...
+    def retrieve(self, query: str, top_k: int, *, scope: CollectionScope) -> list[SignalHit]: ...
 
 
 _WORD = re.compile(r"\w", re.UNICODE)
@@ -117,21 +118,25 @@ class ChunkFtsIndex:
             for row in self._conn.execute("SELECT chunk_id, text FROM chunk_fts")
         }
 
-    def search(self, query: str, top_k: int) -> list[SignalHit]:
+    def search(self, query: str, top_k: int, *, scope: CollectionScope) -> list[SignalHit]:
         """BM25 ranking over chunk text; escaped queries never raise."""
         if top_k < 1:
             raise ValueError("top_k must be >= 1")
         escaped = escape_fts_query(query)
-        if not escaped:
+        if not escaped or not scope.allowed_paper_ids:
             return []
+        allowed = sorted(scope.allowed_paper_ids)
+        placeholders = ", ".join("?" for _ in allowed)
         rows = self._conn.execute(
             "SELECT chunk_id, paper_id, chunk_index, start_index, parser_version, text, "
             "bm25(chunk_fts) AS bm25_score FROM chunk_fts WHERE chunk_fts MATCH ? "
-            "ORDER BY bm25(chunk_fts) LIMIT ?",
-            (escaped, top_k),
+            f"AND paper_id IN ({placeholders}) ORDER BY bm25(chunk_fts) LIMIT ?",
+            (escaped, *allowed, top_k),
         ).fetchall()
         hits: list[SignalHit] = []
         for rank, row in enumerate(rows, start=1):
+            if not scope.allows_paper(str(row["paper_id"])):
+                continue
             hits.append(
                 SignalHit(
                     signal="lexical",
@@ -154,8 +159,8 @@ class LexicalSignal:
     def __init__(self, index: ChunkFtsIndex):
         self._index = index
 
-    def retrieve(self, query: str, top_k: int) -> list[SignalHit]:
-        return self._index.search(query, top_k)
+    def retrieve(self, query: str, top_k: int, *, scope: CollectionScope) -> list[SignalHit]:
+        return self._index.search(query, top_k, scope=scope)
 
 
 class EmbeddingIndex:
@@ -227,14 +232,15 @@ class EmbeddingIndex:
         self._collection.delete(ids=ids)
         return len(ids)
 
-    def query(self, text: str, top_k: int) -> list[tuple[str, float]]:
+    def query(self, text: str, top_k: int, *, scope: CollectionScope) -> list[tuple[str, float]]:
         """(id, cosine similarity) pairs, best first; empty index yields []."""
         count = self._collection.count()
-        if count == 0:
+        if count == 0 or not scope.allowed_paper_ids:
             return []
         result = self._collection.query(
             query_embeddings=cast(Any, [self._embedder.embed_query(text)]),
             n_results=min(top_k, count),
+            where=cast(Any, {"paper_id": {"$in": sorted(scope.allowed_paper_ids)}}),
             include=["distances"],
         )
         ids = result["ids"][0]
@@ -258,13 +264,17 @@ class StatementSignal:
         self._index = index
         self._proof_units = proof_units
 
-    def retrieve(self, query: str, top_k: int) -> list[SignalHit]:
+    def retrieve(self, query: str, top_k: int, *, scope: CollectionScope) -> list[SignalHit]:
         if top_k < 1:
             raise ValueError("top_k must be >= 1")
         kept: list[tuple[str, float, sqlite3.Row]] = []
-        for unit_id, score in self._index.query(query, top_k):
+        for unit_id, score in self._index.query(query, top_k, scope=scope):
             unit = self._proof_units.get(unit_id)
-            if unit is None or unit["status"] != "validated":
+            if (
+                unit is None
+                or unit["status"] != "validated"
+                or not scope.allows_paper(str(unit["paper_id"]))
+            ):
                 continue
             kept.append((unit_id, score, unit))
         return [
@@ -306,16 +316,20 @@ class TechniqueSignal:
         self._cards = cards
         self._proof_units = proof_units
 
-    def retrieve(self, query: str, top_k: int) -> list[SignalHit]:
+    def retrieve(self, query: str, top_k: int, *, scope: CollectionScope) -> list[SignalHit]:
         if top_k < 1:
             raise ValueError("top_k must be >= 1")
         kept: list[tuple[str, float, sqlite3.Row, sqlite3.Row]] = []
-        for card_id, score in self._index.query(query, top_k):
+        for card_id, score in self._index.query(query, top_k, scope=scope):
             card = self._cards.get(card_id)
             if card is None:
                 continue
             unit = self._proof_units.get(str(card["proof_unit_id"]))
-            if unit is None or unit["status"] != "validated":
+            if (
+                unit is None
+                or unit["status"] != "validated"
+                or not scope.allows_paper(str(unit["paper_id"]))
+            ):
                 continue
             kept.append((card_id, score, card, unit))
         return [

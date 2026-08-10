@@ -43,6 +43,7 @@ from paper_rag.db import (
     JobsRepo,
     ProviderCallsRepo,
     SocraticSessionsRepo,
+    SourceDocumentsRepo,
     ensure_bootstrap,
 )
 from paper_rag.gui import GuiDeps, create_app
@@ -127,6 +128,14 @@ def _build_deps_and_client(tmp_path: Path) -> tuple[GuiDeps, TestClient]:
     paper = ingest_pdf(FIXTURES / "category-theory.pdf")
     chunks = chunk_paper(paper, config.chunking)
     store.add_chunks(chunks)
+    with database.connection() as conn:
+        SourceDocumentsRepo(conn).upsert(
+            collection_id=ids["default_collection_id"],
+            external_id=paper.id,
+            title=paper.title,
+            content_hash=paper.content_hash,
+            metadata={"authors": paper.authors, "source_path": str(paper.source_path)},
+        )
 
     def provider_factory(
         prompt_version: str, selected_config: AppConfig, conn: sqlite3.Connection
@@ -325,7 +334,8 @@ def test_64_parallel_fake_requests_through_testclient_preserve_all_evidence(
     assert socratic_turns == n_socratic  # one N1 turn per started session
     assert formalization_sessions == n_formalize
     assert jobs == n_ask + n_socratic + n_formalize  # one job per request's model call
-    assert provider_calls == n_ask + n_socratic + n_formalize
+    # S04: Socratic sessions with no validated scoped ProofUnit refuse before a model call.
+    assert provider_calls == n_ask + n_formalize
     assert integrity == "ok"
     assert fk_violations == []
 

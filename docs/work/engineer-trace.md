@@ -72,6 +72,9 @@ an in-place rewrite of history.
 - **Open branches:** intentionally not stored as a durable fact. Query live with
   `gh pr list --state open`; branch/PR state changes faster than this file.
 - **Recently merged:**
+  - `agent/pypdf-security-update` → **PR #20** (merged `91399c2`,
+    2026-08-10) — pypdf security upgrade, refreshed reproducible locks, and
+    checkout-independent lock normalization.
   - `fix/s03-canonical-collection-scope` → **PR #18** (merged `5a7cc4a`,
     2026-08-07) — canonical collection scope.
   - `fix/s02b-corrective` → **PR #17** (merged `3020320`, 2026-08-01) —
@@ -93,21 +96,20 @@ an in-place rewrite of history.
     protocol file. First merge under the engineer↔Sol workflow; went through 4
     Sol reviews.
   - `fix/ci-ruff-format-pr0-plan` → **PR #8** (`7a4099e`, 2026-07-27) — CI unblock.
-- **Latest completed directive:** S01, S02A, S02B (including its corrective
-  follow-up), S03, and S07 are owner-merged through PR #19. PR #19 merged under
-  the explicit owner exception recorded in T044: all S07 code gates passed, but
-  the final advisory scan was red for two newly published vulnerabilities in the
-  pre-existing pypdf pin.
-- **Next directive (authorized):** complete the narrow pypdf security maintenance
-  in T044 so subsequent roadmap PRs inherit green CI, then begin S04. Do not mix
-  S04 implementation into the dependency-maintenance PR.
+- **Latest completed directive:** the narrow pypdf security maintenance in T044–T045
+  is owner-merged as PR #20, restoring the dependency/advisory baseline after the
+  explicit PR #19 exception.
+- **Current directive (authorized/in progress):** implement S04 only on top of the
+  owner-merged PR #20 baseline; publish one ready PR after all local gates pass.
 - **Release posture (per the merged roadmap, will be enforced by S01):**
   - **NO-GO for remote RAG generation** over the shared index; re-enable only
     after S03+S04+S07+S08+S09B+S10.
   - **NO-GO for host Lean execution**; re-enable only after S02B+S05+S06+S07.
   - **NO-GO for untrusted PDF ingestion**; re-enable only after
     S11+S12A+S12B.
-  A public collection selection can currently retrieve private text.
+  On `main`, a public collection selection can still retrieve private text until
+  S04 is reviewed and owner-merged; the isolated S04 branch closes that path but
+  does not change the release posture by itself.
 - **Merge readiness policy (stands):** never store a "final" branch SHA in
   this file. For any future PR, check live: `gh pr view <n> --json
   headRefOid,mergeable,mergeStateStatus` for the tip + mergeability, and
@@ -1298,3 +1300,54 @@ None. Q1 was resolved by Sol's approval and the merge of PR #7.
   one reviewed ignore**.
 - **Status:** ready to push; the replacement Linux lock workflow and exact-head pull-request CI
   remain required before review/merge.
+
+### T046 — 2026-08-10 — action
+- **From:** owner ("Approved and merged. Proceed"), after PR #20 owner merge
+- **Branch:** `agent/s04-collection-isolation`
+- **Refs:** PR #20 merge commit `91399c2`; roadmap S04; ADR-042; ADR-044;
+  `docs/plans/hardening-s04-collection-isolation.md`
+- **Entry verification:** fetched the live PR #20 state and confirmed it owner-merged; both
+  main-push workflows completed successfully on the merge commit before branching. Work began in
+  a dedicated worktree, leaving the owner's pre-existing dirty checkout untouched.
+- **Red-first findings:** shared Chroma, FTS, statement, technique, fusion, and model-facing
+  callers had no required `CollectionScope`; a private top-ranked chunk and a deliberately leaky
+  signal survived retrieval; shared-index display metadata was usable as citation evidence; empty
+  scope could still reach model routing; Socratic persisted pre-serialization ids rather than the
+  bounded final excerpt set.
+- **Correction:** scope is mandatory through every retrieval/evaluation signal and service;
+  indexes filter by canonical allowed paper ids and every downstream layer re-checks. Ask and
+  Socratic hydrate canonical scoped citations, serialize escaped JSON-line excerpts only inside a
+  bounded untrusted user-data block, and persist only selected ids. Policy re-authorizes the
+  resolved allowed-model/retention snapshot and rejects empty scope before provider construction.
+  CLI/GUI conveniences resolve the literal database collection named `default`; nullable legacy
+  scope does not become a data-plane bypass. Formalization is scope/policy gated but does not
+  invent corpus retrieval. S01 production egress remains closed.
+- **Adversarial tests:** mixed public/private Chroma and derived-repository canaries prove zero
+  private ids/text/title/authors/proof/technique content across baseline, fusion, Socratic, and
+  formalization captured payloads/metadata/logs; a leaky signal is filtered twice; empty Ask and
+  formalization make zero provider calls; delimiter forging and both context ceilings are pinned;
+  model/retention policy snapshots are re-checked. Existing positive fixtures now establish
+  canonical membership instead of relying on vector presence.
+- **Local evidence so far:** the nine-test S04 security module passes; the complete compatibility
+  suite passed before the final adversarial-test expansion with only the three documented
+  platform skips; mypy was clean over 88 source files. Final full/marker/static/frozen dependency
+  gates and exact-live-head CI remain before review.
+- **Status:** in-progress; no S05+ work and no merge authorization delegated to the agent.
+
+### T047 — 2026-08-10 — validation
+- **From:** owner/Codex, completing S04's local merge gate after T046
+- **Branch:** `agent/s04-collection-isolation`
+- **Refs:** T046; ADR-044; `docs/plans/hardening-s04-collection-isolation.md`
+- **Environment correction:** the long-lived project `.venv` was detected as stale because its
+  advisory scan still reported pre-PR #20 `pypdf 6.14.2` and `aiohttp 3.14.1`. That environment
+  was not used as dependency evidence. A fresh Python 3.12 environment was installed with
+  `--require-hashes` from the merged macOS lock, followed by editable `--no-deps
+  --no-build-isolation` project installation.
+- **Fresh frozen evidence:** lock verification reported 159 pinned, fully hashed requirements;
+  `pip check` passed; advisory exceptions validated; `pip-audit` reported no known
+  vulnerabilities and one reviewed ignore. Full suite: 619 collected / 616 passed / 3 documented
+  platform skips. Security: 159 selected / 158 passed / 1 platform skip. Concurrency: 15 selected
+  / 14 passed / 1 platform skip. S04 adversarial module: 9 passed. Mypy clean over 88 source files;
+  Ruff check/format clean over 147 files.
+- **Status:** local gates complete; commit/push, exact-live-head CI, and Sol review remain. The
+  agent does not merge.

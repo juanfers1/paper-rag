@@ -142,6 +142,8 @@ class RetrievalConfig(BaseModel):
     mode: Literal["baseline", "fusion"] = "baseline"
     fusion: FusionConfig = FusionConfig()
     gate: GateConfig = GateConfig()
+    context_max_bytes: int = Field(default=32_768, gt=0)
+    context_max_tokens: int = Field(default=8_192, gt=0)
 
     @model_validator(mode="after")
     def _gate_thresholds_reachable(self) -> "RetrievalConfig":

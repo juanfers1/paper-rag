@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from paper_rag.collection_scope import CollectionScope, resolve_collection_scope
 from paper_rag.config import PARSER_VERSION, AppConfig
 from paper_rag.db import (
     Database,
@@ -68,7 +69,8 @@ class ProofSignal:
         self.empty = empty
         self.queries: list[str] = []
 
-    def retrieve(self, query: str, top_k: int) -> list[SignalHit]:
+    def retrieve(self, query: str, top_k: int, *, scope: CollectionScope) -> list[SignalHit]:
+        del scope
         self.queries.append(query)
         if self.empty:
             return []
@@ -135,6 +137,9 @@ def socratic_env(
         external_id="paper-1",
         title="Finite Structures",
         content_hash="c" * 64,
+    )
+    scope = resolve_collection_scope(
+        connection, project_id=ids["project_id"], collection_name="default"
     )
     segment_job, _ = jobs.get_or_create(
         project_id=ids["project_id"],
@@ -206,6 +211,8 @@ def socratic_env(
             turns=turns,
             proof_units=units,
             cards=cards,
+            scope=scope,
+            connection=connection,
             project_id=ids["project_id"],
         )
 
@@ -308,24 +315,21 @@ def test_guard_violation_is_withheld_persisted_and_manually_retryable(tmp_path: 
     assert f"| {started.session_id} | default | active | $0.000600 |" in telemetry
 
 
-def test_gate_abstain_allows_n1_but_refuses_n2_without_new_provider(tmp_path: Path) -> None:
+def test_gate_abstain_refuses_every_level_without_provider(tmp_path: Path) -> None:
     provider_hint = "What broad area does the goal suggest?"
-    notice = f"No analogous corpus material was found. {provider_hint}"
     env = socratic_env(tmp_path, [provider_hint], grounded=False)
     deps = env["deps_for"]()
 
     started = start_session("Prove an unknown claim.", "No progress.", deps=deps)
     assert not started.grounded and started.gate.abstain
-    assert started.first_turn is not None and started.first_turn.hint_text == notice
-    assert (
-        "No analogous corpus material was found" in env["provider"].requests[0].messages[0].content
-    )
+    assert started.first_turn is not None and started.first_turn.hint_text is None
+    assert "require authorized analogous corpus material" in started.first_turn.refusal
     factory_count = env["factory_calls"]["count"]
     provider_calls = env["provider"].calls
 
     refused = request_hint(started.session_id, deps=deps)
-    assert refused.level == 2 and refused.hint_text is None
-    assert "require grounded analogous corpus material" in refused.refusal
+    assert refused.level == 1 and refused.hint_text is None
+    assert "require authorized analogous corpus material" in refused.refusal
     assert env["factory_calls"]["count"] == factory_count
     assert env["provider"].calls == provider_calls
     assert env["calls"].list_for_job(refused.job_id) == []
