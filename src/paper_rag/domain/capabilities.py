@@ -50,10 +50,9 @@ def assert_remote_rag_allowed(config: AppConfig) -> None:
 
 
 def assert_real_lean_allowed(config: AppConfig) -> None:
-    """Gate for real (host-subprocess) Lean execution. Fails closed unless enabled.
+    """Gate for real confined-OCI Lean execution. Fails closed unless enabled.
 
-    Note: this gates only real ``SubprocessLeanCompiler`` construction; test
-    fakes (``FakeLeanCompiler``) bypass it entirely and remain available.
+    Test fakes bypass the production OCI-construction seam and remain available.
     """
     if not config.capabilities.real_lean_execution:
         raise CapabilityDisabled("real Lean execution", exit_chain=_REAL_LEAN_EXIT)

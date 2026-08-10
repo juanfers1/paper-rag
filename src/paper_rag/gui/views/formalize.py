@@ -621,13 +621,13 @@ def formalize_search(
                 ),
             )
 
-        from paper_rag.formalization.sandbox import resolve_toolchain_id
+        from paper_rag.formalization.oci import resolve_configured_toolchain_id
 
         try:
             toolchain_id = (
                 str(session["toolchain_id"])
                 if session["toolchain_id"]
-                else resolve_toolchain_id(project_dir)
+                else resolve_configured_toolchain_id(form_deps.config.formalization, project_dir)
             )
         except PaperRagError as exc:
             return _render_session_view(request, deps, session_id, conn, error=str(exc))

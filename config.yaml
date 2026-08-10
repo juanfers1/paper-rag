@@ -129,8 +129,17 @@ socratic:
 
 formalization:
   lean_toolchain: "leanprover/lean4:v4.25.0"
+  # Provision a reviewed image out of band, then set repo@sha256:... here. S01's capability
+  # gate remains false until the S06 merge is independently approved.
+  lean_oci_image: null
+  lean_oci_runtime: docker
   elab_timeout_s: 60
   memory_cap_gb: 4
+  pids_limit: 64
+  output_cap_bytes: 4194304
+  scratch_mb: 256
+  nofile_limit: 256
+  cpu_limit: 1.0
   network_disabled: true
   refuse_if_toolchain_absent: true
   max_cost_per_session_usd: 1.00

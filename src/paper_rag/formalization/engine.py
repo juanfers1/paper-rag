@@ -40,7 +40,7 @@ from paper_rag.formalization.interpretation import (
     render_interpretation_prompt,
 )
 from paper_rag.formalization.lean import CompileRequest, LeanCompiler
-from paper_rag.formalization.sandbox import resolve_toolchain_id
+from paper_rag.formalization.oci import resolve_configured_toolchain_id
 from paper_rag.formalization.statements import (
     STATEMENT_PROMPT_VERSION,
     GeneratedStatement,
@@ -831,7 +831,7 @@ def elaborate_statement(
         )
 
     try:
-        toolchain_id = resolve_toolchain_id(project_dir)
+        toolchain_id = resolve_configured_toolchain_id(deps.config.formalization, project_dir)
     except LeanToolchainError as exc:
         return _mark_failed(
             session_id,

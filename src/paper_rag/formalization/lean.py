@@ -1,9 +1,4 @@
-"""Lean compiler request/result types and transport protocol (ADR-030, ADR-033).
-
-F1 defines only the shapes the rest of the engine depends on. The sandboxed subprocess
-implementation (SubprocessLeanCompiler) is added in F3 — nothing in this module executes
-untrusted source yet.
-"""
+"""Lean compiler request/result types and transport protocol (ADR-030, ADR-052, ADR-053)."""
 
 from __future__ import annotations
 

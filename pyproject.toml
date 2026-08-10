@@ -77,6 +77,7 @@ markers = [
     "external: tests that hit real APIs or download real models (excluded by default)",
     "security_regression: containment/trust-boundary regressions that must run in required CI (S01)",
     "concurrency: concurrency/transaction/isolation regressions that must run in required CI (S01)",
+    "sandbox_e2e: real Linux Docker confinement/escape/resource tests required by S06",
 ]
 # "." puts the repo root on sys.path so tests can import tools/ (S02A lock
 # helpers). tools/ is build-time/CI tooling, deliberately outside the shipped

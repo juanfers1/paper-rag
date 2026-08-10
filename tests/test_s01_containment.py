@@ -949,7 +949,7 @@ def test_cli_add_pdf_refuses_before_invoking_the_real_parser(
 # === Boundary E: real Lean execution =========================================
 
 
-def test_gui_lean_compiler_refuses_before_constructing_a_subprocess_compiler(
+def test_gui_lean_compiler_refuses_before_constructing_an_oci_compiler(
     containment_gui_deps: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Observe the real construction seam, not the gate helper."""
@@ -961,7 +961,7 @@ def test_gui_lean_compiler_refuses_before_constructing_a_subprocess_compiler(
         def __init__(self, *args: Any, **kwargs: Any) -> None:
             constructions.append(args)
 
-    monkeypatch.setattr(gui_deps_module, "SubprocessLeanCompiler", SpyCompiler)
+    monkeypatch.setattr(gui_deps_module, "OciLeanCompiler", SpyCompiler)
 
     launches: list[Any] = []
 
@@ -974,17 +974,17 @@ def test_gui_lean_compiler_refuses_before_constructing_a_subprocess_compiler(
 
     with pytest.raises(CapabilityDisabled):
         containment_gui_deps.lean_compiler()
-    assert constructions == [], "a SubprocessLeanCompiler was constructed despite the gate"
+    assert constructions == [], "an OciLeanCompiler was constructed despite the gate"
     assert launches == [], "a host process was launched despite the gate"
 
 
-def test_cli_lean_compiler_refuses_before_constructing_a_subprocess_compiler(
+def test_cli_lean_compiler_refuses_before_constructing_an_oci_compiler(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The **CLI** construction site, distinct from ``GuiDeps.lean_compiler()``.
 
     ``gui/deps.py`` and ``cli.py`` are the two production sites that build a real
-    ``SubprocessLeanCompiler``; the previous suite covered only the first.
+    ``OciLeanCompiler``; the previous suite covered only the first.
     ``lean_project_dir`` is set so the refusal cannot be the pre-existing
     "project dir not configured" error masquerading as containment.
     """
@@ -1009,7 +1009,7 @@ def test_cli_lean_compiler_refuses_before_constructing_a_subprocess_compiler(
         def __init__(self, *args: Any, **kwargs: Any) -> None:
             constructions.append(args)
 
-    monkeypatch.setattr(cli, "SubprocessLeanCompiler", SpyCompiler)
+    monkeypatch.setattr(cli, "OciLeanCompiler", SpyCompiler)
 
     launches: list[Any] = []
 
@@ -1023,7 +1023,7 @@ def test_cli_lean_compiler_refuses_before_constructing_a_subprocess_compiler(
     with pytest.raises(CapabilityDisabled):
         cli._lean_compiler(config)
 
-    assert constructions == [], "cli._lean_compiler constructed a SubprocessLeanCompiler"
+    assert constructions == [], "cli._lean_compiler constructed an OciLeanCompiler"
     assert launches == [], "cli._lean_compiler launched a host process"
 
 

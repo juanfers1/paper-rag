@@ -72,12 +72,13 @@ from paper_rag.eval import (
     run_socratic_hints,
 )
 from paper_rag.formalization import (
+    DockerOciExecutionBackend,
     FormalizationDeps,
     FormalizationStep,
     LeanCompiler,
-    LeanSandboxSettings,
     NormalizedInterpretation,
-    SubprocessLeanCompiler,
+    OciLeanCompiler,
+    OciLeanSettings,
     confirm_interpretation,
     elaborate_statement,
     generate_statement,
@@ -951,15 +952,17 @@ def _formalization_deps_for_session(runtime: Runtime, session_id: str) -> Formal
 
 
 def _lean_compiler(config: AppConfig) -> LeanCompiler:
-    # S01 containment: real Lean disabled by default until S02B+S05+S06+S07.
+    # S01 remains the explicit enable gate. There is no host-process fallback (ADR-053).
     assert_real_lean_allowed(config)
     project_dir = config.formalization.lean_project_dir
     if project_dir is None:
         raise FormalizationError(
             "formalization.lean_project_dir must point to the owner-provisioned Lake project"
         )
-    return SubprocessLeanCompiler(
-        LeanSandboxSettings.from_config(config.formalization, project_dir)
+    settings = OciLeanSettings.from_config(config.formalization, project_dir)
+    return OciLeanCompiler(
+        settings,
+        backend=DockerOciExecutionBackend(runtime=settings.runtime),
     )
 
 

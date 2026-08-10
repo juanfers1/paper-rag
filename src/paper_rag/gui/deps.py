@@ -34,10 +34,11 @@ from paper_rag.db import (
 from paper_rag.domain.capabilities import assert_real_lean_allowed
 from paper_rag.errors import ConfigError, FormalizationError
 from paper_rag.formalization import (
+    DockerOciExecutionBackend,
     FormalizationDeps,
     LeanCompiler,
-    LeanSandboxSettings,
-    SubprocessLeanCompiler,
+    OciLeanCompiler,
+    OciLeanSettings,
 )
 from paper_rag.policy import PolicyEngine
 from paper_rag.providers import ProviderRegistry
@@ -217,16 +218,16 @@ class GuiDeps:
         return CollectionsRepo(conn)
 
     def lean_compiler(self) -> LeanCompiler:
-        # S01 containment: real Lean execution is disabled by default until
-        # S02B+S05+S06+S07 pass. This gate precedes the project-dir check so the
-        # stronger refusal is not masked by LeanProjectNotConfigured. Test fakes
-        # bypass deps.lean_compiler() entirely (they inject FakeLeanCompiler).
+        # S01 remains the explicit enable gate. Once lifted, production has exactly one
+        # implementation: the digest-pinned Docker-compatible OCI backend (ADR-053).
         assert_real_lean_allowed(self.config)
         project_dir = self.config.formalization.lean_project_dir
         if project_dir is None:
             raise FormalizationError(
                 "formalization.lean_project_dir must point to the owner-provisioned Lake project"
             )
-        return SubprocessLeanCompiler(
-            LeanSandboxSettings.from_config(self.config.formalization, project_dir)
+        settings = OciLeanSettings.from_config(self.config.formalization, project_dir)
+        return OciLeanCompiler(
+            settings,
+            backend=DockerOciExecutionBackend(runtime=settings.runtime),
         )

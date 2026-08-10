@@ -1451,3 +1451,36 @@ None. Q1 was resolved by Sol's approval and the merge of PR #7.
   reported no known vulnerabilities and one reviewed ignore.
 - **Status:** local corrective gates complete — corrected-head commit/push/CI, independent
   re-review, and conditional owner-authorized merge remain.
+
+### T052 — 2026-08-10 — directive and implementation
+- **From:** owner ("Proceed"), after independent approval and merge of PR #22
+- **Branch:** `agent/s06-confined-lean-backend`
+- **Refs:** roadmap S06; ADR-053; S02B/S05/S07 accepted prerequisites
+- **Entry verification:** PR #22 and its exact merge commit were confirmed merged; the main-push
+  CI completed successfully before branching. S06 is the only authorized card.
+- **Red-first defect:** both production construction seams still referenced the ADR-033 host
+  subprocess runner. That process retained owner filesystem/process authority and had no trusted
+  S05 audit producer. The S06 protocol, runtime-absence refusal, separated audit, staging-link
+  rejection, and hard-ceiling tests did not exist and failed at import before implementation.
+- **Correction:** remove the host runner and public exports. Production now constructs only a
+  digest-pinned Docker-compatible backend. The owner project is provenance-only and never mounted;
+  image-contained dependencies are selected. Compile and audit use separate non-root,
+  no-network, read-only containers and private exact-file stages. The stopped artifact is bounded,
+  copied, and hash-bound before a second trusted audit process; strict host post-processing alone
+  writes the S05 envelope. Runtime/image absence, malformed/trailing/conflicting/truncated audit,
+  or any timeout/cancel/resource failure remains non-success with no host fallback.
+- **Ceilings/CI:** config cannot exceed 64 PIDs, 4 MiB combined output, 256 MiB scratch, 60 seconds,
+  4 GiB memory, 256 file descriptors, or one CPU. A distinct required Linux `sandbox-e2e` job
+  drives the production Docker orchestrator with a hostile canary image built from a digest-pinned
+  base; the unconditional workflow-contract test detects removal or rewiring of that job.
+- **Gate/scope:** `real_lean_execution` remains `Literal[False]`; lifting it requires a separate
+  explicit reviewed change after S06 owner merge. No proof-state migration, owner-project mount,
+  alternate runtime, remote-RAG/PDF work, or S08+ implementation is included.
+- **Fresh frozen evidence:** Python 3.12 hashed-lock environment; full suite **640 passed, 6
+  platform/OCI skips**; security group **185 passed, 1 platform skip**; concurrency group **14
+  passed, 1 platform skip**; mypy clean over 90 source files; Ruff check/format clean over 153
+  files. Lock verification reported 159 pinned, fully hashed requirements; `pip check` and
+  advisory-exception validation passed; `pip-audit` reported no known vulnerabilities with the
+  reviewed exception applied.
+- **Status:** local gates complete — commit/push, exact-live-head Linux CI (including the real OCI
+  job), and independent review remain. The agent does not merge.
