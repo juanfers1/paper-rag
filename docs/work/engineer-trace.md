@@ -94,12 +94,13 @@ an in-place rewrite of history.
     Sol reviews.
   - `fix/ci-ruff-format-pr0-plan` → **PR #8** (`7a4099e`, 2026-07-27) — CI unblock.
 - **Latest completed directive:** S01, S02A, S02B (including its corrective
-  follow-up), and S03 are owner-merged through PR #18. S07 is implemented in
-  PR #19; Sol's second re-review accepted the concurrency and connection-cleanup
-  corrections but found one remaining telemetry query-boundary defect. T043
-  records its correction; exact-head CI and Sol re-review remain required.
-- **Next directive (authorized):** complete **S07 only** on PR #19. Do not begin
-  S04 or another roadmap card until S07 is approved and owner-merged.
+  follow-up), S03, and S07 are owner-merged through PR #19. PR #19 merged under
+  the explicit owner exception recorded in T044: all S07 code gates passed, but
+  the final advisory scan was red for two newly published vulnerabilities in the
+  pre-existing pypdf pin.
+- **Next directive (authorized):** complete the narrow pypdf security maintenance
+  in T044 so subsequent roadmap PRs inherit green CI, then begin S04. Do not mix
+  S04 implementation into the dependency-maintenance PR.
 - **Release posture (per the merged roadmap, will be enforced by S01):**
   - **NO-GO for remote RAG generation** over the shared index; re-enable only
     after S03+S04+S07+S08+S09B+S10.
@@ -1254,3 +1255,46 @@ None. Q1 was resolved by Sol's approval and the merge of PR #7.
   callers green; security and concurrency marker groups green; mypy clean over 87 source files;
   Ruff check and format clean over 145 files.
 - **Status:** in-progress — push, exact-live-head CI, PR-body refresh, and Sol re-review remain.
+
+### T044 — 2026-08-10 — owner exception and security-maintenance directive
+- **From:** owner, after the exact-head PR #19 CI result
+- **Branch / PR:** PR #19 merged; `agent/pypdf-security-update` is the follow-up branch
+- **Refs:** PR #19; CI run `31423552063`; merge commit `9c72617`; T043
+- **Evidence:** the corrective S07 head passed 607 full-suite tests (2 skips), 149 security
+  regressions, 15 concurrency tests, mypy over 87 source files, and Ruff check/format over 145
+  files. The final advisory scan alone failed because frozen `pypdf==6.14.2` is now reported for
+  `PYSEC-2026-3655` and `PYSEC-2026-3656`, both fixed in 6.15.0. PR #19 did not introduce or
+  modify that dependency.
+- **Owner decision:** merge the S07 correction despite the red external advisory gate and solve
+  the dependency issue separately. The exception was posted on PR #19 before the merge; it is not
+  an advisory waiver or a claim that the check was green.
+- **Maintenance scope:** bump the exact pypdf declaration to 6.15.0, regenerate the macOS and
+  Linux Python-3.12 hashed locks in their consuming environments, verify frozen installs and the
+  advisory scan, and publish a separate ready-for-review PR. The first isolated-worktree
+  regeneration exposed that pip-compile's `# via paper-rag` comments retained the absolute
+  checkout path despite `--no-header`; normalize that non-semantic path with an executable
+  regression so identical graphs are stable across the normal checkout, worktrees, and CI. The
+  fresh resolver also advances several open transitive dependencies; retain those visible changes
+  and require the full compatibility suite rather than manually editing the generated lock. Do not
+  include S04 code.
+- **Status:** in-progress.
+
+### T045 — 2026-08-10 — security-maintenance action
+- **From:** owner/Codex, implementing T044
+- **Branch:** `agent/pypdf-security-update`
+- **Refs:** T044; Linux lock-generation run `31424806218`
+- **Change:** exact pypdf pin advanced from 6.14.2 to 6.15.0. The macOS/Python 3.12 lock was
+  regenerated locally; the Linux/Python 3.12 lock was downloaded from the exact first-stage CI
+  run after its resolver, structural verification, and frozen-install proof passed. Both locks
+  carry the new declaration fingerprint and pin pypdf 6.15.0 with hashes. Fresh resolution also
+  advanced visible open transitive dependencies; none were concealed by manual lock editing.
+- **Reproducibility correction:** `tools.regen_lock` now normalizes pip-compile's absolute local
+  project path in both single-line and multi-line `# via` comments. An executable regression proves
+  normal checkouts, isolated worktrees, and CI cannot differ solely because of checkout location.
+- **Fresh macOS frozen-environment verification:** hashed install and `pip check` passed; full suite
+  **607 passed, 3 platform skips**; security group **149 passed, 1 platform skip**; concurrency
+  group **14 passed, 1 platform skip**; mypy clean over 87 source files; Ruff check/format clean
+  over 145 files; advisory validation passed and pip-audit reported **no known vulnerabilities,
+  one reviewed ignore**.
+- **Status:** ready to push; the replacement Linux lock workflow and exact-head pull-request CI
+  remain required before review/merge.
