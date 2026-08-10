@@ -1278,3 +1278,23 @@ None. Q1 was resolved by Sol's approval and the merge of PR #7.
   and require the full compatibility suite rather than manually editing the generated lock. Do not
   include S04 code.
 - **Status:** in-progress.
+
+### T045 — 2026-08-10 — security-maintenance action
+- **From:** owner/Codex, implementing T044
+- **Branch:** `agent/pypdf-security-update`
+- **Refs:** T044; Linux lock-generation run `31424806218`
+- **Change:** exact pypdf pin advanced from 6.14.2 to 6.15.0. The macOS/Python 3.12 lock was
+  regenerated locally; the Linux/Python 3.12 lock was downloaded from the exact first-stage CI
+  run after its resolver, structural verification, and frozen-install proof passed. Both locks
+  carry the new declaration fingerprint and pin pypdf 6.15.0 with hashes. Fresh resolution also
+  advanced visible open transitive dependencies; none were concealed by manual lock editing.
+- **Reproducibility correction:** `tools.regen_lock` now normalizes pip-compile's absolute local
+  project path in both single-line and multi-line `# via` comments. An executable regression proves
+  normal checkouts, isolated worktrees, and CI cannot differ solely because of checkout location.
+- **Fresh macOS frozen-environment verification:** hashed install and `pip check` passed; full suite
+  **607 passed, 3 platform skips**; security group **149 passed, 1 platform skip**; concurrency
+  group **14 passed, 1 platform skip**; mypy clean over 87 source files; Ruff check/format clean
+  over 145 files; advisory validation passed and pip-audit reported **no known vulnerabilities,
+  one reviewed ignore**.
+- **Status:** ready to push; the replacement Linux lock workflow and exact-head pull-request CI
+  remain required before review/merge.
