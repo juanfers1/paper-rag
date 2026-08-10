@@ -50,7 +50,7 @@ def _picker_collections(deps: GuiDeps, *, allow_private: bool) -> list[dict[str,
 
 
 def _parse_form(question: str, mode: str, collection: str, allow_private: str) -> AskForm:
-    coll = collection.strip() or None
+    coll = collection.strip() or "default"
     selected_mode: AskMode = "baseline"
     if mode == "fusion":
         selected_mode = "fusion"

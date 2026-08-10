@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from paper_rag.collection_scope import CollectionScope
 from paper_rag.config import PARSER_VERSION, AppConfig, ChunkingConfig
 from paper_rag.core import (
     DeterministicHashEmbedder,
@@ -42,6 +43,16 @@ from paper_rag.segmentation import proof_unit_id
 FIXTURES = Path(__file__).parent / "fixtures"
 CHUNKING = ChunkingConfig(size=220, overlap=30)
 FIXTURE_NAMES = ("category-theory.pdf", "topology.pdf", "computability.pdf")
+TEST_SCOPE = CollectionScope(
+    project_id="test-project",
+    collection_id="test-collection",
+    collection_name="default",
+    allowed_models=None,
+    allowed_retention_classes=None,
+    allowed_paper_ids=frozenset(
+        {"fea3204fba683886", "6701bd6f128e28fa", "70d112c8049e1d69", "ghost"}
+    ),
+)
 
 
 def lexical_env(tmp_path: Path):  # type: ignore[no-untyped-def]
@@ -69,7 +80,7 @@ def test_add_chunks_feeds_chunk_fts_idempotently(tmp_path: Path) -> None:
     assert report.added == 0
     assert index.count() == chunk_counts  # re-adding changes nothing
 
-    hits = index.search("Yoneda lemma", top_k=5)
+    hits = index.search("Yoneda lemma", top_k=5, scope=TEST_SCOPE)
     assert hits
     hit = hits[0]
     assert hit.signal == "lexical"
@@ -84,16 +95,16 @@ def test_lexical_ranking_is_deterministic_and_relevant(tmp_path: Path) -> None:
     _, index, _, papers, _ = lexical_env(tmp_path)
     signal = LexicalSignal(index)
 
-    yoneda = signal.retrieve("Yoneda lemma representable functor", top_k=5)
+    yoneda = signal.retrieve("Yoneda lemma representable functor", top_k=5, scope=TEST_SCOPE)
     assert yoneda
     assert yoneda[0].paper_id == papers["category-theory.pdf"].id
     assert [hit.rank for hit in yoneda] == list(range(1, len(yoneda) + 1))
 
-    subcover = signal.retrieve("finite subcover open cover compact", top_k=5)
+    subcover = signal.retrieve("finite subcover open cover compact", top_k=5, scope=TEST_SCOPE)
     assert subcover
     assert subcover[0].paper_id == papers["topology.pdf"].id
 
-    again = signal.retrieve("Yoneda lemma representable functor", top_k=5)
+    again = signal.retrieve("Yoneda lemma representable functor", top_k=5, scope=TEST_SCOPE)
     assert [(hit.chunk_id, hit.rank, hit.score) for hit in again] == [
         (hit.chunk_id, hit.rank, hit.score) for hit in yoneda
     ]
@@ -103,7 +114,7 @@ def test_lexical_empty_index_returns_no_hits(tmp_path: Path) -> None:
     database = Database(tmp_path / "empty.sqlite3")
     database.migrate()
     signal = LexicalSignal(ChunkFtsIndex(database.connect()))
-    assert signal.retrieve("anything at all", top_k=5) == []
+    assert signal.retrieve("anything at all", top_k=5, scope=TEST_SCOPE) == []
 
 
 def test_lexical_hostile_queries_never_raise(tmp_path: Path) -> None:
@@ -122,12 +133,12 @@ def test_lexical_hostile_queries_never_raise(tmp_path: Path) -> None:
         "^boost field:value",
     ]
     for query in hostile:
-        result = signal.retrieve(query, top_k=5)
+        result = signal.retrieve(query, top_k=5, scope=TEST_SCOPE)
         assert isinstance(result, list)
     assert escape_fts_query("a AND (") == '"a" "AND"'
     assert escape_fts_query("") == ""
     with pytest.raises(ValueError, match="top_k"):
-        signal.retrieve("yoneda", top_k=0)
+        signal.retrieve("yoneda", top_k=0, scope=TEST_SCOPE)
 
 
 def test_rebuild_lexical_index_restores_and_is_noop_second_run(tmp_path: Path) -> None:
@@ -141,7 +152,7 @@ def test_rebuild_lexical_index_restores_and_is_noop_second_run(tmp_path: Path) -
     assert report.removed == 0
     assert report.total == chunk_counts
 
-    hits = index.search("Yoneda lemma", top_k=1)
+    hits = index.search("Yoneda lemma", top_k=1, scope=TEST_SCOPE)
     assert hits and hits[0].paper_id == papers["category-theory.pdf"].id
 
     second = rebuild_lexical_index(deps=deps)
@@ -161,7 +172,7 @@ def test_store_without_fts_sink_keeps_baseline_behavior(tmp_path: Path) -> None:
     report = store.add_chunks(chunks)
     assert report.added == len(chunks)
     assert index.count() == 0  # untouched without a sink
-    assert store.query("Yoneda lemma", top_k=3)
+    assert store.query("Yoneda lemma", top_k=3, scope=TEST_SCOPE)
 
 
 STATEMENT_TERMS = {"category-theory.pdf": "Yoneda", "topology.pdf": "finite subcover"}
@@ -275,7 +286,7 @@ def test_rejected_units_leave_the_statement_index(tmp_path: Path) -> None:
     assert (report.removed, report.total) == (1, 1)
 
     signal = StatementSignal(deps.statements_index, units)  # type: ignore[arg-type]
-    hits = signal.retrieve("finite subcover compact open", top_k=5)
+    hits = signal.retrieve("finite subcover compact open", top_k=5, scope=TEST_SCOPE)
     assert all(hit.proof_id != unit_ids["topology.pdf"] for hit in hits)
 
 
@@ -286,7 +297,7 @@ def test_statement_signal_ranks_relevant_statement_top(tmp_path: Path) -> None:
     sync_statement_index(deps=deps)
 
     signal = StatementSignal(deps.statements_index, units)  # type: ignore[arg-type]
-    hits = signal.retrieve("Yoneda lemma representable functor", top_k=5)
+    hits = signal.retrieve("Yoneda lemma representable functor", top_k=5, scope=TEST_SCOPE)
     assert hits
     top = hits[0]
     assert top.signal == "statement"
@@ -301,7 +312,7 @@ def test_statement_signal_ranks_relevant_statement_top(tmp_path: Path) -> None:
 def test_statement_signal_empty_data_degrades(tmp_path: Path) -> None:
     units, index, _, _, _ = statement_env(tmp_path)
     signal = StatementSignal(index, units)
-    assert signal.retrieve("Yoneda lemma", top_k=5) == []
+    assert signal.retrieve("Yoneda lemma", top_k=5, scope=TEST_SCOPE) == []
 
 
 def test_statement_signal_filters_stale_index_entries(tmp_path: Path) -> None:
@@ -316,7 +327,7 @@ def test_statement_signal_filters_stale_index_entries(tmp_path: Path) -> None:
     index.upsert([("ghost-unit", "Yoneda ghost correspondence", {"paper_id": "ghost"})])
 
     signal = StatementSignal(index, units)
-    hits = signal.retrieve("Yoneda ghost correspondence", top_k=5)
+    hits = signal.retrieve("Yoneda ghost correspondence", top_k=5, scope=TEST_SCOPE)
     assert [hit.proof_id for hit in hits] == [unit_ids["category-theory.pdf"]]
     assert hits[0].rank == 1
 
@@ -408,7 +419,7 @@ def test_technique_signal_maps_cards_to_their_proof_units(tmp_path: Path) -> Non
     sync_technique_index(deps=tdeps)
 
     signal = TechniqueSignal(cards_index, cards, units)
-    hits = signal.retrieve("yoneda embedding universal property", top_k=5)
+    hits = signal.retrieve("yoneda embedding universal property", top_k=5, scope=TEST_SCOPE)
     assert hits
     top = hits[0]
     assert top.signal == "technique"
@@ -425,7 +436,10 @@ def test_technique_signal_empty_cards_degrades(tmp_path: Path) -> None:
     empty_index = EmbeddingIndex(
         tmp_path / "chroma-empty", DeterministicHashEmbedder(), TECHNIQUE_CARDS_COLLECTION
     )
-    assert TechniqueSignal(empty_index, cards, units).retrieve("anything", top_k=5) == []
+    assert (
+        TechniqueSignal(empty_index, cards, units).retrieve("anything", top_k=5, scope=TEST_SCOPE)
+        == []
+    )
 
 
 def test_technique_signal_drops_cards_of_rejected_units(tmp_path: Path) -> None:
@@ -439,7 +453,7 @@ def test_technique_signal_drops_cards_of_rejected_units(tmp_path: Path) -> None:
         review_metadata={"reviewer": "owner"},
     )
     signal = TechniqueSignal(cards_index, cards, units)
-    hits = signal.retrieve("finite subcover compact open", top_k=5)
+    hits = signal.retrieve("finite subcover compact open", top_k=5, scope=TEST_SCOPE)
     assert all(hit.proof_id != unit_ids["topology.pdf"] for hit in hits)
 
 

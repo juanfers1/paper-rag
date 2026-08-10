@@ -5,11 +5,12 @@ from __future__ import annotations
 import json
 import sqlite3
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import cast
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from paper_rag.collection_scope import CollectionScope, hydrate_source
 from paper_rag.config import AppConfig, idempotency_key, stable_hash
 from paper_rag.db import (
     JobsRepo,
@@ -23,6 +24,7 @@ from paper_rag.errors import ConfigError, SocraticError
 from paper_rag.policy import PolicyEngine, generate_with_policy
 from paper_rag.providers import GenerationRequest, Message, ProviderRegistry
 from paper_rag.retrieval import FusionDeps, GateDecision, fused_retrieve
+from paper_rag.retrieval.context import ContextExcerpt, serialize_untrusted_context
 from paper_rag.socratic.contracts import (
     HINT_PROMPT_VERSION,
     HintLevel,
@@ -72,8 +74,9 @@ class SocraticDeps:
     turns: SocraticTurnsRepo
     proof_units: ProofUnitsRepo
     cards: TechniqueCardsRepo
+    scope: CollectionScope
+    connection: sqlite3.Connection
     project_id: str
-    collection: str | None = None
     prompt_version: str = HINT_PROMPT_VERSION
 
 
@@ -106,15 +109,18 @@ def resolve_frozen_context(
     *,
     fusion: FusionDeps,
     proof_units: ProofUnitsRepo,
+    scope: CollectionScope,
 ) -> FrozenContext:
     query = f"{statement}\n\nUser progress:\n{user_progress}"
-    result = fused_retrieve(query, deps=fusion)
+    result = fused_retrieve(query, deps=fusion, scope=scope)
     context_ids = [
         candidate.candidate_id
         for candidate in result.candidates
         if (
             (unit := proof_units.get(candidate.candidate_id)) is not None
             and unit["status"] == "validated"
+            and str(unit["paper_id"]) == candidate.paper_id
+            and scope.allows_paper(str(unit["paper_id"]))
         )
     ]
     gate = result.gate
@@ -167,24 +173,32 @@ def load_context_material(
     *,
     proof_units: ProofUnitsRepo,
     cards: TechniqueCardsRepo,
+    scope: CollectionScope,
+    connection: sqlite3.Connection,
+    max_bytes: int,
+    max_tokens: int,
 ) -> tuple[list[sqlite3.Row], list[str], str]:
     if not state.grounded:
         return [], [], ""
-    units: list[sqlite3.Row] = []
+    candidate_units: list[sqlite3.Row] = []
     for unit_id in state.context_ids:
         unit = proof_units.get_with_source(unit_id)
-        if unit is None or unit["status"] != "validated":
+        if (
+            unit is None
+            or unit["status"] != "validated"
+            or not scope.allows_paper(str(unit["paper_id"]))
+        ):
             raise SocraticError(
                 f"frozen ProofUnit {unit_id} is unavailable or no longer validated; "
                 "start a new session"
             )
-        units.append(unit)
+        candidate_units.append(unit)
     cards_by_unit: dict[str, list[sqlite3.Row]] = {}
     for card in cards.list_all():
         cards_by_unit.setdefault(str(card["proof_unit_id"]), []).append(card)
-    vocab: list[str] = []
-    sections: list[str] = []
-    for index, unit in enumerate(units, start=1):
+    details: dict[str, tuple[list[str], str]] = {}
+    proposed: list[ContextExcerpt] = []
+    for unit in candidate_units:
         unit_cards = cards_by_unit.get(str(unit["id"]), [])
         techniques: list[str] = []
         summaries: list[str] = []
@@ -192,16 +206,32 @@ def load_context_material(
             values = json.loads(card["techniques_json"] or "[]")
             techniques.extend(str(value) for value in values if isinstance(value, str))
             summaries.append(str(card["summary"]))
-        vocab.extend(techniques)
-        sections.append(
-            f"[{index}] Source title: {unit['source_title']}\n"
-            f"Statement reference: {unit['id']} (paper {unit['paper_id']})\n"
+        hydrated = hydrate_source(connection, scope, str(unit["paper_id"]))
+        if hydrated is None:
+            continue
+        text = (
             f"Statement: {unit['statement_text']}\n"
             f"Proof: {unit['proof_text']}\n"
             f"Techniques: {', '.join(techniques) or '(none)'}\n"
             f"Technique-card summary: {'; '.join(summaries) or '(none)'}"
         )
-    return units, list(dict.fromkeys(vocab)), "\n\n".join(sections)
+        details[str(unit["id"])] = (techniques, text)
+        proposed.append(
+            ContextExcerpt(
+                source_id=str(unit["id"]),
+                paper_id=str(unit["paper_id"]),
+                title=hydrated.title,
+                authors=tuple(hydrated.authors),
+                text=text,
+            )
+        )
+    context, selected = serialize_untrusted_context(
+        proposed, max_bytes=max_bytes, max_tokens=max_tokens
+    )
+    selected_ids = {excerpt.source_id for excerpt in selected}
+    units = [unit for unit in candidate_units if str(unit["id"]) in selected_ids]
+    vocab = [value for unit_id in selected_ids for value in details[unit_id][0]]
+    return units, list(dict.fromkeys(vocab)), context
 
 
 def _safe_guard_refusal(report: GuardReport) -> str:
@@ -281,7 +311,7 @@ def _record_refusal(
     if existing is not None:
         return _row_to_turn(existing, deps.jobs)
     reason = (
-        "Higher-level hints require grounded analogous corpus material. "
+        "Hints require authorized analogous corpus material. "
         "Index and validate ProofUnits and technique cards, then start a new session."
     )
     problem_hash = stable_hash(
@@ -391,20 +421,32 @@ def _generate_turn(
     *,
     deps: SocraticDeps,
 ) -> HintTurn:
-    if not state.grounded and level >= 2:
+    if not state.grounded:
         return _record_refusal(session, level, state, deps=deps)
 
     units, technique_vocab, context = load_context_material(
         state,
         proof_units=deps.proof_units,
         cards=deps.cards,
+        scope=deps.scope,
+        connection=deps.connection,
+        max_bytes=deps.config.retrieval.context_max_bytes,
+        max_tokens=deps.config.retrieval.context_max_tokens,
     )
+    if not context:
+        return _record_refusal(
+            session,
+            level,
+            replace(state, grounded=False, context_ids=[]),
+            deps=deps,
+        )
+    effective_state = replace(state, context_ids=[str(unit["id"]) for unit in units])
     system, user = render_hint_prompt(
         level,
         statement=str(session["statement"]),
         user_progress=str(session["user_progress"]),
         retrieval_context=context,
-        grounded=state.grounded,
+        grounded=effective_state.grounded,
     )
     problem_hash = stable_hash(
         {"statement": session["statement"], "user_progress": session["user_progress"]}
@@ -415,10 +457,10 @@ def _generate_turn(
             "statement_progress_hash": problem_hash,
             "level": level,
             "prompt_template_version": prompt_version_for(level),
-            "context_ids": state.context_ids,
+            "context_ids": effective_state.context_ids,
         }
     )
-    metadata = _state_metadata(str(session["id"]), level, state, problem_hash)
+    metadata = _state_metadata(str(session["id"]), level, effective_state, problem_hash)
     metadata["input_content_hash"] = input_hash
     request = GenerationRequest(
         task="proof_guidance",
@@ -427,7 +469,11 @@ def _generate_turn(
         max_tokens=HINT_MAX_TOKENS,
         metadata=metadata,
     )
-    decision = deps.engine.decide("proof_guidance", deps.collection)
+    decision = deps.engine.decide(
+        "proof_guidance",
+        deps.scope.collection_name,
+        collection_scope=deps.scope,
+    )
     model_id = decision.chain[0]
     providers = deps.provider_factory()
     if providers.prompt_version != deps.prompt_version:
@@ -449,7 +495,7 @@ def _generate_turn(
             str(session["id"]),
             level,
             job_id,
-            state,
+            effective_state,
             deps=deps,
             spent=spent,
             estimate=estimate,
@@ -462,14 +508,15 @@ def _generate_turn(
             providers,
             "proof_guidance",
             request,
-            deps.collection,
+            deps.scope.collection_name,
+            collection_scope=deps.scope,
         )
     except BudgetExceededError:
         return _cost_pause_turn(
             str(session["id"]),
             level,
             job_id,
-            state,
+            effective_state,
             deps=deps,
             spent=spent,
             estimate=estimate,
@@ -478,7 +525,7 @@ def _generate_turn(
     if generated.job_id is not None and generated.job_id != job_id:
         raise SocraticError("provider result job does not match Socratic hint job")
 
-    hint_text = apply_grounding_notice(generated.text, grounded=state.grounded)
+    hint_text = apply_grounding_notice(generated.text, grounded=effective_state.grounded)
     report = check_contract(
         level,
         hint_text,
@@ -495,7 +542,7 @@ def _generate_turn(
             job_id=job_id,
             guard_passed=report.passed,
             guard_violations=violations,
-            retrieval_context_ids=state.context_ids,
+            retrieval_context_ids=effective_state.context_ids,
         )
     else:
         turn_id = str(existing["id"])
@@ -505,7 +552,7 @@ def _generate_turn(
             job_id=job_id,
             guard_passed=report.passed,
             guard_violations=violations,
-            retrieval_context_ids=state.context_ids,
+            retrieval_context_ids=effective_state.context_ids,
         )
     attempt_list: list[object] = []
     attempt_jobs = [job_id]
@@ -538,7 +585,7 @@ def _generate_turn(
         refusal=None if report.passed else _safe_guard_refusal(report),
         job_id=job_id,
         guard=report,
-        context_ids=state.context_ids,
+        context_ids=effective_state.context_ids,
     )
 
 
@@ -553,12 +600,13 @@ def start_session(statement: str, user_progress: str, *, deps: SocraticDeps) -> 
         user_progress,
         fusion=deps.fusion,
         proof_units=deps.proof_units,
+        scope=deps.scope,
     )
     session_id = deps.sessions.create(
         project_id=deps.project_id,
         statement=statement,
         user_progress=user_progress,
-        collection=deps.collection,
+        collection=deps.scope.collection_name,
     )
     session = deps.sessions.get(session_id)
     if session is None:

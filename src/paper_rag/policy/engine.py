@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import logging
+from fnmatch import fnmatch
 
 from pydantic import BaseModel, ConfigDict
 
+from paper_rag.collection_scope import CollectionScope
 from paper_rag.config import AppConfig
 from paper_rag.domain.errors import BudgetExceededError, PolicyViolationError
 from paper_rag.domain.policies import ModelPolicyEngine
@@ -43,6 +45,7 @@ class PolicyEngine:
         collection: str | None = None,
         *,
         requested_model_id: str | None = None,
+        collection_scope: CollectionScope | None = None,
     ) -> RoutingDecision:
         task_config = self.config.tasks.get(task)
         if task_config is None:
@@ -52,19 +55,43 @@ class PolicyEngine:
             raise PolicyError(
                 f"task '{task}' has no configured models; provide an explicit model for this run"
             )
+        if collection_scope is not None:
+            if collection != collection_scope.collection_name:
+                raise PolicyViolationError("routing collection does not match resolved scope")
+            if not collection_scope.allowed_paper_ids:
+                raise PolicyViolationError("resolved collection scope contains no papers")
 
         # Every candidate is checked against collection policy and capabilities before
         # routing chooses the first allowed model (spec §4.3/§9).
         allowed: list[str] = []
         rejected: list[str] = []
         for model_id in candidates:
+            configured_collection = collection
+            if collection_scope is not None and collection not in self.config.collections:
+                configured_collection = None
             decision = self._models.evaluate(
                 model_id=model_id,
-                collection=collection,
+                collection=configured_collection,
                 task=task,
             )
             if decision.allowed:
-                allowed.append(model_id)
+                model = self.config.models[model_id]
+                scope_reasons: list[str] = []
+                if collection_scope is not None:
+                    if collection_scope.allowed_models is not None and not any(
+                        pattern == model_id or fnmatch(model_id, pattern)
+                        for pattern in collection_scope.allowed_models
+                    ):
+                        scope_reasons.append("model denied by resolved collection policy")
+                    if (
+                        collection_scope.allowed_retention_classes is not None
+                        and model.retention_class not in collection_scope.allowed_retention_classes
+                    ):
+                        scope_reasons.append("retention class denied by resolved collection policy")
+                if scope_reasons:
+                    rejected.append(f"{model_id}: {', '.join(scope_reasons)}")
+                else:
+                    allowed.append(model_id)
             else:
                 rejected.append(f"{model_id}: {', '.join(decision.reasons)}")
         if not allowed:
@@ -156,12 +183,14 @@ def generate_with_policy(
     collection: str | None = None,
     *,
     requested_model_id: str | None = None,
+    collection_scope: CollectionScope | None = None,
 ) -> GenerationResult:
     """Authorize and execute exactly one model call through the shared registry."""
     decision = engine.decide(
         task,
         collection,
         requested_model_id=requested_model_id,
+        collection_scope=collection_scope,
     )
     model_id = decision.chain[0]
     engine.assert_within_budget(model_id, request, decision.budget)

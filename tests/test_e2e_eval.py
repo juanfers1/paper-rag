@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from paper_rag.collection_scope import CollectionScope, resolve_collection_scope
 from paper_rag.config import AppConfig, ChunkingConfig
 from paper_rag.core import (
     DeterministicHashEmbedder,
@@ -30,6 +31,7 @@ from paper_rag.eval import (
 )
 from paper_rag.policy import PolicyEngine
 from paper_rag.providers import GenerationRequest, GenerationResult
+from paper_rag.retrieval.context import UNTRUSTED_CONTEXT_START
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -81,8 +83,9 @@ retrieval: {top_k: 5, embedder: bge-small-en-v1.5}
     config = AppConfig.load(config_path, env={})
     database = Database(tmp_path / "eval.sqlite3")
     database.migrate()
-    ids = ensure_bootstrap(database.connect(), config)
-    documents = SourceDocumentsRepo(database.connect())
+    connection = database.connect()
+    ids = ensure_bootstrap(connection, config)
+    documents = SourceDocumentsRepo(connection)
     store = VectorStore(tmp_path / "chroma", DeterministicHashEmbedder())
     for filename in ("category-theory.pdf", "topology.pdf", "computability.pdf"):
         paper = ingest_pdf(FIXTURES / filename)
@@ -95,6 +98,9 @@ retrieval: {top_k: 5, embedder: bge-small-en-v1.5}
             content_hash=paper.content_hash,
             metadata={"authors": paper.authors, "num_chunks": len(chunks)},
         )
+    scope = resolve_collection_scope(
+        connection, project_id=ids["project_id"], collection_name="default"
+    )
     return {
         "config": config,
         "database": database,
@@ -102,6 +108,8 @@ retrieval: {top_k: 5, embedder: bge-small-en-v1.5}
         "runs": EvaluationRunsRepo(database.connect()),
         "documents": documents,
         "store": store,
+        "scope": scope,
+        "connection": connection,
     }
 
 
@@ -196,6 +204,7 @@ def test_retrieval_baseline_persists_metrics_and_report(eval_env) -> None:  # ty
         examples_repo=eval_env["examples"],
         runs_repo=eval_env["runs"],
         config=eval_env["config"],
+        scope=eval_env["scope"],
     )
     run = eval_env["runs"].get(run_id)
     metrics = json.loads(run["summary_metrics_json"])
@@ -240,6 +249,7 @@ def test_partial_retrieval_run_is_resumed(eval_env) -> None:  # type: ignore[no-
         examples_repo=eval_env["examples"],
         runs_repo=eval_env["runs"],
         config=eval_env["config"],
+        scope=eval_env["scope"],
     )
     assert resumed == run_id
     assert eval_env["runs"].example_ids_with_results(run_id) == {
@@ -257,10 +267,10 @@ def test_error_in_one_retrieval_example_does_not_destroy_run(eval_env) -> None: 
     )
 
     class FlakyStore:
-        def query(self, text: str, top_k: int):  # type: ignore[no-untyped-def]
+        def query(self, text: str, top_k: int, *, scope: CollectionScope):  # type: ignore[no-untyped-def]
             if "Yoneda" in text:
                 raise RuntimeError("synthetic retrieval failure")
-            return eval_env["store"].query(text, top_k)
+            return eval_env["store"].query(text, top_k, scope=scope)
 
     run_id = run_retrieval_baseline(
         "analogies-v0",
@@ -268,6 +278,7 @@ def test_error_in_one_retrieval_example_does_not_destroy_run(eval_env) -> None: 
         examples_repo=eval_env["examples"],
         runs_repo=eval_env["runs"],
         config=eval_env["config"],
+        scope=eval_env["scope"],
     )
     run = eval_env["runs"].get(run_id)
     metrics = json.loads(run["summary_metrics_json"])
@@ -291,12 +302,19 @@ def test_model_output_blind_review_roundtrip(eval_env, tmp_path: Path) -> None: 
         config=eval_env["config"],
         engine=PolicyEngine(eval_env["config"]),
         providers=registry,  # type: ignore[arg-type]
+        scope=eval_env["scope"],
+        connection=eval_env["connection"],
         store=eval_env["store"],
     )
     run = eval_env["runs"].get(run_id)
     assert run["status"] == "ok"
     assert len(registry.requests) == 4
     assert all(not fallback for _, _, fallback in registry.requests)
+    assert all(
+        UNTRUSTED_CONTEXT_START in request.messages[0].content
+        for _, request, _ in registry.requests
+    )
+    assert all(UNTRUSTED_CONTEXT_START not in request.system for _, request, _ in registry.requests)
     assert len({request.messages[0].content for _, request, _ in registry.requests}) == 2
     candidate_ids = [row["candidate_id"] for row in eval_env["runs"].results(run_id)]
     assert len(candidate_ids) == len(set(candidate_ids)) == 4
@@ -352,6 +370,7 @@ def test_changed_prompt_version_starts_a_new_evaluation_run(eval_env) -> None:  
         examples_repo=eval_env["examples"],
         runs_repo=eval_env["runs"],
         config=eval_env["config"],
+        scope=eval_env["scope"],
         prompt_version="retrieval-v0",
     )
     assert new_run != old_run
@@ -371,6 +390,8 @@ def test_requested_effective_mismatch_invalidates_model_run(eval_env) -> None:  
         config=eval_env["config"],
         engine=PolicyEngine(eval_env["config"]),
         providers=EvaluationRegistry(mismatch=True),  # type: ignore[arg-type]
+        scope=eval_env["scope"],
+        connection=eval_env["connection"],
     )
     assert eval_env["runs"].get(run_id)["status"] == "invalid"
 

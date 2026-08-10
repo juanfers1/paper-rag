@@ -8,6 +8,7 @@ from typing import Any, Protocol, TypedDict, cast
 
 import chromadb
 
+from paper_rag.collection_scope import CollectionScope
 from paper_rag.core.embeddings import Embedder
 from paper_rag.core.models import AddReport, Chunk, Hit, PaperSummary
 from paper_rag.storage import ensure_private_dir
@@ -116,15 +117,18 @@ class VectorStore:
             added_ids=[chunk.id for chunk in new_chunks],
         )
 
-    def query(self, text: str, top_k: int) -> list[Hit]:
+    def query(self, text: str, top_k: int, *, scope: CollectionScope) -> list[Hit]:
         if top_k < 1:
             raise ValueError("top_k must be >= 1")
+        if not scope.allowed_paper_ids:
+            return []
         count = self._collection.count()
         if count == 0:
             return []
         result = self._collection.query(
             query_embeddings=cast(Any, [self._embedder.embed_query(text)]),
             n_results=min(top_k, count),
+            where=cast(Any, {"paper_id": {"$in": sorted(scope.allowed_paper_ids)}}),
             include=["documents", "metadatas", "distances"],
         )
         ids = result["ids"][0]
@@ -140,10 +144,13 @@ class VectorStore:
             strict=True,
         ):
             meta = metadata or {}
+            paper_id = str(meta.get("paper_id", ""))
+            if not scope.allows_paper(paper_id):
+                continue
             hits.append(
                 Hit(
                     chunk_id=chunk_id,
-                    paper_id=str(meta.get("paper_id", "")),
+                    paper_id=paper_id,
                     title=str(meta.get("title", "")),
                     authors=_decode_authors(meta.get("authors_json")),
                     chunk_index=_as_int(meta.get("chunk_index")),

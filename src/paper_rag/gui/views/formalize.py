@@ -71,7 +71,7 @@ def _picker_collections(deps: GuiDeps, *, allow_private: bool) -> list[dict[str,
 
 
 def _parse_start_form(statement: str, collection: str, allow_private: str) -> FormalizeStartForm:
-    coll = collection.strip() or None
+    coll = collection.strip() or "default"
     return FormalizeStartForm(
         statement=statement.strip(),
         collection=coll,
@@ -633,7 +633,11 @@ def formalize_search(
             return _render_session_view(request, deps, session_id, conn, error=str(exc))
 
         compiler = deps.lean_compiler()
-        decision = form_deps.engine.decide("formalization", form_deps.collection)
+        decision = form_deps.engine.decide(
+            "formalization",
+            form_deps.scope.collection_name,
+            collection_scope=form_deps.scope,
+        )
         model_id = decision.chain[0]
         provider = form_deps.provider_factory()
 

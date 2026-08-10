@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from paper_rag.collection_scope import CollectionScope, resolve_collection_scope
 from paper_rag.config import PARSER_VERSION, AppConfig, ChunkingConfig, canonical_json, stable_hash
 from paper_rag.core import DeterministicHashEmbedder, VectorStore, chunk_paper, ingest_pdf
 from paper_rag.db import (
@@ -46,6 +47,15 @@ from paper_rag.segmentation import proof_unit_id
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
+TEST_SCOPE = CollectionScope(
+    project_id="project-test",
+    collection_id="collection-test",
+    collection_name="default",
+    allowed_models=None,
+    allowed_retention_classes=None,
+    allowed_paper_ids=frozenset({"paper-1"}),
+)
+
 
 def make_config(tmp_path: Path, *, top_k: int = 5) -> AppConfig:
     path = tmp_path / "config.yaml"
@@ -80,7 +90,7 @@ class StaticSignal:
         self.fail_on = fail_on
         self.queries: list[str] = []
 
-    def retrieve(self, query: str, top_k: int) -> list[SignalHit]:
+    def retrieve(self, query: str, top_k: int, *, scope: CollectionScope) -> list[SignalHit]:
         self.queries.append(query)
         if self.fail_on is not None and self.fail_on in query:
             raise RuntimeError(f"{self.name} exploded")
@@ -150,6 +160,7 @@ def test_fusion_runner_isolates_errors_and_persists_explainable_rows(tmp_path: P
             examples_repo=examples,
             runs_repo=runs,
             config=config,
+            scope=TEST_SCOPE,
         ),
     )
 
@@ -219,6 +230,7 @@ def test_fusion_runner_resumes_completed_examples_without_retrieval(tmp_path: Pa
             examples_repo=examples,
             runs_repo=runs,
             config=config,
+            scope=TEST_SCOPE,
         ),
     )
     assert resumed == run_id
@@ -351,11 +363,12 @@ def real_fusion_environment(tmp_path: Path):  # type: ignore[no-untyped-def]
         },
         proof_units=units,
     )
-    return config, database, store, units, fusion, unit_ids
+    scope = resolve_collection_scope(conn, project_id=ids["project_id"], collection_name="default")
+    return config, database, store, units, fusion, unit_ids, scope
 
 
 def test_e2e_baseline_and_fusion_runs_render_comparison(tmp_path: Path) -> None:
-    config, database, store, units, fusion, unit_ids = real_fusion_environment(tmp_path)
+    config, database, store, units, fusion, unit_ids, scope = real_fusion_environment(tmp_path)
     dataset_path = tmp_path / "analogies-v1.jsonl"
     payloads = [
         {
@@ -422,6 +435,7 @@ def test_e2e_baseline_and_fusion_runs_render_comparison(tmp_path: Path) -> None:
         runs_repo=runs,
         config=config,
         proof_units_repo=units,
+        scope=scope,
     )
     fusion_run = run_retrieval_fusion(
         "analogies-v1",
@@ -430,6 +444,7 @@ def test_e2e_baseline_and_fusion_runs_render_comparison(tmp_path: Path) -> None:
             examples_repo=examples,
             runs_repo=runs,
             config=config,
+            scope=scope,
         ),
     )
 

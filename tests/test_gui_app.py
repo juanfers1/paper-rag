@@ -14,7 +14,13 @@ from paper_rag.core import (
     chunk_paper,
     ingest_pdf,
 )
-from paper_rag.db import Database, JobsRepo, ProviderCallsRepo, ensure_bootstrap
+from paper_rag.db import (
+    Database,
+    JobsRepo,
+    ProviderCallsRepo,
+    SourceDocumentsRepo,
+    ensure_bootstrap,
+)
 from paper_rag.formalization import FakeLeanCompiler
 from paper_rag.gui import GuiDeps, create_app
 from paper_rag.gui.containment import PdfContainmentMiddleware
@@ -126,6 +132,12 @@ paths:
     database.migrate()
     with database.connection() as bootstrap_conn:
         ids = ensure_bootstrap(bootstrap_conn, config)
+        SourceDocumentsRepo(bootstrap_conn).upsert(
+            collection_id=ids["default_collection_id"],
+            external_id="fixture-scope-anchor",
+            title="Fixture scope anchor",
+            content_hash="a" * 64,
+        )
     project_id = str(ids["project_id"])
 
     embedder = DeterministicHashEmbedder()
@@ -201,10 +213,22 @@ def test_create_app_is_pure_factory_no_side_effects_at_import(gui_deps: GuiDeps)
 
 
 def _index_a_paper(deps: GuiDeps) -> str:
-    """Index a fixture PDF into the shared store; returns its paper_id."""
+    """Index a fixture PDF and its canonical default-collection membership."""
     paper = ingest_pdf(FIXTURES / "category-theory.pdf")
     chunks = chunk_paper(paper, ChunkingConfig(size=220, overlap=30))
     deps.store.add_chunks(chunks)
+    with deps.request_connection() as connection:
+        default_collection = deps.collections_repo(connection).get_by_project_and_name(
+            deps.project_id, "default"
+        )
+        assert default_collection is not None
+        SourceDocumentsRepo(connection).upsert(
+            collection_id=str(default_collection["id"]),
+            external_id=paper.id,
+            title=paper.title,
+            content_hash=paper.content_hash,
+            metadata={"authors": paper.authors, "source_path": str(paper.source_path)},
+        )
     return paper.id
 
 
@@ -457,7 +481,9 @@ def test_socratic_start_preview_shows_estimate(gui_deps: GuiDeps) -> None:
     assert "No provider call has been made" in response.text
 
 
-def test_socratic_start_confirm_creates_session_with_first_hint(gui_deps: GuiDeps) -> None:
+def test_socratic_start_without_validated_proof_refuses_without_model_hint(
+    gui_deps: GuiDeps,
+) -> None:
     _index_a_paper(gui_deps)
     client = TestClient(create_app(gui_deps))
     response = _post(
@@ -468,7 +494,8 @@ def test_socratic_start_confirm_creates_session_with_first_hint(gui_deps: GuiDep
     assert response.status_code == 200
     assert "Proof guide" in response.text
     assert "N1" in response.text
-    assert "What broad area does the goal suggest?" in response.text
+    assert "require authorized analogous corpus material" in response.text
+    assert "What broad area does the goal suggest?" not in response.text
     assert "Hint provenance" in response.text
 
 
@@ -503,7 +530,7 @@ def test_socratic_session_detail_renders_turns(gui_deps: GuiDeps) -> None:
     response = client.get(f"/socratic/{session_id}")
     assert response.status_code == 200
     assert "N1" in response.text
-    assert "What broad area does the goal suggest?" in response.text
+    assert "require authorized analogous corpus material" in response.text
 
 
 def test_socratic_guard_violation_renders_refusal(tmp_path: Path) -> None:
@@ -598,7 +625,7 @@ def test_socratic_guard_violation_renders_refusal(tmp_path: Path) -> None:
             self.name = name
             self.unit_id = "pu-socratic-fixture"
 
-        def retrieve(self, query: str, top_k: int) -> list[SignalHit]:
+        def retrieve(self, query: str, top_k: int, *, scope: object) -> list[SignalHit]:
             return [
                 SignalHit(
                     signal=self.name,  # type: ignore[arg-type]
@@ -634,7 +661,12 @@ def test_socratic_guard_violation_renders_refusal(tmp_path: Path) -> None:
     response = _post(
         client,
         "/socratic/start",
-        data={"statement": "Prove the theorem.", "progress": "", "confirmed": "on"},
+        data={
+            "statement": "Prove the theorem.",
+            "progress": "",
+            "collection": "public-papers",
+            "confirmed": "on",
+        },
     )
     assert response.status_code == 200
     assert "Hint withheld" in response.text
@@ -698,6 +730,12 @@ paths:
     database.migrate()
     with database.connection() as bootstrap_conn:
         ids = ensure_bootstrap(bootstrap_conn, config)
+        SourceDocumentsRepo(bootstrap_conn).upsert(
+            collection_id=ids["default_collection_id"],
+            external_id="formalization-scope-anchor",
+            title="Formalization scope anchor",
+            content_hash="f" * 64,
+        )
     project_id = str(ids["project_id"])
     embedder = DeterministicHashEmbedder()
     store = VectorStore(tmp_path / "chroma_f", embedder)

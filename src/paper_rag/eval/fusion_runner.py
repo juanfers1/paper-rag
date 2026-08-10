@@ -9,6 +9,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
+from paper_rag.collection_scope import CollectionScope
 from paper_rag.config import PARSER_VERSION, AppConfig, stable_hash
 from paper_rag.db import (
     EvaluationExamplesRepo,
@@ -34,6 +35,7 @@ class FusionEvalDeps:
     examples_repo: EvaluationExamplesRepo
     runs_repo: EvaluationRunsRepo
     config: AppConfig
+    scope: CollectionScope
     split: str = "dev"
     prompt_version: str = FUSION_PROMPT_VERSION
     repo_root: Path | None = None
@@ -44,19 +46,33 @@ def _candidate_for_hit(hit: SignalHit, proof_units: ProofUnitsRepo) -> Candidate
     return candidates[0] if candidates else None
 
 
+def _validated_candidate_unit(
+    candidate: Candidate, proof_units: ProofUnitsRepo
+) -> sqlite3.Row | None:
+    unit = proof_units.get(candidate.candidate_id)
+    if unit is None or unit["status"] != "validated" or str(unit["paper_id"]) != candidate.paper_id:
+        return None
+    return unit
+
+
 def _candidate_texts(
     candidate: Candidate,
     *,
     hits: list[SignalHit],
     proof_units: ProofUnitsRepo,
 ) -> list[str]:
-    unit = proof_units.get(candidate.candidate_id)
-    if unit is not None and unit["status"] == "validated":
+    unit = _validated_candidate_unit(candidate, proof_units)
+    if unit is not None:
         return [f"{unit['statement_text']}\n{unit['proof_text']}"]
     texts: list[str] = []
     for hit in hits:
         normalized = _candidate_for_hit(hit, proof_units)
-        if normalized is not None and normalized.candidate_id == candidate.candidate_id:
+        if (
+            normalized is not None
+            and normalized.candidate_id == candidate.candidate_id
+            and normalized.paper_id == candidate.paper_id
+            and hit.paper_id == candidate.paper_id
+        ):
             texts.append(hit.text)
     return texts
 
@@ -71,7 +87,9 @@ def _positive_candidate_match(
     if example.no_match:
         return False
     if isinstance(example, AnalogyExampleV1):
-        return candidate.candidate_id in {source.proof_id for source in example.relevant_sources}
+        return _validated_candidate_unit(candidate, proof_units) is not None and (
+            candidate.candidate_id in {source.proof_id for source in example.relevant_sources}
+        )
     texts = _candidate_texts(candidate, hits=hits, proof_units=proof_units)
     for source in example.relevant_sources:
         if source.paper_id != candidate.paper_id:
@@ -89,14 +107,16 @@ def _candidate_parser_version(
     hits: list[SignalHit],
     proof_units: ProofUnitsRepo,
 ) -> str:
-    unit = proof_units.get(candidate.candidate_id)
-    if unit is not None and unit["status"] == "validated":
+    unit = _validated_candidate_unit(candidate, proof_units)
+    if unit is not None:
         return str(unit["parser_version"])
     versions = {
         hit.parser_version
         for hit in hits
         if (normalized := _candidate_for_hit(hit, proof_units)) is not None
         and normalized.candidate_id == candidate.candidate_id
+        and normalized.paper_id == candidate.paper_id
+        and hit.paper_id == candidate.paper_id
     }
     return sorted(versions)[0] if versions else PARSER_VERSION
 
@@ -106,7 +126,7 @@ def _example_rows(
     *,
     deps: FusionEvalDeps,
 ) -> list[RetrievalResultInput]:
-    result = fused_retrieve(_query_text(example), deps=deps.fusion)
+    result = fused_retrieve(_query_text(example), deps=deps.fusion, scope=deps.scope)
     all_hits = [hit for ranklist in result.ranklists.values() for hit in ranklist]
     rows: list[RetrievalResultInput] = []
     seen_carriers: set[tuple[str, str]] = set()

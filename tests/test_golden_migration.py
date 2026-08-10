@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from paper_rag.collection_scope import resolve_collection_scope
 from paper_rag.config import AppConfig, ChunkingConfig
 from paper_rag.core import (
     DeterministicHashEmbedder,
@@ -109,11 +110,14 @@ retrieval: {top_k: 5, embedder: test-hash}
             status="validated",
             review_metadata={"reviewer": "owner"},
         )
-    return config, database, documents, units, store, unit_ids
+    scope = resolve_collection_scope(
+        database.connect(), project_id=ids["project_id"], collection_name="default"
+    )
+    return config, database, documents, units, store, unit_ids, scope
 
 
 def test_golden_v0_to_v1_migration_import_and_hit_rule(tmp_path: Path) -> None:
-    config, database, documents, units, store, _ = golden_env(tmp_path)
+    config, database, documents, units, store, _, scope = golden_env(tmp_path)
     out = tmp_path / "analogies-v1.jsonl"
     report = migrate_golden_to_proof_ids(
         FIXTURES / "analogies-v0.jsonl",
@@ -170,6 +174,7 @@ def test_golden_v0_to_v1_migration_import_and_hit_rule(tmp_path: Path) -> None:
         runs_repo=runs,
         config=config,
         proof_units_repo=units,
+        scope=scope,
     )
     run = runs.get(run_id)
     metrics = json.loads(run["summary_metrics_json"])
@@ -179,7 +184,7 @@ def test_golden_v0_to_v1_migration_import_and_hit_rule(tmp_path: Path) -> None:
 
 
 def test_unmapped_positive_is_written_to_needs_annotation(tmp_path: Path) -> None:
-    _, _, _, units, _, _ = golden_env(tmp_path, include_topology=False)
+    _, _, _, units, _, _, _ = golden_env(tmp_path, include_topology=False)
     out = tmp_path / "analogies-v1.jsonl"
     report = migrate_golden_to_proof_ids(
         FIXTURES / "analogies-v0.jsonl",
@@ -196,7 +201,7 @@ def test_unmapped_positive_is_written_to_needs_annotation(tmp_path: Path) -> Non
 
 
 def test_v1_hit_requires_matching_parser_version(tmp_path: Path) -> None:
-    config, database, documents, units, store, _ = golden_env(
+    config, database, documents, units, store, _, scope = golden_env(
         tmp_path,
         include_topology=False,
         parser_version="v999",
@@ -223,6 +228,7 @@ def test_v1_hit_requires_matching_parser_version(tmp_path: Path) -> None:
         runs_repo=runs,
         config=config,
         proof_units_repo=units,
+        scope=scope,
     )
     metrics = json.loads(runs.get(run_id)["summary_metrics_json"])
     assert metrics["hit_at_5"] == 0.0

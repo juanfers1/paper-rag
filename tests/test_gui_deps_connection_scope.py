@@ -98,19 +98,20 @@ def test_request_connection_yields_a_fresh_connection_each_time(deps: GuiDeps) -
 
 def test_ask_deps_requires_an_explicit_connection(deps: GuiDeps) -> None:
     with deps.request_connection() as conn:
-        ask_deps = deps.ask_deps(conn=conn, collection=None, mode="baseline")
-    assert ask_deps.project_id == deps.project_id
+        ask_deps = deps.ask_deps(conn=conn, collection="default", mode="baseline")
+    assert ask_deps.scope.project_id == deps.project_id
+    assert ask_deps.scope.collection_name == "default"
 
 
 def test_socratic_deps_requires_an_explicit_connection(deps: GuiDeps) -> None:
     with deps.request_connection() as conn:
-        socratic_deps = deps.socratic_deps(conn=conn, collection=None)
+        socratic_deps = deps.socratic_deps(conn=conn, collection="default")
     assert socratic_deps.project_id == deps.project_id
 
 
 def test_formalization_deps_requires_an_explicit_connection(deps: GuiDeps) -> None:
     with deps.request_connection() as conn:
-        formalization_deps = deps.formalization_deps(conn=conn, collection=None)
+        formalization_deps = deps.formalization_deps(conn=conn, collection="default")
     assert formalization_deps.project_id == deps.project_id
 
 

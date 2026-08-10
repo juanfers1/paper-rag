@@ -202,6 +202,7 @@ def test_cli_eval_baseline_and_report(cli_env) -> None:  # type: ignore[no-untyp
 
 def test_cli_model_output_blind_review_flow(cli_env) -> None:  # type: ignore[no-untyped-def]
     config = cli_env["config"]
+    assert invoke(config, "add-pdf", str(FIXTURES / "category-theory.pdf")).exit_code == 0
     imported = invoke(config, "eval", "import", str(FIXTURES / "hint-bench-v0.jsonl"))
     assert imported.exit_code == 0
     routing = cli_env["root"] / "routing.yaml"
@@ -424,6 +425,7 @@ def test_cli_socratic_session_and_guarded_eval_flow(cli_env) -> None:  # type: i
 
 def test_cli_formalization_full_statement_workflow(cli_env) -> None:  # type: ignore[no-untyped-def]
     config = cli_env["config"]
+    assert invoke(config, "add-pdf", str(FIXTURES / "category-theory.pdf")).exit_code == 0
     started = invoke(
         config,
         "formalize",
@@ -500,6 +502,7 @@ def test_cli_formalization_full_statement_workflow(cli_env) -> None:  # type: ig
 
 def test_cli_formalization_rejects_invalid_confirmation_edit(cli_env) -> None:  # type: ignore[no-untyped-def]
     config = cli_env["config"]
+    assert invoke(config, "add-pdf", str(FIXTURES / "category-theory.pdf")).exit_code == 0
     started = invoke(config, "formalize", "start", "A theorem to normalize.")
     session_id = re.search(r"Session: ([0-9a-f-]+)", started.output).group(1)
     edit = cli_env["root"] / "invalid-interpretation.json"

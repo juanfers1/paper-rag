@@ -4,6 +4,7 @@ import json
 from dataclasses import replace
 from pathlib import Path
 
+from paper_rag.collection_scope import CollectionScope, resolve_collection_scope
 from paper_rag.config import PARSER_VERSION, AppConfig, canonical_json
 from paper_rag.db import (
     Database,
@@ -51,7 +52,7 @@ class EvalSignal:
         self.empty = empty
         self.queries: list[str] = []
 
-    def retrieve(self, query: str, top_k: int) -> list[SignalHit]:
+    def retrieve(self, query: str, top_k: int, *, scope: CollectionScope) -> list[SignalHit]:
         self.queries.append(query)
         if self.fail_on is not None and self.fail_on in query:
             raise RuntimeError(f"{self.name} retrieval failed")
@@ -219,6 +220,9 @@ retrieval:
         prompt_version=HINT_PROMPT_VERSION,
     )
     runs = EvaluationRunsRepo(connection)
+    scope = resolve_collection_scope(
+        connection, project_id=ids["project_id"], collection_name="default"
+    )
     deps = SocraticEvalDeps(
         fusion=FusionDeps(config=config.retrieval, signals=signals, proof_units=units),
         examples_repo=examples,
@@ -228,6 +232,8 @@ retrieval:
         provider_factory=lambda: registry,
         proof_units=units,
         cards=cards,
+        scope=scope,
+        connection=connection,
     )
     return {
         "config": config,
@@ -406,3 +412,36 @@ def test_socratic_eval_ungrounded_refusals_do_not_construct_provider(tmp_path: P
     assert factory_calls["count"] == 0
     assert {json.loads(row["metadata_json"])["status"] for row in rows} == {"refused"}
     assert all(json.loads(row["metadata_json"])["provider_call_skipped"] for row in rows)
+
+
+def test_socratic_eval_fully_filtered_context_refuses_without_provider(tmp_path: Path) -> None:
+    env = make_eval_env(tmp_path)
+    values = env["config"].model_dump(mode="python")
+    values["retrieval"]["context_max_bytes"] = 1
+    values["retrieval"]["context_max_tokens"] = 1
+    config = AppConfig.model_validate(values)
+    factory_calls = {"count": 0}
+
+    def forbidden_factory() -> ProviderRegistry:
+        factory_calls["count"] += 1
+        raise AssertionError("fully filtered context must not construct a provider")
+
+    deps = replace(
+        env["deps"],
+        config=config,
+        engine=PolicyEngine(config),
+        fusion=replace(env["deps"].fusion, config=config.retrieval),
+        provider_factory=forbidden_factory,
+    )
+    run_id = run_socratic_hints(
+        "hint-bench-v0",
+        ["fake/a"],
+        deps=deps,
+        levels=[2],
+    )
+
+    metadata = [json.loads(row["metadata_json"]) for row in env["runs"].results(run_id)]
+    assert factory_calls["count"] == 0
+    assert {item["status"] for item in metadata} == {"refused"}
+    assert all(item["context_ids"] == [] for item in metadata)
+    assert all(item["provider_call_skipped"] for item in metadata)
