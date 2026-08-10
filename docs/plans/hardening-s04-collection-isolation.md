@@ -52,14 +52,18 @@ retrieval before the implementation.
 1. a public query cannot return the private top-ranked Chroma chunk;
 2. baseline and fusion captured provider payloads, metadata, citations, and logs contain zero
    private canaries even when a fake signal leaks them;
-3. the fusion service independently removes a leaky signal's private ranklist entry/candidate;
-4. Socratic frozen context, final prompt, and metadata contain only the public ProofUnit while
+3. a scoped public chunk id that collides with a private ProofUnit id cannot substitute the
+   private statement/proof at final fusion serialization;
+4. the fusion service independently removes a leaky signal's private ranklist entry/candidate;
+5. Socratic frozen context, final prompt, and metadata contain only the public ProofUnit while
    private statement/proof/technique canaries exist in the same repositories;
-5. formalization provider payloads contain no corpus canaries and empty scope stops before
+6. Socratic evaluation persists only the ids that survive final serialization and constructs no
+   provider for a fully size-filtered higher-level context;
+7. formalization provider payloads contain no corpus canaries and empty scope stops before
    provider construction;
-6. persisted allowed-model and retention-class scope snapshots are re-authorized at send time;
-7. delimiter-forging text is escaped and both configured ceilings hold;
-8. empty Ask scope makes no provider call.
+8. persisted allowed-model and retention-class scope snapshots are re-authorized at send time;
+9. delimiter-forging text is escaped and both configured ceilings hold;
+10. empty Ask scope makes no provider call.
 
 Existing CLI, GUI, evaluation, containment, and 64-request concurrency fixtures were updated to
 create canonical collection membership instead of relying on unscoped vector presence. The
@@ -85,10 +89,10 @@ exit chain S03+S04+S07+S08+S09B+S10 is satisfied and explicitly enabled.
 Validated from a fresh Python 3.12 environment installed with `--require-hashes` from the merged
 macOS lock, then the project installed editable with `--no-deps --no-build-isolation`:
 
-- full suite: 619 collected, 616 passed, 3 documented platform skips;
-- security group: 159 selected, 158 passed, 1 platform skip;
+- full suite: 621 collected, 618 passed, 3 documented platform skips;
+- security group: 160 selected, 159 passed, 1 platform skip;
 - concurrency group: 15 selected, 14 passed, 1 platform skip;
-- S04 module: 9 passed;
+- S04 module: 10 passed;
 - mypy clean over 88 source files; Ruff check and format clean over 147 files;
 - macOS lock: 159 pinned requirements, all hashed; `pip check` clean;
 - advisory exceptions valid; `pip-audit`: no known vulnerabilities, one reviewed ignore.

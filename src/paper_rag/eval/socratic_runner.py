@@ -379,13 +379,15 @@ def run_socratic_hints(
             continue
 
         gate = state.gate.model_dump(mode="json")
+        serialized_context_ids = [str(unit["id"]) for unit in units]
+        effective_grounded = state.grounded and bool(context) and bool(serialized_context_ids)
         for model_id, level in pending:
             system, user = render_hint_prompt(
                 level,
                 statement=example.payload.statement,
                 user_progress=example.payload.user_progress,
                 retrieval_context=context,
-                grounded=state.grounded,
+                grounded=effective_grounded,
             )
             input_hash = stable_hash(
                 {
@@ -398,7 +400,7 @@ def run_socratic_hints(
                     ),
                     "hint_level": level,
                     "prompt_version": prompt_version_for(level),
-                    "context_ids": state.context_ids,
+                    "context_ids": serialized_context_ids,
                 }
             )
             metadata = _safe_metadata(
@@ -406,11 +408,11 @@ def run_socratic_hints(
                 model_id=model_id,
                 level=level,
                 input_hash=input_hash,
-                context_ids=state.context_ids,
-                grounded=state.grounded,
+                context_ids=serialized_context_ids,
+                grounded=effective_grounded,
                 gate=gate,
             )
-            if not state.grounded and level >= 2:
+            if not effective_grounded and level >= 2:
                 refusal_guard = GuardReport(passed=True, violations=[])
                 metadata.update(
                     {
@@ -440,10 +442,10 @@ def run_socratic_hints(
                 max_tokens=HINT_MAX_TOKENS,
                 metadata={
                     "input_content_hash": input_hash,
-                    "retrieval_context_ids": state.context_ids,
+                    "retrieval_context_ids": serialized_context_ids,
                     "hint_level": level,
                     "prompt_template_version": prompt_version_for(level),
-                    "grounded": state.grounded,
+                    "grounded": effective_grounded,
                     "gate_decision": gate,
                     "evaluation_run_id": run_id,
                     "evaluation_example_id": example.id,
@@ -459,7 +461,7 @@ def run_socratic_hints(
                     requested_model_id=model_id,
                     collection_scope=deps.scope,
                 )
-                hint_text = apply_grounding_notice(generated.text, grounded=state.grounded)
+                hint_text = apply_grounding_notice(generated.text, grounded=effective_grounded)
                 report = check_contract(
                     level,
                     hint_text,

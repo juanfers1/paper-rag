@@ -128,6 +128,28 @@ class LeakyProofSignal:
         ][:top_k]
 
 
+class CollidingChunkSignal:
+    """A scoped chunk whose id collides with a private ProofUnit id."""
+
+    name = "lexical"
+
+    def retrieve(self, query: str, top_k: int, *, scope: CollectionScope) -> list[SignalHit]:
+        del query, top_k, scope
+        return [
+            SignalHit(
+                signal="lexical",
+                rank=1,
+                score=1.0,
+                paper_id="public-paper",
+                chunk_id="private-unit",
+                text="PUBLIC_COLLISION_CARRIER",
+                # Keep the carrier from normalizing to the public ProofUnit.
+                start_index=10_000,
+                parser_version=PARSER_VERSION,
+            )
+        ]
+
+
 class CapturingProvider:
     def __init__(self) -> None:
         self.requests: list[GenerationRequest] = []
@@ -411,6 +433,41 @@ def test_fusion_provider_payload_rechecks_leaky_signal(tmp_path: Path, caplog) -
     assert "PRIVATE_TEXT_CANARY" not in evidence
     assert "PRIVATE_TITLE_CANARY" not in evidence
     assert "private-paper" not in evidence
+
+
+def test_fusion_provider_payload_rechecks_candidate_id_collisions(tmp_path: Path) -> None:
+    config, conn, store, scope, _ = _environment(tmp_path)
+    units, _ = _seed_proof_units(conn, config, scope)
+    registry = CapturingRegistry()
+    retrieval_config = config.retrieval.model_copy(
+        update={"fusion": config.retrieval.fusion.model_copy(update={"signals": ["lexical"]})}
+    )
+
+    answer = ask(
+        "collision",
+        deps=AskDeps(
+            store=store,
+            engine=PolicyEngine(config),
+            providers=registry,  # type: ignore[arg-type]
+            scope=scope,
+            connection=conn,
+            mode="fusion",
+            fusion=FusionDeps(
+                config=retrieval_config,
+                signals={"lexical": CollidingChunkSignal()},
+                proof_units=units,
+            ),
+            jobs=JobsRepo(conn),
+        ),
+    )
+
+    assert len(registry.requests) == 1
+    payload = registry.requests[0].model_dump_json()
+    assert "PUBLIC_COLLISION_CARRIER" in payload
+    assert "PRIVATE_STATEMENT_CANARY" not in payload
+    assert "PRIVATE_PROOF_CANARY" not in payload
+    assert "private-paper" not in payload
+    assert [source.paper_id for source in answer.sources] == ["public-paper"]
 
 
 def test_socratic_and_formalization_payloads_exclude_cross_scope_canaries(

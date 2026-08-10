@@ -68,11 +68,22 @@ def _fusion_context(result: FusionResult, deps: AskDeps) -> tuple[str, list[Sour
         if not deps.scope.allows_paper(candidate.paper_id):
             continue
         unit = deps.fusion.proof_units.get(candidate.candidate_id)
-        if unit is not None and unit["status"] == "validated":
+        if (
+            unit is not None
+            and unit["status"] == "validated"
+            and str(unit["paper_id"]) == candidate.paper_id
+            and deps.scope.allows_paper(str(unit["paper_id"]))
+        ):
             text = f"{unit['statement_text']}\n{unit['proof_text']}"
         else:
             carrier = next(
-                (hit for hit in raw_hits if hit.chunk_id == candidate.candidate_id),
+                (
+                    hit
+                    for hit in raw_hits
+                    if hit.chunk_id == candidate.candidate_id
+                    and hit.paper_id == candidate.paper_id
+                    and deps.scope.allows_paper(hit.paper_id)
+                ),
                 None,
             )
             text = carrier.text if carrier is not None else ""

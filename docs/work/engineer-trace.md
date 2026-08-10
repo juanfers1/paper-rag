@@ -1351,3 +1351,30 @@ None. Q1 was resolved by Sol's approval and the merge of PR #7.
   Ruff check/format clean over 147 files.
 - **Status:** local gates complete; commit/push, exact-live-head CI, and Sol review remain. The
   agent does not merge.
+
+### T048 — 2026-08-10 — corrective action and validation
+- **From:** owner ("Proceed"), addressing the independent review of PR #21
+- **Branch / PR:** `agent/s04-collection-isolation` → PR #21
+- **Refs:** T046–T047; ADR-044; the unresolved inline P1 on
+  `src/paper_rag/core/ask.py`
+- **Red-first reproduction:** a scoped public lexical carrier was assigned the same identifier as
+  an existing validated private ProofUnit. Fusion correctly retained the candidate's public
+  `paper_id`, but final serialization looked up the colliding identifier without binding the
+  returned ProofUnit to that paper. The captured provider payload contained the private statement
+  and proof while its citation named the public paper. A second red-first regression showed that
+  Socratic evaluation could retain pre-serialization ids and construct a provider after byte/token
+  ceilings removed every excerpt.
+- **Correction:** final fusion serialization accepts ProofUnit text only when the unit is
+  validated, its canonical paper equals the candidate paper, and that paper remains authorized by
+  the resolved scope. Chunk fallback likewise requires matching candidate id, paper, and scope.
+  Socratic evaluation now derives grounding, hashes, provider metadata, and persisted context ids
+  from the excerpts that actually survived serialization; a fully filtered higher-level context
+  records a no-provider refusal.
+- **Fresh frozen evidence:** Python 3.12 hashed-lock environment; full suite **618 passed, 3
+  platform skips**; security group **159 passed, 1 platform skip**; concurrency group **14 passed,
+  1 platform skip**; S04 module **10 passed**; mypy clean over 88 source files; Ruff check/format
+  clean over 147 files. Lock verification reported 159 pinned, fully hashed requirements;
+  `pip check` and advisory-exception validation passed; `pip-audit` reported no known
+  vulnerabilities and one reviewed ignore.
+- **Status:** local corrective gates complete; commit/push, exact-live-head CI, thread resolution,
+  independent re-review, and owner-authorized merge remain.
