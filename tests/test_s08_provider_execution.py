@@ -15,7 +15,6 @@ from paper_rag.domain.errors import (
     ProviderBusyError,
     ProviderCancelledError,
     ProviderDeadlineExceededError,
-    ProviderTimeoutError,
     RateLimitError,
 )
 from paper_rag.providers import (
@@ -217,6 +216,68 @@ def test_transport_backpressure_is_per_task_and_fail_fast() -> None:
 
 
 @pytest.mark.concurrency
+def test_saturated_admission_never_waits_past_request_deadline() -> None:
+    entered = threading.Event()
+    release = threading.Event()
+    calls = 0
+
+    class BlockingProvider:
+        def generate(self, model_id: str, request: GenerationRequest) -> GenerationResult:
+            nonlocal calls
+            calls += 1
+            entered.set()
+            assert release.wait(timeout=2)
+            return GenerationResult(
+                text="ok",
+                model_id=model_id,
+                requested_model_id=model_id,
+                provider="fake",
+                input_tokens=1,
+                output_tokens=1,
+                stop_reason="stop",
+                latency_ms=1,
+                record_id=0,
+            )
+
+    bounded = ContainedProvider(
+        BlockingProvider(),
+        provider_name="fake",
+        is_local=True,
+        remote_sends_allowed=False,
+        max_concurrency_per_task=1,
+        concurrency_acquire_timeout_s=1,
+    )
+    first = threading.Thread(target=bounded.generate, args=("model", _request()))
+    first.start()
+    assert entered.wait(timeout=1)
+    timer = threading.Timer(0.4, release.set)
+    timer.start()
+    started = time.monotonic()
+    try:
+        with pytest.raises(ProviderDeadlineExceededError):
+            bounded.generate(
+                "model",
+                _request().model_copy(
+                    update={
+                        "timeout_s": 0.05,
+                        "transport_timeouts": TransportTimeouts(
+                            connect=0.05,
+                            read=0.05,
+                            write=0.05,
+                            pool=0.05,
+                        ),
+                    }
+                ),
+            )
+        assert time.monotonic() - started < 0.25
+        assert calls == 1
+    finally:
+        release.set()
+        timer.cancel()
+        first.join(timeout=2)
+
+
+@pytest.mark.concurrency
 def test_admission_wait_is_deducted_before_transport_send() -> None:
     observed: list[GenerationRequest] = []
 
@@ -235,13 +296,17 @@ def test_admission_wait_is_deducted_before_transport_send() -> None:
                 record_id=0,
             )
 
-    ticks = iter([100.0, 102.0])
+    ticks = [100.0, 102.0]
+
+    def clock() -> float:
+        return ticks.pop(0) if ticks else 102.0
+
     bounded = ContainedProvider(
         SuccessfulProvider(),
         provider_name="fake",
         is_local=True,
         remote_sends_allowed=False,
-        clock=lambda: next(ticks),
+        clock=clock,
     )
     bounded.generate(
         "model",
@@ -348,14 +413,36 @@ def test_local_429_server_sees_only_application_attempts(tmp_path: Path) -> None
 
 
 def test_stalled_local_server_has_a_broad_external_bound(tmp_path: Path) -> None:
-    class Stall(BaseHTTPRequestHandler):
+    response_body = (
+        b'{"id":"slow","model":"upstream-model","choices":[{"message":'
+        b'{"content":"ok","tool_calls":[]},"finish_reason":"stop"}],'
+        b'"usage":{"prompt_tokens":1,"completion_tokens":1}}'
+    )
+
+    class SlowDrip(BaseHTTPRequestHandler):
+        calls = 0
+
         def do_POST(self) -> None:  # noqa: N802 - stdlib handler API
-            time.sleep(0.25)
+            type(self).calls += 1
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(response_body)))
+            self.end_headers()
+            if type(self).calls > 1:
+                self.wfile.write(response_body)
+                return
+            for byte in response_body:
+                try:
+                    self.wfile.write(bytes([byte]))
+                    self.wfile.flush()
+                    time.sleep(0.01)
+                except (BrokenPipeError, ConnectionResetError):
+                    return
 
         def log_message(self, format: str, *args: object) -> None:
             pass
 
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Stall)
+    server = ThreadingHTTPServer(("127.0.0.1", 0), SlowDrip)
     thread = threading.Thread(target=server.serve_forever)
     thread.start()
     try:
@@ -377,9 +464,17 @@ def test_stalled_local_server_has_a_broad_external_bound(tmp_path: Path) -> None
             retry=RetryPolicy(max_attempts=3, base_delay_s=0, jitter=0),
         )
         started = time.monotonic()
-        with pytest.raises((ProviderDeadlineExceededError, ProviderTimeoutError)):
+        with pytest.raises(ProviderDeadlineExceededError):
             registry.generate("fake/model", _request())
-        assert time.monotonic() - started < 2
+        assert time.monotonic() - started < 1.0
+        # Closing the timed-out attempt's stream must not close the reusable pool.
+        recovered = registry.generate(
+            "fake/model",
+            _request().model_copy(
+                update={"messages": [Message(role="user", content="second request")]}
+            ),
+        )
+        assert recovered.text == "ok"
     finally:
         server.shutdown()
         server.server_close()

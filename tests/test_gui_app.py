@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import threading
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -22,7 +23,6 @@ from paper_rag.db import (
     SourceDocumentsRepo,
     ensure_bootstrap,
 )
-from paper_rag.domain.errors import ProviderBusyError
 from paper_rag.formalization import FakeLeanCompiler
 from paper_rag.gui import GuiDeps, create_app
 from paper_rag.gui.containment import PdfContainmentMiddleware
@@ -32,7 +32,6 @@ from paper_rag.providers import (
     GenerationRequest,
     GenerationResult,
     LLMProvider,
-    Message,
     ProviderRegistry,
 )
 from paper_rag.providers.retry import RetryPolicy
@@ -186,6 +185,7 @@ def test_healthz_returns_ok(gui_deps: GuiDeps) -> None:
 def test_healthz_remains_responsive_while_provider_partition_is_saturated(
     gui_deps: GuiDeps,
 ) -> None:
+    _index_a_paper(gui_deps)
     entered = threading.Event()
     release = threading.Event()
 
@@ -203,23 +203,64 @@ def test_healthz_remains_responsive_while_provider_partition_is_saturated(
         max_concurrency_per_task=1,
         concurrency_acquire_timeout_s=0,
     )
-    request = GenerationRequest(
-        task="ask",
-        system="system",
-        messages=[Message(role="user", content="question")],
-    )
-    worker = threading.Thread(target=bounded.generate, args=("fake/model", request))
+
+    def provider_factory(
+        prompt_version: str, selected_config: AppConfig, conn: sqlite3.Connection
+    ) -> ProviderRegistry:
+        return ProviderRegistry(
+            selected_config,
+            JobsRepo(conn),
+            ProviderCallsRepo(conn),
+            {"fake": bounded},
+            project_id=gui_deps.project_id,
+            prompt_version=prompt_version,
+            retry=RetryPolicy(max_attempts=1),
+        )
+
+    deps = replace(gui_deps, provider_factory=provider_factory)
+    app = create_app(deps)
+    first_client = TestClient(app)
+    second_client = TestClient(app)
+    first_responses: list = []
+
+    def first_route() -> None:
+        first_responses.append(
+            _post(
+                first_client,
+                "/ask",
+                data={
+                    "question": "first question",
+                    "mode": "baseline",
+                    "collection": "",
+                    "confirmed": "on",
+                },
+            )
+        )
+
+    worker = threading.Thread(target=first_route)
     worker.start()
     assert entered.wait(timeout=1)
     try:
-        with pytest.raises(ProviderBusyError):
-            bounded.generate("fake/model", request)
-        response = TestClient(create_app(gui_deps)).get("/healthz")
-        assert response.status_code == 200
-        assert response.json() == {"status": "ok"}
+        saturated = _post(
+            second_client,
+            "/ask",
+            data={
+                "question": "second question",
+                "mode": "baseline",
+                "collection": "",
+                "confirmed": "on",
+            },
+        )
+        assert saturated.status_code == 200
+        assert "saturated" in saturated.text
+        health = second_client.get("/healthz")
+        assert health.status_code == 200
+        assert health.json() == {"status": "ok"}
     finally:
         release.set()
         worker.join(timeout=2)
+    assert not worker.is_alive()
+    assert first_responses[0].status_code == 200
 
 
 def test_index_renders_overview(gui_deps: GuiDeps) -> None:

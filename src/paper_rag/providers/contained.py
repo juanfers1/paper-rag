@@ -35,6 +35,8 @@ from typing import Any
 
 from paper_rag.domain.capabilities import _REMOTE_RAG_EXIT, CapabilityDisabled
 from paper_rag.domain.errors import ProviderBusyError, ProviderDeadlineExceededError
+from paper_rag.errors import ProviderError
+from paper_rag.providers.deadline import DeadlineHTTPTransport, transport_deadline
 from paper_rag.providers.models import (
     GenerationRequest,
     GenerationResult,
@@ -57,7 +59,12 @@ def build_hardened_http_client(*, timeout: Any | None = None) -> Any:
     """
     import httpx
 
-    return httpx.Client(follow_redirects=False, trust_env=False, timeout=timeout)
+    return httpx.Client(
+        follow_redirects=False,
+        trust_env=False,
+        timeout=timeout,
+        transport=DeadlineHTTPTransport(),
+    )
 
 
 class ContainedProvider:
@@ -128,8 +135,16 @@ class ContainedProvider:
                     request.task,
                     threading.BoundedSemaphore(self._max_concurrency_per_task),
                 )
-            acquired = semaphore.acquire(timeout=self._concurrency_acquire_timeout_s)
+            admission_timeout = self._concurrency_acquire_timeout_s
+            if request.timeout_s is not None:
+                admission_timeout = min(admission_timeout, request.timeout_s)
+            acquired = semaphore.acquire(timeout=admission_timeout)
             if not acquired:
+                if (
+                    request.timeout_s is not None
+                    and request.timeout_s <= self._concurrency_acquire_timeout_s
+                ):
+                    raise ProviderDeadlineExceededError()
                 raise ProviderBusyError(
                     f"provider '{self._provider_name}' task '{request.task}' is saturated"
                 )
@@ -149,7 +164,18 @@ class ContainedProvider:
                             pool=min(timeout.pool, remaining),
                         )
                     send_request = request.model_copy(update=updates)
-                return self._inner.generate(model_id, send_request)
+                if send_request.timeout_s is None:
+                    return self._inner.generate(model_id, send_request)
+                with transport_deadline(send_request.timeout_s, clock=self._clock) as budget:
+                    try:
+                        result = self._inner.generate(model_id, send_request)
+                    except ProviderError:
+                        if budget.expired.is_set() or budget.remaining() <= 0:
+                            raise ProviderDeadlineExceededError() from None
+                        raise
+                    if budget.expired.is_set() or budget.remaining() <= 0:
+                        raise ProviderDeadlineExceededError()
+                    return result
             finally:
                 semaphore.release()
         raise CapabilityDisabled(

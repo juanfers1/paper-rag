@@ -17,12 +17,17 @@ S08 establishes these invariants:
 1. Both SDK constructors set `max_retries=0`; `RetryPolicy` is the only retry owner.
 2. Every logical generation receives one monotonic deadline. Immediately before each send, the
    registry computes the remaining budget and clamps HTTPX connect/read/write/pool timeouts to it.
+   Because those four HTTPX values are inactivity limits rather than a total wall limit, the
+   hardened client's pinned HTTPCore network backend also registers the attempt's actual streams
+   and closes only those streams when the absolute timer expires. Shared pools and unrelated
+   concurrent requests remain open.
 3. A retry/backoff starts only when the error is retryable, the application attempt limit permits
    it, cancellation has not been requested, and the backoff fits inside the remaining deadline.
 4. Cancellation is cooperative at this synchronous transport boundary: an already-running,
    time-bounded send may finish, but no subsequent backoff or send begins.
 5. Each constructed provider wrapper owns a bounded semaphore per task. Saturation returns the
-   controlled `ProviderBusyError`; it does not queue without bound or consume a retry.
+   controlled `ProviderBusyError`; it does not queue without bound or consume a retry. A configured
+   admission wait is itself clamped to the request's remaining deadline.
 6. CLI and GUI registries reuse process-lifetime wrapped clients and their HTTP pools. Cache
    identity includes only provider construction/capability state, so task-budget variants reuse
    the same safe transports while execution-policy changes build a new set.
@@ -50,7 +55,8 @@ and S10 remain in the documented exit chain.
 - Event cancellation permits only the current bounded send.
 - Two synchronized sends prove the per-task concurrency ceiling and controlled saturation, while
   the real `/healthz` endpoint remains responsive.
-- A broad stalled-loopback smoke test confirms the external wall bound without a tight timing
+- A valid loopback response dripped byte-by-byte below the read-inactivity timeout is interrupted
+  by the absolute deadline, providing a broad external wall-bound check without a tight timing
   assertion.
 - Full frozen tests, security and concurrency groups, mypy, Ruff lint/format, lock verification,
   dependency consistency, advisory validation/audit, and exact-live-head CI must all pass.

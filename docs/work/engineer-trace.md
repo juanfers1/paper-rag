@@ -1555,3 +1555,40 @@ None. Q1 was resolved by Sol's approval and the merge of PR #7.
 - **Status:** local gates and independent diff audit complete. Commit/push, exact-live-head Linux
   CI (including the existing required OCI job), and independent PR review remain. No merge has
   occurred.
+
+### T056 — 2026-08-11 — independent-review corrections
+- **From:** owner ("Proceed"), addressing the independent changes-required review on PR #24
+- **Branch / PR:** `agent/s08-bounded-provider-execution` → PR #24
+- **Refs:** T054–T055; independent review comment on PR #24
+- **Red-first reproduction:** a valid OpenAI-compatible response dripped one byte every 10 ms and
+  succeeded after 2.355 seconds despite a 150 ms logical deadline, proving that HTTPX phase
+  inactivity values were not a total deadline. A saturated partition with 50 ms remaining and a
+  one-second configured admission wait returned only after its slot opened around 250 ms. The GUI
+  saturation test also used a wrapper unrelated to the app under test.
+- **Correction:** the reusable hardened HTTP client now uses a deadline-aware HTTPCore network
+  backend. One attempt timer registers and closes only the streams used in its context at the
+  absolute deadline; each socket operation is also clamped to the then-current remainder. This
+  interrupts slow headers/body progress without closing the shared pool or another request's
+  connection. Admission waits are clamped to remaining request budget and fail terminally without
+  a send. Retry rejects a result/error observed after deadline. The GUI regression now drives two
+  real `/ask` requests through one shared bounded provider, observes the controlled saturation
+  response, and checks `/healthz` while the first request remains blocked.
+- **Scope:** no S09+ work or capability lift. Full frozen/local gates, corrected-head push/CI, and
+  independent re-review remain before any merge.
+
+### T057 — 2026-08-11 — corrected-head local validation
+- **From:** owner/Codex, completing the PR #24 review-correction gate after T056
+- **Branch / PR:** `agent/s08-bounded-provider-execution` → PR #24
+- **Independent audit refinement:** the response-release path disarms its deadline stream registry
+  under the same lock used by expiry before returning a completed connection to the shared pool.
+  Therefore a timer cannot copy an active stream and later close it after another request has
+  borrowed the connection. The slow-drip regression additionally proves that the same client/pool
+  completes a subsequent fast request after interrupting the timed-out stream.
+- **Fresh frozen evidence:** Python 3.12 hashed-lock environment; full suite **658 passed, 6
+  platform/OCI skips**; security group **199 passed**; concurrency group **19 passed**; mypy clean
+  over 91 source files; Ruff check/format clean over 155 files. Lock verification still reports
+  159 pinned, fully hashed requirements; dependency consistency, advisory-exception validation,
+  and audit remain clean with the one reviewed exception applied.
+- **Status:** all local corrected-head gates and a fresh implementation audit are complete.
+  Commit/push, exact-head Linux CI, and one final independent review remain before conditional
+  merge.

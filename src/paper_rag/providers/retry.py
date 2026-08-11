@@ -87,7 +87,10 @@ class RetryPolicy:
             if remaining <= 0:
                 raise ProviderDeadlineExceededError()
             try:
-                return fn(remaining)
+                result = fn(remaining)
+                if self._clock() >= deadline:
+                    raise ProviderDeadlineExceededError()
+                return result
             except ProviderError as exc:
                 now = self._clock()
                 cancelled = cancel_event is not None and cancel_event.is_set()
@@ -106,6 +109,8 @@ class RetryPolicy:
                     on_error(attempt, exc, will_retry)
                 if cancelled:
                     raise ProviderCancelledError("provider generation cancelled") from None
+                if remaining_after_attempt <= 0:
+                    raise ProviderDeadlineExceededError() from None
                 if exc.retryable and attempt < self.max_attempts and not deadline_allows_retry:
                     raise ProviderDeadlineExceededError() from None
                 if not will_retry:
