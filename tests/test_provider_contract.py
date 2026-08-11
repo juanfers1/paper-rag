@@ -150,3 +150,46 @@ tasks:
     # S01: build_provider_clients now returns ContainedProvider wrappers, so the raw
     # SDK transport is reached through .inner (see providers/contained.py).
     assert str(clients["local"].inner._client.base_url) == "http://127.0.0.1:9999/custom/"
+
+
+@pytest.mark.parametrize(
+    ("module_name", "constructor_name", "provider_type"),
+    [
+        ("paper_rag.providers.openai_compatible", "OpenAI", "openai-compatible"),
+        ("paper_rag.providers.anthropic_client", "Anthropic", "anthropic-messages"),
+    ],
+)
+def test_sdk_clients_are_constructed_with_retries_disabled(
+    monkeypatch: pytest.MonkeyPatch,
+    module_name: str,
+    constructor_name: str,
+    provider_type: str,
+) -> None:
+    captured: dict = {}
+
+    def constructor(**kwargs):  # type: ignore[no-untyped-def]
+        captured.update(kwargs)
+        return object()
+
+    module = __import__(module_name, fromlist=["sdk"])
+    sdk = module.openai if provider_type == "openai-compatible" else module.anthropic
+    monkeypatch.setattr(sdk, constructor_name, constructor)
+    config = AppConfig.model_validate(
+        {
+            "providers": {
+                "local": {
+                    "type": provider_type,
+                    "base_url": "http://127.0.0.1:9999/v1",
+                    "requires_api_key": False,
+                }
+            },
+            "models": {"local/model": {"provider": "local", "retention_class": "local-only"}},
+            "tasks": {"ask": {"models": ["local/model"]}},
+        }
+    )
+    provider_cfg = config.providers["local"]
+    if provider_type == "openai-compatible":
+        OpenAICompatibleProvider.from_config("local", provider_cfg, "unused")
+    else:
+        AnthropicMessagesProvider.from_config("local", provider_cfg, "unused")
+    assert captured["max_retries"] == 0

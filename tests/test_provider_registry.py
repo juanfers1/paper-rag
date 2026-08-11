@@ -204,3 +204,30 @@ def test_secret_redaction_does_not_mutate_transport_exception(registry_parts) ->
     assert caught.value is not original
     assert secret not in str(caught.value)
     assert secret in str(original)
+
+
+def test_retry_telemetry_never_persists_provider_or_prompt_text(registry_parts) -> None:  # type: ignore[no-untyped-def]
+    config, database, ids = registry_parts
+    prompt_fragment = "PRIVATE-PROMPT-FRAGMENT"
+
+    class EchoingProvider(FakeProvider):
+        def generate(self, model_id: str, request: GenerationRequest) -> GenerationResult:
+            raise RateLimitError(f"provider echoed {prompt_fragment}")
+
+    registry = ProviderRegistry(
+        config,
+        JobsRepo(database.connect()),
+        ProviderCallsRepo(database.connect()),
+        {"fake": EchoingProvider()},
+        project_id=ids["project_id"],
+        retry=RetryPolicy(max_attempts=1),
+    )
+    with pytest.raises(RateLimitError, match=prompt_fragment):
+        registry.generate("fake/model", _request())
+    persisted = database.connect().execute(
+        "SELECT error_message FROM provider_calls UNION ALL "
+        "SELECT error_message FROM jobs WHERE error_message IS NOT NULL"
+    )
+    messages = [str(row["error_message"]) for row in persisted]
+    assert messages == ["RateLimitError status=429", "RateLimitError status=429"]
+    assert all(prompt_fragment not in message for message in messages)

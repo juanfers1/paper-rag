@@ -45,6 +45,25 @@ class ProviderTimeoutError(ProviderError):
         super().__init__(message, retryable=True, status_code=status_code)
 
 
+class ProviderDeadlineExceededError(ProviderTimeoutError):
+    """The monotonic deadline for the complete logical generation is exhausted."""
+
+    def __init__(self, message: str = "provider generation deadline exhausted"):
+        super().__init__(message)
+        self.retryable = False
+
+
+class ProviderCancelledError(ProviderError):
+    """The caller cancelled before another bounded transport attempt began."""
+
+
+class ProviderBusyError(ProviderError):
+    """The provider/task concurrency partition is saturated."""
+
+    def __init__(self, message: str = "provider task is saturated"):
+        super().__init__(message, retryable=False, status_code=503)
+
+
 class MalformedResponseError(ProviderError):
     """Response arrived but could not be interpreted."""
 

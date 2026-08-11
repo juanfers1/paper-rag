@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import threading
 from pathlib import Path
 
 import pytest
@@ -21,14 +22,17 @@ from paper_rag.db import (
     SourceDocumentsRepo,
     ensure_bootstrap,
 )
+from paper_rag.domain.errors import ProviderBusyError
 from paper_rag.formalization import FakeLeanCompiler
 from paper_rag.gui import GuiDeps, create_app
 from paper_rag.gui.containment import PdfContainmentMiddleware
 from paper_rag.policy import PolicyEngine
 from paper_rag.providers import (
+    ContainedProvider,
     GenerationRequest,
     GenerationResult,
     LLMProvider,
+    Message,
     ProviderRegistry,
 )
 from paper_rag.providers.retry import RetryPolicy
@@ -176,6 +180,46 @@ def test_healthz_returns_ok(gui_deps: GuiDeps) -> None:
     response = client.get("/healthz")
     assert response.status_code == 200
     assert response.json() == {"status": "ok"}
+
+
+@pytest.mark.concurrency
+def test_healthz_remains_responsive_while_provider_partition_is_saturated(
+    gui_deps: GuiDeps,
+) -> None:
+    entered = threading.Event()
+    release = threading.Event()
+
+    class BlockingProvider:
+        def generate(self, model_id: str, request: GenerationRequest) -> GenerationResult:
+            entered.set()
+            assert release.wait(timeout=2)
+            return GUIProvider().generate(model_id, request)
+
+    bounded = ContainedProvider(
+        BlockingProvider(),
+        provider_name="fake",
+        is_local=True,
+        remote_sends_allowed=False,
+        max_concurrency_per_task=1,
+        concurrency_acquire_timeout_s=0,
+    )
+    request = GenerationRequest(
+        task="ask",
+        system="system",
+        messages=[Message(role="user", content="question")],
+    )
+    worker = threading.Thread(target=bounded.generate, args=("fake/model", request))
+    worker.start()
+    assert entered.wait(timeout=1)
+    try:
+        with pytest.raises(ProviderBusyError):
+            bounded.generate("fake/model", request)
+        response = TestClient(create_app(gui_deps)).get("/healthz")
+        assert response.status_code == 200
+        assert response.json() == {"status": "ok"}
+    finally:
+        release.set()
+        worker.join(timeout=2)
 
 
 def test_index_renders_overview(gui_deps: GuiDeps) -> None:
