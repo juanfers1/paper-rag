@@ -61,6 +61,7 @@ def test_migrate_from_empty_then_idempotent(tmp_path: Path) -> None:
         "0005_socratic_sessions",
         "0006_formalization",
         "0007_proof_audit_evidence",
+        "0008_job_execution_leases",
     ]
     assert d.migrate() == []
     # chunk_fts accepts the ADR-018 delete-then-insert idiom and BM25 queries.
@@ -93,6 +94,7 @@ def test_migrate_pr0_database_to_pr1(tmp_path: Path) -> None:
         "0005_socratic_sessions",
         "0006_formalization",
         "0007_proof_audit_evidence",
+        "0008_job_execution_leases",
     ]
     assert upgraded.connect().execute("SELECT COUNT(*) FROM proof_units").fetchone()[0] == 0
 
@@ -113,6 +115,7 @@ def test_migrate_pr1_database_to_pr2(tmp_path: Path) -> None:
         "0005_socratic_sessions",
         "0006_formalization",
         "0007_proof_audit_evidence",
+        "0008_job_execution_leases",
     ]
     table = (
         upgraded.connect()
@@ -148,6 +151,7 @@ def test_migrate_pr2_database_to_pr3(tmp_path: Path) -> None:
         "0005_socratic_sessions",
         "0006_formalization",
         "0007_proof_audit_evidence",
+        "0008_job_execution_leases",
     ]
     tables = {
         row["name"]
@@ -180,7 +184,11 @@ def test_migrate_pr3_database_to_pr4(tmp_path: Path) -> None:
     old.close()
 
     upgraded = Database(path, migrations_dir=migrations)
-    assert upgraded.migrate() == ["0006_formalization", "0007_proof_audit_evidence"]
+    assert upgraded.migrate() == [
+        "0006_formalization",
+        "0007_proof_audit_evidence",
+        "0008_job_execution_leases",
+    ]
     tables = {
         row["name"]
         for row in upgraded.connect().execute("SELECT name FROM sqlite_master WHERE type='table'")
@@ -232,7 +240,7 @@ def test_migration_0007_marks_historical_compiler_runs_audit_incomplete(
     old.close()
 
     upgraded = Database(path, migrations_dir=migrations)
-    assert upgraded.migrate() == ["0007_proof_audit_evidence"]
+    assert upgraded.migrate() == ["0007_proof_audit_evidence", "0008_job_execution_leases"]
     row = upgraded.connect().execute("SELECT * FROM compiler_runs").fetchone()
     assert row["audit_status"] == "incomplete"
     assert row["audit_format_version"] is None
@@ -351,7 +359,7 @@ def test_jobs_idempotency_constraint(db: Database, config: AppConfig) -> None:
     job1, created1 = jobs.get_or_create(**kw)
     job2, created2 = jobs.get_or_create(**kw)
     assert created1 and not created2 and job1 == job2
-    # UNIQUE(task_name, idempotency_key) also enforced at the SQL level
+    # S09A's project/action-scoped identity is also enforced at the SQL level.
     with pytest.raises(sqlite3.IntegrityError):
         db.connect().execute(
             "INSERT INTO jobs (id, project_id, task_name, idempotency_key, prompt_version, "

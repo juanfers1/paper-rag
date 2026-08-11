@@ -1592,3 +1592,34 @@ None. Q1 was resolved by Sol's approval and the merge of PR #7.
 - **Status:** all local corrected-head gates and a fresh implementation audit are complete.
   Commit/push, exact-head Linux CI, and one final independent review remain before conditional
   merge.
+
+### T058 — 2026-08-11 — directive and implementation
+- **From:** owner ("Proceed"), after independent approval and merge of PR #24
+- **Branch:** `agent/s09a-atomic-job-leases`
+- **Refs:** roadmap S09A; ADR-045; migration 0008; accepted S07 + S08 prerequisites
+- **Entry verification:** PR #24's durable merge commit `32a9185` was confirmed on `main`; its
+  main-push CI run completed successfully on that exact commit before this dedicated branch was
+  created. S09A is the only authorized card.
+- **Red-first defect:** the original global task/key uniqueness had no project/action identity,
+  durable attempt ledger, fence, pre-send/post-send distinction, or retention-bound replay
+  artifact. The new adversarial module initially failed at import because no generation-result
+  repository existed.
+- **Correction:** append-only migration 0008 rebuilds `jobs` with project/action uniqueness and
+  indexed typed scopes, records every acquired fence in `job_execution_attempts`, and adds a
+  bounded `generation_results` artifact tied by foreign key and trigger to the exact active
+  attempt/hash/retention owner. Atomic repository operations implement claim, renew, pre-send
+  reclaim/reject, in-flight/indeterminate transitions, fenced completion, and owner tombstoning.
+  Historical jobs migrate conservatively to `indeterminate`; old migrations remain byte-identical.
+- **Adversarial evidence so far:** 32 synchronized independent connections yield one lease;
+  expired pre-send ownership is fenced while expired in-flight work becomes indeterminate; stale
+  writes and forged result bindings fail; cross-project identity is independent; hash collisions
+  reject; owner purge removes replayability and a new durable action remains independent.
+- **Scope:** provider registry execution/replay remains S09B. No approval/budget, worker, chat,
+  capability-lift, remote-send, or paid-provider work is included.
+- **Fresh frozen evidence:** Python 3.12 hashed-lock environment; full suite **664 passed, 6
+  platform/OCI skips**; security group **203 passed**; concurrency group **20 passed**; mypy clean
+  over 91 source files; Ruff check/format clean over 156 files. Lock verification reported 159
+  pinned, fully hashed requirements; dependency consistency, advisory-exception validation, and
+  audit passed with one reviewed exception.
+- **Status:** local merge gate complete. Commit/push, exact-live-head CI, and independent review
+  remain. The agent does not merge.
