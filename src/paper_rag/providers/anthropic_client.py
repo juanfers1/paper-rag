@@ -41,7 +41,8 @@ class AnthropicMessagesProvider:
         redirect-following and environment-derived proxies (S01, Sol amendment 4),
         so a loopback ``base_url`` cannot egress via a 302 or ``HTTP_PROXY``.
         """
-        kwargs: dict[str, Any] = {"api_key": api_key}
+        # S08: SDK retries are disabled. ProviderRegistry owns the only retry loop.
+        kwargs: dict[str, Any] = {"api_key": api_key, "max_retries": 0}
         if cfg.base_url:
             kwargs["base_url"] = cfg.base_url
         if http_client is not None:
@@ -61,7 +62,18 @@ class AnthropicMessagesProvider:
         }
         if request.tools:
             kwargs["tools"] = request.tools
-        if request.timeout_s is not None:
+        if request.transport_timeouts is not None:
+            import httpx
+
+            timeout = request.transport_timeouts
+            kwargs["timeout"] = httpx.Timeout(
+                timeout=request.timeout_s,
+                connect=timeout.connect,
+                read=timeout.read,
+                write=timeout.write,
+                pool=timeout.pool,
+            )
+        elif request.timeout_s is not None:
             kwargs["timeout"] = request.timeout_s
         try:
             resp = self._client.messages.create(

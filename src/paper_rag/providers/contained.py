@@ -28,13 +28,24 @@ client this module builds.
 
 from __future__ import annotations
 
+import threading
+import time
+from collections.abc import Callable
 from typing import Any
 
 from paper_rag.domain.capabilities import _REMOTE_RAG_EXIT, CapabilityDisabled
-from paper_rag.providers.models import GenerationRequest, GenerationResult, LLMProvider
+from paper_rag.domain.errors import ProviderBusyError, ProviderDeadlineExceededError
+from paper_rag.errors import ProviderError
+from paper_rag.providers.deadline import DeadlineHTTPTransport, transport_deadline
+from paper_rag.providers.models import (
+    GenerationRequest,
+    GenerationResult,
+    LLMProvider,
+    TransportTimeouts,
+)
 
 
-def build_hardened_http_client() -> Any:
+def build_hardened_http_client(*, timeout: Any | None = None) -> Any:
     """Return an ``httpx.Client`` that cannot redirect or proxy its way off-host.
 
     - ``follow_redirects=False``: a loopback endpoint answering ``302`` with a
@@ -48,7 +59,12 @@ def build_hardened_http_client() -> Any:
     """
     import httpx
 
-    return httpx.Client(follow_redirects=False, trust_env=False)
+    return httpx.Client(
+        follow_redirects=False,
+        trust_env=False,
+        timeout=timeout,
+        transport=DeadlineHTTPTransport(),
+    )
 
 
 class ContainedProvider:
@@ -66,6 +82,9 @@ class ContainedProvider:
         provider_name: str,
         is_local: bool,
         remote_sends_allowed: bool,
+        max_concurrency_per_task: int = 4,
+        concurrency_acquire_timeout_s: float = 0,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         """Freeze the containment decision at construction time.
 
@@ -83,6 +102,11 @@ class ContainedProvider:
         self._provider_name = provider_name
         self._is_local = is_local
         self._remote_sends_allowed = remote_sends_allowed
+        self._max_concurrency_per_task = max_concurrency_per_task
+        self._concurrency_acquire_timeout_s = concurrency_acquire_timeout_s
+        self._clock = clock
+        self._semaphores: dict[str, threading.BoundedSemaphore] = {}
+        self._semaphores_lock = threading.Lock()
 
     @property
     def inner(self) -> LLMProvider:
@@ -105,7 +129,55 @@ class ContainedProvider:
         recording spy installed *as the inner transport* stays at zero calls.
         """
         if self._is_local or self._remote_sends_allowed:
-            return self._inner.generate(model_id, request)
+            admission_started = self._clock()
+            with self._semaphores_lock:
+                semaphore = self._semaphores.setdefault(
+                    request.task,
+                    threading.BoundedSemaphore(self._max_concurrency_per_task),
+                )
+            admission_timeout = self._concurrency_acquire_timeout_s
+            if request.timeout_s is not None:
+                admission_timeout = min(admission_timeout, request.timeout_s)
+            acquired = semaphore.acquire(timeout=admission_timeout)
+            if not acquired:
+                if (
+                    request.timeout_s is not None
+                    and request.timeout_s <= self._concurrency_acquire_timeout_s
+                ):
+                    raise ProviderDeadlineExceededError()
+                raise ProviderBusyError(
+                    f"provider '{self._provider_name}' task '{request.task}' is saturated"
+                )
+            try:
+                send_request = request
+                if request.timeout_s is not None:
+                    remaining = request.timeout_s - (self._clock() - admission_started)
+                    if remaining <= 0:
+                        raise ProviderDeadlineExceededError()
+                    updates: dict[str, Any] = {"timeout_s": remaining}
+                    if request.transport_timeouts is not None:
+                        timeout = request.transport_timeouts
+                        updates["transport_timeouts"] = TransportTimeouts(
+                            connect=min(timeout.connect, remaining),
+                            read=min(timeout.read, remaining),
+                            write=min(timeout.write, remaining),
+                            pool=min(timeout.pool, remaining),
+                        )
+                    send_request = request.model_copy(update=updates)
+                if send_request.timeout_s is None:
+                    return self._inner.generate(model_id, send_request)
+                with transport_deadline(send_request.timeout_s, clock=self._clock) as budget:
+                    try:
+                        result = self._inner.generate(model_id, send_request)
+                    except ProviderError:
+                        if budget.expired.is_set() or budget.remaining() <= 0:
+                            raise ProviderDeadlineExceededError() from None
+                        raise
+                    if budget.expired.is_set() or budget.remaining() <= 0:
+                        raise ProviderDeadlineExceededError()
+                    return result
+            finally:
+                semaphore.release()
         raise CapabilityDisabled(
             f"provider transport send to non-loopback endpoint '{self._provider_name}'",
             exit_chain=_REMOTE_RAG_EXIT,

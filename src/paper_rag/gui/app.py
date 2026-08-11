@@ -26,6 +26,7 @@ import secrets
 import sqlite3
 from collections.abc import Callable, Mapping
 from pathlib import Path
+from threading import Lock
 from typing import Any, cast
 
 from fastapi import FastAPI, Request
@@ -51,7 +52,7 @@ from paper_rag.gui.containment import PdfContainmentMiddleware
 from paper_rag.gui.deps import GuiDeps
 from paper_rag.gui.views import ask, browse, formalize, socratic
 from paper_rag.policy import PolicyEngine
-from paper_rag.providers import LLMProvider, ProviderRegistry
+from paper_rag.providers import LLMProvider, ProviderRegistry, provider_clients_cache_key
 from paper_rag.retrieval import (
     STATEMENTS_COLLECTION,
     TECHNIQUE_CARDS_COLLECTION,
@@ -616,11 +617,21 @@ def _build_deps(
     )
 
     engine = PolicyEngine(config)
+    # S08: all request-scoped registries share the process-lifetime SDK transports,
+    # their HTTP connection pools, and their per-provider/task backpressure gates.
+    clients_by_config_hash: dict[str, Mapping[str, LLMProvider]] = {}
+    clients_lock = Lock()
 
     def provider_factory(
         prompt_version: str, selected_config: AppConfig, conn: sqlite3.Connection
     ) -> ProviderRegistry:
-        clients = client_factory(selected_config)
+        key = provider_clients_cache_key(selected_config)
+        with clients_lock:
+            cached_clients = clients_by_config_hash.get(key)
+            if cached_clients is None:
+                cached_clients = client_factory(selected_config)
+                clients_by_config_hash[key] = cached_clients
+            clients = cached_clients
         # Redaction parity with cli.py::Runtime.registry — the same secret values flow
         # into ProviderRegistry so provider errors/text are redacted before persistence.
         secret_values = [

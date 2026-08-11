@@ -6,6 +6,7 @@ import logging
 import time
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
+from threading import Event
 
 from paper_rag.config import (
     PARSER_VERSION,
@@ -19,10 +20,33 @@ from paper_rag.config import (
 from paper_rag.db.repos import JobsRepo, ProviderCallsRepo
 from paper_rag.domain.errors import UnsupportedParameterError
 from paper_rag.errors import ConfigError, ProviderError
-from paper_rag.providers.models import GenerationRequest, GenerationResult, LLMProvider
+from paper_rag.providers.models import (
+    GenerationRequest,
+    GenerationResult,
+    LLMProvider,
+    TransportTimeouts,
+)
 from paper_rag.providers.retry import RetryPolicy
 
 logger = logging.getLogger(__name__)
+
+
+def provider_clients_cache_key(config: AppConfig) -> str:
+    """Identity of state that can change a constructed provider transport.
+
+    Task budgets and collection policy do not affect SDK clients, so using the full
+    ``config_hash`` would discard healthy connection pools for request-local config
+    variants. Secrets are process-frozen environment inputs and never enter this key.
+    """
+    return stable_hash(
+        {
+            "providers": {
+                name: provider.model_dump(mode="json")
+                for name, provider in sorted(config.providers.items())
+            },
+            "remote_sends_allowed": config.capabilities.remote_rag_generation,
+        }
+    )
 
 
 @dataclass(frozen=True)
@@ -76,7 +100,7 @@ class ProviderRegistry:
         self._calls = calls
         self._clients = dict(clients)
         self._project_id = project_id
-        self._retry = retry if retry is not None else RetryPolicy()
+        self._retry_override = retry
         self._prompt_version = prompt_version
         self._secret_values = tuple(value for value in secret_values if value)
 
@@ -110,6 +134,12 @@ class ProviderRegistry:
         sanitized.retryable = error.retryable
         sanitized.status_code = error.status_code
         return sanitized
+
+    @staticmethod
+    def _telemetry_error(error: ProviderError) -> str:
+        """Bounded error summary for persistence; never includes provider/prompt text."""
+        status = f" status={error.status_code}" if error.status_code is not None else ""
+        return f"{type(error).__name__}{status}"
 
     def _prepare(self, model_id: str, request: GenerationRequest) -> _PreparedCall:
         if model_id not in self._config.models:
@@ -210,12 +240,18 @@ class ProviderRegistry:
         request: GenerationRequest,
         *,
         fallback_used: bool = False,
+        cancel_event: Event | None = None,
     ) -> GenerationResult:
         prepared = self._prepare(model_id, request)
         model = prepared.model
         provider_cfg = prepared.provider
         client = prepared.client
         resolved = prepared.request
+        execution = provider_cfg.execution
+        overall_timeout_s = execution.overall_timeout_s
+        if resolved.timeout_s is not None:
+            overall_timeout_s = min(overall_timeout_s, resolved.timeout_s)
+        retry = self._retry_override or RetryPolicy(max_attempts=execution.max_attempts)
         input_hash = prepared.input_hash
         job_id, created = self._ensure_prepared_job(prepared)
         if not created:
@@ -225,19 +261,29 @@ class ProviderRegistry:
 
         attempt_latency_ms = 0
 
-        def invoke() -> GenerationResult:
+        def invoke(remaining_s: float) -> GenerationResult:
             nonlocal attempt_latency_ms
+            attempt_request = resolved.model_copy(
+                update={
+                    "timeout_s": remaining_s,
+                    "transport_timeouts": TransportTimeouts(
+                        connect=min(execution.connect_timeout_s, remaining_s),
+                        read=min(execution.read_timeout_s, remaining_s),
+                        write=min(execution.write_timeout_s, remaining_s),
+                        pool=min(execution.pool_timeout_s, remaining_s),
+                    ),
+                }
+            )
             started = time.perf_counter()
             try:
                 try:
-                    return client.generate(model.model_name or model_id, resolved)
+                    return client.generate(model.model_name or model_id, attempt_request)
                 except ProviderError as exc:
                     raise self._sanitized_error(exc) from None
             finally:
                 attempt_latency_ms = int((time.perf_counter() - started) * 1000)
 
         def record_error(attempt: int, error: ProviderError, will_retry: bool) -> None:
-            safe_error = self._redact(str(error))
             self._calls.insert(
                 job_id=job_id,
                 provider_name=model.provider,
@@ -252,7 +298,7 @@ class ProviderRegistry:
                 latency_ms=attempt_latency_ms,
                 fallback_used=fallback_used,
                 error_type=type(error).__name__,
-                error_message=safe_error,
+                error_message=self._telemetry_error(error),
                 request_metadata={
                     "attempt": attempt,
                     "will_retry": will_retry,
@@ -262,14 +308,19 @@ class ProviderRegistry:
             )
 
         try:
-            raw = self._retry.call(invoke, on_error=record_error)
+            raw = retry.call_bounded(
+                invoke,
+                overall_timeout_s=overall_timeout_s,
+                cancel_event=cancel_event,
+                on_error=record_error,
+            )
         except ProviderError as exc:
             self._jobs.finish(
                 job_id,
                 status="failed",
                 fallback_used=fallback_used,
                 error_code=type(exc).__name__,
-                error_message=str(exc),
+                error_message=self._telemetry_error(exc),
             )
             raise
 
@@ -364,7 +415,18 @@ def build_provider_clients(
             raise ConfigError(f"provider '{name}' requires environment variable {env_name}")
         # Redirects and environment proxies are disabled for every client: a
         # loopback base_url must not be able to egress via 302 or HTTP_PROXY.
-        http_client = build_hardened_http_client()
+        execution = provider.execution
+        import httpx
+
+        http_client = build_hardened_http_client(
+            timeout=httpx.Timeout(
+                timeout=execution.overall_timeout_s,
+                connect=execution.connect_timeout_s,
+                read=execution.read_timeout_s,
+                write=execution.write_timeout_s,
+                pool=execution.pool_timeout_s,
+            )
+        )
         raw: LLMProvider
         if provider.type == "anthropic-messages":
             raw = AnthropicMessagesProvider.from_config(
@@ -382,5 +444,7 @@ def build_provider_clients(
             provider_name=name,
             is_local=provider_is_local(provider),
             remote_sends_allowed=remote_sends_allowed,
+            max_concurrency_per_task=execution.max_concurrency_per_task,
+            concurrency_acquire_timeout_s=execution.concurrency_acquire_timeout_s,
         )
     return clients

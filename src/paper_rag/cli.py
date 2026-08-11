@@ -8,6 +8,7 @@ import sqlite3
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
+from threading import Lock
 from typing import Annotated, Any, Literal, cast
 
 import typer
@@ -86,7 +87,12 @@ from paper_rag.formalization import (
     start_formalization,
 )
 from paper_rag.policy import PolicyEngine
-from paper_rag.providers import ProviderRegistry, build_provider_clients
+from paper_rag.providers import (
+    LLMProvider,
+    ProviderRegistry,
+    build_provider_clients,
+    provider_clients_cache_key,
+)
 from paper_rag.retrieval import (
     STATEMENTS_COLLECTION,
     TECHNIQUE_CARDS_COLLECTION,
@@ -191,6 +197,8 @@ class Runtime:
     _store: VectorStore | None = field(default=None, init=False)
     _statements_index: EmbeddingIndex | None = field(default=None, init=False)
     _cards_index: EmbeddingIndex | None = field(default=None, init=False)
+    _provider_clients: dict[str, dict[str, LLMProvider]] = field(default_factory=dict, init=False)
+    _provider_clients_lock: Lock = field(default_factory=Lock, init=False)
 
     @property
     def config(self) -> AppConfig:
@@ -284,7 +292,7 @@ class Runtime:
         config: AppConfig | None = None,
     ) -> ProviderRegistry:
         selected_config = config or self.config
-        clients = build_provider_clients(selected_config, self.env)
+        clients = self.provider_clients(selected_config)
         connection = self.database.connect()
         return ProviderRegistry(
             selected_config,
@@ -298,6 +306,17 @@ class Runtime:
                 for name in selected_config.providers
             ],
         )
+
+    def provider_clients(self, config: AppConfig | None = None) -> dict[str, LLMProvider]:
+        """Return the process-lifetime SDK clients/pools for an exact config hash."""
+        selected_config = config or self.config
+        key = provider_clients_cache_key(selected_config)
+        with self._provider_clients_lock:
+            clients = self._provider_clients.get(key)
+            if clients is None:
+                clients = build_provider_clients(selected_config, self.env)
+                self._provider_clients[key] = clients
+            return clients
 
 
 def _make_embedder(model_name: str) -> Embedder:
@@ -1533,14 +1552,11 @@ def gui_command(
         "(loopback only, single-user, no auth). Ctrl-C to stop."
     )
     from paper_rag.gui import run_server
-    from paper_rag.providers import LLMProvider
 
     # ADR-040: the client factory is built here (cli.py is exempt from the provider-ban
     # invariant) and injected into run_server so gui/ never imports build_provider_clients.
-    env = runtime.env
-
     def client_factory(config: AppConfig) -> dict[str, LLMProvider]:
-        return build_provider_clients(config, env)
+        return runtime.provider_clients(config)
 
     run_server(
         runtime.config,

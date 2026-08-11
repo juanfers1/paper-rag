@@ -12,6 +12,17 @@ class Message(BaseModel):
     content: str
 
 
+class TransportTimeouts(BaseModel):
+    """Per-attempt HTTPX timeout phases, already clamped to the logical deadline."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    connect: float = Field(gt=0)
+    read: float = Field(gt=0)
+    write: float = Field(gt=0)
+    pool: float = Field(gt=0)
+
+
 class GenerationRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -23,6 +34,7 @@ class GenerationRequest(BaseModel):
     params: dict[str, Any] = Field(default_factory=dict)
     tools: list[dict[str, Any]] | None = None
     timeout_s: float | None = Field(default=None, gt=0)
+    transport_timeouts: TransportTimeouts | None = None
     # Metadata is provenance-only. Callers must not put prompt/content in it.
     metadata: dict[str, Any] = Field(default_factory=dict)
 

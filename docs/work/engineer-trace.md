@@ -1507,3 +1507,88 @@ None. Q1 was resolved by Sol's approval and the merge of PR #7.
   153 files. Lock, advisory-exception, and dependency consistency checks passed.
 - **Status:** corrected commit/push and exact-head Linux CI must pass before the independent
   approval decision. No merge has occurred.
+
+### T054 — 2026-08-11 — directive and implementation
+- **From:** owner ("Proceed"), after independent approval and merge of PR #23
+- **Branch:** `agent/s08-bounded-provider-execution`
+- **Refs:** roadmap S08; `docs/plans/hardening-s08-bounded-provider-execution.md`; accepted S01 and
+  S07 prerequisites
+- **Entry verification:** PR #23's durable merge commit `2b25b6e` was confirmed on `main`, and the
+  S08 branch was created from that exact accepted state. S08 is the only card in scope.
+- **Red-first defects:** both SDKs retained their own default retries beneath the application retry
+  loop; `RetryPolicy` had neither an absolute monotonic deadline nor cancellation; scalar request
+  timeouts did not separately bind connect/read/write/pool phases; CLI and GUI registry creation
+  rebuilt transports and connection pools; and simultaneous provider/task sends had no bounded
+  admission control.
+- **Correction:** SDK retries are fixed at zero. Validated provider execution policy supplies the
+  sole application attempt limit, one overall deadline, four phase timeouts, and per-task
+  concurrency/backpressure. Every attempt is rebuilt with phase limits clamped to its immediately
+  remaining budget. Retry refuses late backoff/send and observes cooperative cancellation after a
+  current bounded attempt. Saturation fails fast with a controlled provider error. CLI and GUI
+  registries share wrapped clients/pools through a thread-safe transport-specific cache key.
+  Retry logging records error types, never provider messages or prompts.
+- **Adversarial evidence so far:** a real loopback 429 server receives exactly three sends; SDK
+  constructor spies observe `max_retries=0`; injected-clock tests bind all attempt phases and
+  terminate a stalled call at the fake deadline; cancellation stops later work; synchronized
+  saturation respects one concurrent send and leaves `/healthz` responsive. A broad stalled
+  loopback smoke test remains below its external ceiling. Targeted provider/GUI suites and mypy
+  are green. Final frozen full/marker/static/dependency gates and exact-live-head CI remain.
+- **Scope/gate:** remote generation stays `Literal[False]`; no S09+, fallback, worker, approval,
+  capability-lift, or paid-provider work is included. The agent does not merge.
+
+### T055 — 2026-08-11 — local validation and independent pre-publish audit
+- **From:** owner/Codex, completing S08's local merge gate after T054
+- **Branch:** `agent/s08-bounded-provider-execution`
+- **Independent audit correction:** provider-call retry rows and terminal job rows previously kept
+  a redacted provider error string. Redacting credentials alone does not prove that an upstream
+  error cannot echo prompt text. Persistence now stores only the normalized error type and status;
+  a regression injects a provider error containing a private prompt fragment and proves it occurs
+  in neither telemetry table. The surfaced exception remains useful to the local caller. The audit
+  also found that nonzero backpressure wait could consume deadline after phase timeouts were
+  computed; the transport wrapper now deducts admission time and reclamps every phase immediately
+  before the real send, with an injected-clock regression.
+- **Fresh frozen evidence:** Python 3.12 hashed-lock environment; full suite **657 passed, 6
+  platform/OCI skips**; security group **198 passed**; concurrency group **18 passed**; mypy clean
+  over 90 source files; Ruff check/format clean over 154 files. Lock verification reported 159
+  pinned, fully hashed requirements; `pip check` and advisory-exception validation passed;
+  `pip-audit` found no known vulnerabilities with one reviewed exception applied.
+- **Status:** local gates and independent diff audit complete. Commit/push, exact-live-head Linux
+  CI (including the existing required OCI job), and independent PR review remain. No merge has
+  occurred.
+
+### T056 — 2026-08-11 — independent-review corrections
+- **From:** owner ("Proceed"), addressing the independent changes-required review on PR #24
+- **Branch / PR:** `agent/s08-bounded-provider-execution` → PR #24
+- **Refs:** T054–T055; independent review comment on PR #24
+- **Red-first reproduction:** a valid OpenAI-compatible response dripped one byte every 10 ms and
+  succeeded after 2.355 seconds despite a 150 ms logical deadline, proving that HTTPX phase
+  inactivity values were not a total deadline. A saturated partition with 50 ms remaining and a
+  one-second configured admission wait returned only after its slot opened around 250 ms. The GUI
+  saturation test also used a wrapper unrelated to the app under test.
+- **Correction:** the reusable hardened HTTP client now uses a deadline-aware HTTPCore network
+  backend. One attempt timer registers and closes only the streams used in its context at the
+  absolute deadline; each socket operation is also clamped to the then-current remainder. This
+  interrupts slow headers/body progress without closing the shared pool or another request's
+  connection. Admission waits are clamped to remaining request budget and fail terminally without
+  a send. Retry rejects a result/error observed after deadline. The GUI regression now drives two
+  real `/ask` requests through one shared bounded provider, observes the controlled saturation
+  response, and checks `/healthz` while the first request remains blocked.
+- **Scope:** no S09+ work or capability lift. Full frozen/local gates, corrected-head push/CI, and
+  independent re-review remain before any merge.
+
+### T057 — 2026-08-11 — corrected-head local validation
+- **From:** owner/Codex, completing the PR #24 review-correction gate after T056
+- **Branch / PR:** `agent/s08-bounded-provider-execution` → PR #24
+- **Independent audit refinement:** the response-release path disarms its deadline stream registry
+  under the same lock used by expiry before returning a completed connection to the shared pool.
+  Therefore a timer cannot copy an active stream and later close it after another request has
+  borrowed the connection. The slow-drip regression additionally proves that the same client/pool
+  completes a subsequent fast request after interrupting the timed-out stream.
+- **Fresh frozen evidence:** Python 3.12 hashed-lock environment; full suite **658 passed, 6
+  platform/OCI skips**; security group **199 passed**; concurrency group **19 passed**; mypy clean
+  over 91 source files; Ruff check/format clean over 155 files. Lock verification still reports
+  159 pinned, fully hashed requirements; dependency consistency, advisory-exception validation,
+  and audit remain clean with the one reviewed exception applied.
+- **Status:** all local corrected-head gates and a fresh implementation audit are complete.
+  Commit/push, exact-head Linux CI, and one final independent review remain before conditional
+  merge.

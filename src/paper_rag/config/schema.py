@@ -21,6 +21,21 @@ RetentionClass = Literal["local-only", "zero-retention", "account-dependent", "r
 SAMPLING_PARAMETERS = {"temperature", "top_p", "top_k"}
 
 
+class ProviderExecutionConfig(BaseModel):
+    """S08's one bounded execution policy for a provider transport."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    max_attempts: int = Field(default=3, ge=1, le=10)
+    overall_timeout_s: float = Field(default=60.0, gt=0, le=600)
+    connect_timeout_s: float = Field(default=5.0, gt=0, le=300)
+    read_timeout_s: float = Field(default=30.0, gt=0, le=600)
+    write_timeout_s: float = Field(default=10.0, gt=0, le=300)
+    pool_timeout_s: float = Field(default=5.0, gt=0, le=300)
+    max_concurrency_per_task: int = Field(default=4, ge=1, le=128)
+    concurrency_acquire_timeout_s: float = Field(default=0.0, ge=0, le=60)
+
+
 class ProviderConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -29,6 +44,7 @@ class ProviderConfig(BaseModel):
     # Env var holding this provider's API key; defaults to <PROVIDER>_API_KEY.
     api_key_env: str | None = None
     requires_api_key: bool = True  # local endpoints may not need one
+    execution: ProviderExecutionConfig = ProviderExecutionConfig()
 
 
 class PricingSnapshot(BaseModel):

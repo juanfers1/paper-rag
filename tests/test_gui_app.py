@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import threading
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -26,6 +28,7 @@ from paper_rag.gui import GuiDeps, create_app
 from paper_rag.gui.containment import PdfContainmentMiddleware
 from paper_rag.policy import PolicyEngine
 from paper_rag.providers import (
+    ContainedProvider,
     GenerationRequest,
     GenerationResult,
     LLMProvider,
@@ -176,6 +179,88 @@ def test_healthz_returns_ok(gui_deps: GuiDeps) -> None:
     response = client.get("/healthz")
     assert response.status_code == 200
     assert response.json() == {"status": "ok"}
+
+
+@pytest.mark.concurrency
+def test_healthz_remains_responsive_while_provider_partition_is_saturated(
+    gui_deps: GuiDeps,
+) -> None:
+    _index_a_paper(gui_deps)
+    entered = threading.Event()
+    release = threading.Event()
+
+    class BlockingProvider:
+        def generate(self, model_id: str, request: GenerationRequest) -> GenerationResult:
+            entered.set()
+            assert release.wait(timeout=2)
+            return GUIProvider().generate(model_id, request)
+
+    bounded = ContainedProvider(
+        BlockingProvider(),
+        provider_name="fake",
+        is_local=True,
+        remote_sends_allowed=False,
+        max_concurrency_per_task=1,
+        concurrency_acquire_timeout_s=0,
+    )
+
+    def provider_factory(
+        prompt_version: str, selected_config: AppConfig, conn: sqlite3.Connection
+    ) -> ProviderRegistry:
+        return ProviderRegistry(
+            selected_config,
+            JobsRepo(conn),
+            ProviderCallsRepo(conn),
+            {"fake": bounded},
+            project_id=gui_deps.project_id,
+            prompt_version=prompt_version,
+            retry=RetryPolicy(max_attempts=1),
+        )
+
+    deps = replace(gui_deps, provider_factory=provider_factory)
+    app = create_app(deps)
+    first_client = TestClient(app)
+    second_client = TestClient(app)
+    first_responses: list = []
+
+    def first_route() -> None:
+        first_responses.append(
+            _post(
+                first_client,
+                "/ask",
+                data={
+                    "question": "first question",
+                    "mode": "baseline",
+                    "collection": "",
+                    "confirmed": "on",
+                },
+            )
+        )
+
+    worker = threading.Thread(target=first_route)
+    worker.start()
+    assert entered.wait(timeout=1)
+    try:
+        saturated = _post(
+            second_client,
+            "/ask",
+            data={
+                "question": "second question",
+                "mode": "baseline",
+                "collection": "",
+                "confirmed": "on",
+            },
+        )
+        assert saturated.status_code == 200
+        assert "saturated" in saturated.text
+        health = second_client.get("/healthz")
+        assert health.status_code == 200
+        assert health.json() == {"status": "ok"}
+    finally:
+        release.set()
+        worker.join(timeout=2)
+    assert not worker.is_alive()
+    assert first_responses[0].status_code == 200
 
 
 def test_index_renders_overview(gui_deps: GuiDeps) -> None:
