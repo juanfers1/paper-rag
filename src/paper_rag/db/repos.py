@@ -1,8 +1,11 @@
 """Thin repositories over the spec §5.1 tables. Narrow methods, no ORM (ADR-003)."""
 
+import hashlib
 import json
+import math
 import sqlite3
 import uuid
+from dataclasses import dataclass
 from typing import TypedDict
 
 from paper_rag.domain.proof_audit import ProofAuditEnvelope, ProofAuditResult
@@ -33,6 +36,17 @@ class ReviewVerdict(TypedDict):
     status: str
     review_metadata: dict[str, object]
     correction: CorrectionFields | None
+
+
+@dataclass(frozen=True)
+class LeaseClaim:
+    """Outcome of one S09A atomic claim attempt."""
+
+    job_id: str
+    acquired: bool
+    state: str
+    attempt_number: int
+    fencing_token: int
 
 
 class RetrievalResultInput(TypedDict):
@@ -168,8 +182,16 @@ class SourceDocumentsRepo:
 
 
 class JobsRepo:
+    MAX_LEASE_DURATION_S = 300.0
+
     def __init__(self, conn: sqlite3.Connection):
         self._conn = conn
+
+    def _has_execution_schema(self) -> bool:
+        return any(
+            str(row["name"]) == "execution_state"
+            for row in self._conn.execute("PRAGMA table_info(jobs)")
+        )
 
     def get_or_create(
         self,
@@ -183,20 +205,53 @@ class JobsRepo:
         input_content_hash: str,
         metadata: dict | None = None,
     ) -> tuple[str, bool]:
-        """Returns (job_id, created). UNIQUE(task_name, idempotency_key) makes re-runs
-        reuse the existing job row (resume semantics, spec §6)."""
-        row = self._conn.execute(
-            "SELECT id FROM jobs WHERE task_name=? AND idempotency_key=?",
-            (task_name, idempotency_key),
-        ).fetchone()
+        """Return ``(job_id, created)`` for a legacy synchronous caller.
+
+        S09A scopes the SQL identity by project and durable action. Existing callers have
+        no durable action yet, so they intentionally share the empty ``legacy`` action;
+        provider execution adopts :meth:`claim_generation` in S09B.
+        """
+        execution_schema = self._has_execution_schema()
+        if execution_schema:
+            row = self._conn.execute(
+                "SELECT id FROM jobs WHERE project_id=? AND task_name=? "
+                "AND action_scope='legacy' AND action_id='' AND idempotency_key=?",
+                (project_id, task_name, idempotency_key),
+            ).fetchone()
+        else:
+            row = self._conn.execute(
+                "SELECT id FROM jobs WHERE task_name=? AND idempotency_key=?",
+                (task_name, idempotency_key),
+            ).fetchone()
         if row:
             return str(row["id"]), False
         job_id = _uuid()
         with self._conn:
+            if not execution_schema:
+                self._conn.execute(
+                    "INSERT INTO jobs (id, project_id, task_name, idempotency_key, "
+                    "requested_model_id, prompt_version, config_hash, input_content_hash, "
+                    "metadata_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        job_id,
+                        project_id,
+                        task_name,
+                        idempotency_key,
+                        requested_model_id,
+                        prompt_version,
+                        config_hash,
+                        input_content_hash,
+                        json.dumps(metadata or {}, sort_keys=True),
+                    ),
+                )
+                return job_id, True
             self._conn.execute(
                 "INSERT INTO jobs (id, project_id, task_name, idempotency_key, "
                 "requested_model_id, prompt_version, config_hash, input_content_hash, "
-                "metadata_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "metadata_json, session_scope, session_id, action_scope, action_id, "
+                "canonical_input_hash, retention_owner_kind, retention_owner_id, "
+                "execution_state) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'legacy', ?, "
+                "'legacy', '', ?, 'legacy-job', ?, 'indeterminate')",
                 (
                     job_id,
                     project_id,
@@ -207,15 +262,396 @@ class JobsRepo:
                     config_hash,
                     input_content_hash,
                     json.dumps(metadata or {}, sort_keys=True),
+                    project_id,
+                    input_content_hash,
+                    job_id,
                 ),
             )
         return job_id, True
 
     def find(self, task_name: str, idempotency_key: str) -> sqlite3.Row | None:
+        """Legacy unscoped lookup; new execution code must use ``find_scoped``."""
         return self._conn.execute(
-            "SELECT * FROM jobs WHERE task_name=? AND idempotency_key=?",
+            "SELECT * FROM jobs WHERE task_name=? AND idempotency_key=? ORDER BY started_at, id",
             (task_name, idempotency_key),
         ).fetchone()
+
+    def find_scoped(
+        self,
+        *,
+        project_id: str,
+        task_name: str,
+        action_scope: str,
+        action_id: str,
+        idempotency_key: str,
+    ) -> sqlite3.Row | None:
+        return self._conn.execute(
+            "SELECT * FROM jobs WHERE project_id=? AND task_name=? AND action_scope=? "
+            "AND action_id=? AND idempotency_key=?",
+            (project_id, task_name, action_scope, action_id, idempotency_key),
+        ).fetchone()
+
+    def list_for_session(
+        self, *, project_id: str, session_scope: str, session_id: str
+    ) -> list[sqlite3.Row]:
+        """Indexed typed-session query; metadata JSON is never scanned."""
+        return list(
+            self._conn.execute(
+                "SELECT * FROM jobs WHERE project_id=? AND session_scope=? AND session_id=? "
+                "ORDER BY started_at, id",
+                (project_id, session_scope, session_id),
+            )
+        )
+
+    @staticmethod
+    def _validate_lease_args(*, now_s: float, lease_duration_s: float, lease_owner: str) -> None:
+        if not lease_owner or len(lease_owner) > 256:
+            raise ValueError("lease_owner must contain 1-256 characters")
+        if not math.isfinite(now_s) or now_s < 0:
+            raise ValueError("now_s must be a finite non-negative epoch timestamp")
+        if (
+            not math.isfinite(lease_duration_s)
+            or lease_duration_s <= 0
+            or lease_duration_s > JobsRepo.MAX_LEASE_DURATION_S
+        ):
+            raise ValueError(
+                f"lease_duration_s must be finite and in (0, {JobsRepo.MAX_LEASE_DURATION_S}]"
+            )
+
+    @staticmethod
+    def _validate_sha256(name: str, value: str) -> None:
+        if len(value) != 64 or any(character not in "0123456789abcdef" for character in value):
+            raise ValueError(f"{name} must be a lowercase SHA-256 digest")
+
+    @staticmethod
+    def _validate_error_code(error_code: str) -> None:
+        if (
+            not error_code
+            or len(error_code) > 128
+            or any(
+                character not in "abcdefghijklmnopqrstuvwxyz0123456789_.-"
+                for character in error_code
+            )
+        ):
+            raise ValueError("error_code must be a normalized lowercase code")
+
+    def claim_generation(
+        self,
+        *,
+        project_id: str,
+        task_name: str,
+        idempotency_key: str,
+        session_scope: str,
+        session_id: str,
+        action_scope: str,
+        action_id: str,
+        canonical_input_hash: str,
+        config_hash: str,
+        model_hash: str,
+        source_hash: str,
+        retention_owner_kind: str,
+        retention_owner_id: str,
+        lease_owner: str,
+        now_s: float,
+        lease_duration_s: float,
+    ) -> LeaseClaim:
+        """Create/claim one project/action job in a single writer transaction.
+
+        Only ``pending`` and an expired pre-send ``leased`` attempt are reclaimable.
+        Expired ``in_flight`` work is atomically marked ``indeterminate`` because a
+        provider may have accepted the request; this method never resends it.
+        """
+        self._validate_lease_args(
+            now_s=now_s, lease_duration_s=lease_duration_s, lease_owner=lease_owner
+        )
+        identity = (
+            canonical_input_hash,
+            config_hash,
+            model_hash,
+            source_hash,
+            session_scope,
+            session_id,
+            retention_owner_kind,
+            retention_owner_id,
+        )
+        if any(not value for value in identity):
+            raise ValueError("generation identity fields must be non-empty")
+        for name, value in (
+            ("canonical_input_hash", canonical_input_hash),
+            ("config_hash", config_hash),
+            ("model_hash", model_hash),
+            ("source_hash", source_hash),
+        ):
+            self._validate_sha256(name, value)
+        job_id = _uuid()
+        try:
+            self._conn.execute("BEGIN IMMEDIATE")
+            self._conn.execute(
+                "INSERT INTO jobs (id, project_id, task_name, idempotency_key, "
+                "requested_model_id, prompt_version, config_hash, input_content_hash, "
+                "session_scope, session_id, action_scope, action_id, canonical_input_hash, "
+                "model_hash, source_hash, retention_owner_kind, retention_owner_id, "
+                "execution_state, execution_updated_at) "
+                "VALUES (?, ?, ?, ?, NULL, 's09a', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, "
+                "'pending', ?) "
+                "ON CONFLICT(project_id, task_name, action_scope, action_id, idempotency_key) "
+                "DO NOTHING",
+                (
+                    job_id,
+                    project_id,
+                    task_name,
+                    idempotency_key,
+                    config_hash,
+                    canonical_input_hash,
+                    session_scope,
+                    session_id,
+                    action_scope,
+                    action_id,
+                    canonical_input_hash,
+                    model_hash,
+                    source_hash,
+                    retention_owner_kind,
+                    retention_owner_id,
+                    now_s,
+                ),
+            )
+            row = self.find_scoped(
+                project_id=project_id,
+                task_name=task_name,
+                action_scope=action_scope,
+                action_id=action_id,
+                idempotency_key=idempotency_key,
+            )
+            assert row is not None
+            stored_identity = (
+                row["canonical_input_hash"],
+                row["config_hash"],
+                row["model_hash"],
+                row["source_hash"],
+                row["session_scope"],
+                row["session_id"],
+                row["retention_owner_kind"],
+                row["retention_owner_id"],
+            )
+            if stored_identity != identity:
+                raise ValueError("job identity collision: bound hashes or scope differ")
+
+            if row["execution_state"] == "in_flight" and row["lease_expires_at"] <= now_s:
+                changed = self._conn.execute(
+                    "UPDATE jobs SET execution_state='indeterminate', execution_updated_at=? "
+                    "WHERE id=? AND execution_state='in_flight' AND fencing_token=? "
+                    "AND lease_expires_at<=?",
+                    (now_s, row["id"], row["fencing_token"], now_s),
+                )
+                if changed.rowcount == 1:
+                    self._conn.execute(
+                        "UPDATE job_execution_attempts SET state='indeterminate', "
+                        "finished_at=?, updated_at=?, error_code='lease_expired_after_send' "
+                        "WHERE job_id=? AND fencing_token=? AND state='in_flight'",
+                        (now_s, now_s, row["id"], row["fencing_token"]),
+                    )
+                row = self.get(str(row["id"]))
+                assert row is not None
+
+            reclaimable = row["execution_state"] == "pending" or (
+                row["execution_state"] == "leased" and row["lease_expires_at"] <= now_s
+            )
+            acquired = False
+            if reclaimable:
+                previous_token = int(row["fencing_token"])
+                if row["execution_state"] == "leased":
+                    self._conn.execute(
+                        "UPDATE job_execution_attempts SET state='fenced', finished_at=?, "
+                        "updated_at=?, error_code='lease_expired_before_send' WHERE job_id=? "
+                        "AND fencing_token=? AND state='leased'",
+                        (now_s, now_s, row["id"], previous_token),
+                    )
+                updated = self._conn.execute(
+                    "UPDATE jobs SET execution_state='leased', attempt_number=attempt_number+1, "
+                    "fencing_token=fencing_token+1, lease_owner=?, lease_expires_at=?, "
+                    "execution_updated_at=? WHERE id=? AND fencing_token=? AND "
+                    "(execution_state='pending' OR "
+                    "(execution_state='leased' AND lease_expires_at<=?))",
+                    (
+                        lease_owner,
+                        now_s + lease_duration_s,
+                        now_s,
+                        row["id"],
+                        previous_token,
+                        now_s,
+                    ),
+                )
+                acquired = updated.rowcount == 1
+                row = self.get(str(row["id"]))
+                assert row is not None
+                if acquired:
+                    self._conn.execute(
+                        "INSERT INTO job_execution_attempts (job_id, attempt_number, "
+                        "fencing_token, lease_owner, state, claimed_at, lease_expires_at, "
+                        "updated_at) VALUES (?, ?, ?, ?, 'leased', ?, ?, ?)",
+                        (
+                            row["id"],
+                            row["attempt_number"],
+                            row["fencing_token"],
+                            lease_owner,
+                            now_s,
+                            now_s + lease_duration_s,
+                            now_s,
+                        ),
+                    )
+            self._conn.commit()
+        except BaseException:
+            self._conn.rollback()
+            raise
+        return LeaseClaim(
+            job_id=str(row["id"]),
+            acquired=acquired,
+            state=str(row["execution_state"]),
+            attempt_number=int(row["attempt_number"]),
+            fencing_token=int(row["fencing_token"]),
+        )
+
+    def renew_lease(
+        self,
+        job_id: str,
+        lease_owner: str,
+        fencing_token: int,
+        *,
+        now_s: float,
+        lease_duration_s: float,
+    ) -> bool:
+        self._validate_lease_args(
+            now_s=now_s, lease_duration_s=lease_duration_s, lease_owner=lease_owner
+        )
+        try:
+            self._conn.execute("BEGIN IMMEDIATE")
+            changed = self._conn.execute(
+                "UPDATE jobs SET lease_expires_at=?, execution_updated_at=? WHERE id=? "
+                "AND execution_state IN ('leased', 'in_flight') AND lease_owner=? "
+                "AND fencing_token=? AND lease_expires_at>?",
+                (
+                    now_s + lease_duration_s,
+                    now_s,
+                    job_id,
+                    lease_owner,
+                    fencing_token,
+                    now_s,
+                ),
+            )
+            if changed.rowcount == 1:
+                attempt = self._conn.execute(
+                    "UPDATE job_execution_attempts SET lease_expires_at=?, updated_at=? "
+                    "WHERE job_id=? AND lease_owner=? AND fencing_token=? "
+                    "AND state IN ('leased', 'in_flight')",
+                    (
+                        now_s + lease_duration_s,
+                        now_s,
+                        job_id,
+                        lease_owner,
+                        fencing_token,
+                    ),
+                )
+                if attempt.rowcount != 1:
+                    raise sqlite3.IntegrityError("active attempt ledger missing")
+            self._conn.commit()
+            return changed.rowcount == 1
+        except BaseException:
+            self._conn.rollback()
+            raise
+
+    def mark_in_flight(
+        self, job_id: str, lease_owner: str, fencing_token: int, *, now_s: float
+    ) -> bool:
+        try:
+            self._conn.execute("BEGIN IMMEDIATE")
+            changed = self._conn.execute(
+                "UPDATE jobs SET execution_state='in_flight', execution_updated_at=? WHERE id=? "
+                "AND execution_state='leased' AND lease_owner=? AND fencing_token=? "
+                "AND lease_expires_at>?",
+                (now_s, job_id, lease_owner, fencing_token, now_s),
+            )
+            if changed.rowcount == 1:
+                attempt = self._conn.execute(
+                    "UPDATE job_execution_attempts SET state='in_flight', updated_at=? "
+                    "WHERE job_id=? AND state='leased' AND lease_owner=? AND fencing_token=?",
+                    (now_s, job_id, lease_owner, fencing_token),
+                )
+                if attempt.rowcount != 1:
+                    raise sqlite3.IntegrityError("active attempt ledger missing")
+            self._conn.commit()
+            return changed.rowcount == 1
+        except BaseException:
+            self._conn.rollback()
+            raise
+
+    def reject(
+        self,
+        job_id: str,
+        lease_owner: str,
+        fencing_token: int,
+        *,
+        now_s: float,
+        error_code: str,
+    ) -> bool:
+        """Reject only active pre-send work; post-send ambiguity is indeterminate."""
+        self._validate_error_code(error_code)
+        try:
+            self._conn.execute("BEGIN IMMEDIATE")
+            changed = self._conn.execute(
+                "UPDATE jobs SET execution_state='rejected', status='failed', finished_at=?, "
+                "error_code=?, lease_owner=NULL, lease_expires_at=NULL, execution_updated_at=? "
+                "WHERE id=? AND execution_state='leased' AND lease_owner=? AND fencing_token=? "
+                "AND lease_expires_at>?",
+                (str(now_s), error_code, now_s, job_id, lease_owner, fencing_token, now_s),
+            )
+            if changed.rowcount == 1:
+                attempt = self._conn.execute(
+                    "UPDATE job_execution_attempts SET state='rejected', finished_at=?, "
+                    "updated_at=?, error_code=? WHERE job_id=? AND state='leased' "
+                    "AND lease_owner=? AND fencing_token=?",
+                    (now_s, now_s, error_code, job_id, lease_owner, fencing_token),
+                )
+                if attempt.rowcount != 1:
+                    raise sqlite3.IntegrityError("active attempt ledger missing")
+            self._conn.commit()
+            return changed.rowcount == 1
+        except BaseException:
+            self._conn.rollback()
+            raise
+
+    def mark_indeterminate(
+        self,
+        job_id: str,
+        lease_owner: str,
+        fencing_token: int,
+        *,
+        now_s: float,
+        error_code: str,
+    ) -> bool:
+        self._validate_error_code(error_code)
+        try:
+            self._conn.execute("BEGIN IMMEDIATE")
+            changed = self._conn.execute(
+                "UPDATE jobs SET execution_state='indeterminate', status='failed', "
+                "finished_at=?, error_code=?, lease_owner=NULL, lease_expires_at=NULL, "
+                "execution_updated_at=? WHERE id=? AND execution_state='in_flight' "
+                "AND lease_owner=? AND fencing_token=?",
+                (str(now_s), error_code, now_s, job_id, lease_owner, fencing_token),
+            )
+            if changed.rowcount == 1:
+                attempt = self._conn.execute(
+                    "UPDATE job_execution_attempts SET state='indeterminate', finished_at=?, "
+                    "updated_at=?, error_code=? WHERE job_id=? AND state='in_flight' "
+                    "AND lease_owner=? AND fencing_token=?",
+                    (now_s, now_s, error_code, job_id, lease_owner, fencing_token),
+                )
+                if attempt.rowcount != 1:
+                    raise sqlite3.IntegrityError("active attempt ledger missing")
+            self._conn.commit()
+            return changed.rowcount == 1
+        except BaseException:
+            self._conn.rollback()
+            raise
 
     def restart(self, job_id: str) -> None:
         with self._conn:
@@ -297,6 +733,145 @@ class JobsRepo:
             job_ids,
         ).fetchone()
         return float(row["total"]), bool(row["unknown"])
+
+
+class GenerationResultsRepo:
+    """Local, bounded S09A replay artifacts committed by an active fence only."""
+
+    MAX_CONTENT_BYTES = 1_048_576
+    MAX_METADATA_BYTES = 65_536
+
+    def __init__(self, conn: sqlite3.Connection):
+        self._conn = conn
+
+    def commit(
+        self,
+        *,
+        job_id: str,
+        lease_owner: str,
+        fencing_token: int,
+        now_s: float,
+        result_content: str,
+        result_metadata: dict[str, object],
+    ) -> bool:
+        if not math.isfinite(now_s) or now_s < 0:
+            raise ValueError("now_s must be a finite non-negative epoch timestamp")
+        content_bytes = result_content.encode("utf-8")
+        if len(content_bytes) > self.MAX_CONTENT_BYTES:
+            raise ValueError("result content exceeds the S09A bound")
+        metadata_json = json.dumps(
+            result_metadata, sort_keys=True, separators=(",", ":"), allow_nan=False
+        )
+        if len(metadata_json.encode("utf-8")) > self.MAX_METADATA_BYTES:
+            raise ValueError("result metadata exceeds the S09A bound")
+        try:
+            self._conn.execute("BEGIN IMMEDIATE")
+            job = self._conn.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
+            if (
+                job is None
+                or job["execution_state"] != "in_flight"
+                or job["lease_owner"] != lease_owner
+                or int(job["fencing_token"]) != fencing_token
+                or float(job["lease_expires_at"]) <= now_s
+            ):
+                self._conn.rollback()
+                return False
+            self._conn.execute(
+                "INSERT INTO generation_results (id, job_id, attempt_number, fencing_token, "
+                "canonical_input_hash, config_hash, model_hash, source_hash, "
+                "retention_owner_kind, retention_owner_id, result_content, "
+                "result_content_hash, metadata_json, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    _uuid(),
+                    job_id,
+                    job["attempt_number"],
+                    fencing_token,
+                    job["canonical_input_hash"],
+                    job["config_hash"],
+                    job["model_hash"],
+                    job["source_hash"],
+                    job["retention_owner_kind"],
+                    job["retention_owner_id"],
+                    result_content,
+                    hashlib.sha256(content_bytes).hexdigest(),
+                    metadata_json,
+                    now_s,
+                ),
+            )
+            changed = self._conn.execute(
+                "UPDATE jobs SET execution_state='succeeded', status='succeeded', "
+                "finished_at=?, effective_model_id=requested_model_id, lease_owner=NULL, "
+                "lease_expires_at=NULL, execution_updated_at=? WHERE id=? "
+                "AND execution_state='in_flight' AND lease_owner=? AND fencing_token=? "
+                "AND lease_expires_at>?",
+                (str(now_s), now_s, job_id, lease_owner, fencing_token, now_s),
+            )
+            if changed.rowcount != 1:
+                self._conn.rollback()
+                return False
+            attempt = self._conn.execute(
+                "UPDATE job_execution_attempts SET state='succeeded', finished_at=?, "
+                "updated_at=? WHERE job_id=? AND state='in_flight' AND lease_owner=? "
+                "AND fencing_token=?",
+                (now_s, now_s, job_id, lease_owner, fencing_token),
+            )
+            if attempt.rowcount != 1:
+                raise sqlite3.IntegrityError("active attempt ledger missing")
+            self._conn.commit()
+            return True
+        except sqlite3.IntegrityError:
+            self._conn.rollback()
+            return False
+        except BaseException:
+            self._conn.rollback()
+            raise
+
+    def get_live_for_job(self, job_id: str) -> sqlite3.Row | None:
+        return self._conn.execute(
+            "SELECT r.* FROM generation_results AS r JOIN jobs AS j ON j.id=r.job_id "
+            "WHERE r.job_id=? AND r.tombstoned_at IS NULL "
+            "AND j.execution_state='succeeded' "
+            "AND r.canonical_input_hash=j.canonical_input_hash "
+            "AND r.config_hash=j.config_hash AND r.model_hash=j.model_hash "
+            "AND r.source_hash=j.source_hash "
+            "AND r.retention_owner_kind=j.retention_owner_kind "
+            "AND r.retention_owner_id=j.retention_owner_id",
+            (job_id,),
+        ).fetchone()
+
+    def purge_owner(self, owner_kind: str, owner_id: str, *, now_s: float) -> int:
+        """Tombstone one retention owner and make every completed job non-replayable."""
+        if not math.isfinite(now_s) or now_s < 0:
+            raise ValueError("now_s must be a finite non-negative epoch timestamp")
+        try:
+            self._conn.execute("BEGIN IMMEDIATE")
+            job_ids = [
+                str(row["job_id"])
+                for row in self._conn.execute(
+                    "SELECT job_id FROM generation_results WHERE retention_owner_kind=? "
+                    "AND retention_owner_id=? AND tombstoned_at IS NULL",
+                    (owner_kind, owner_id),
+                )
+            ]
+            changed = self._conn.execute(
+                "UPDATE generation_results SET result_content=NULL, result_content_hash=NULL, "
+                "metadata_json='{}', tombstoned_at=? WHERE retention_owner_kind=? "
+                "AND retention_owner_id=? AND tombstoned_at IS NULL",
+                (now_s, owner_kind, owner_id),
+            ).rowcount
+            if job_ids:
+                placeholders = ", ".join("?" for _ in job_ids)
+                self._conn.execute(
+                    f"UPDATE jobs SET execution_state='result_purged', execution_updated_at=? "
+                    f"WHERE execution_state='succeeded' AND id IN ({placeholders})",
+                    [now_s, *job_ids],
+                )
+            self._conn.commit()
+            return changed
+        except BaseException:
+            self._conn.rollback()
+            raise
 
 
 class ProofUnitsRepo:

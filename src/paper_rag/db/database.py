@@ -139,8 +139,26 @@ class Database:
             if mig_id in applied:
                 continue
             logger.info("applying migration %s", mig_id)
-            with conn:  # one transaction per migration
-                conn.executescript(sql_file.read_text(encoding="utf-8"))
-                conn.execute("INSERT INTO schema_migrations (id) VALUES (?)", (mig_id,))
+            try:
+                with conn:  # one transaction per migration
+                    conn.executescript(sql_file.read_text(encoding="utf-8"))
+                    # A table rebuild may temporarily disable FK enforcement inside its
+                    # script. Never record it as applied until enforcement is restored and
+                    # every surviving reference has been checked (S09A / ADR-045).
+                    conn.execute("PRAGMA foreign_keys=ON")
+                    if conn.execute("PRAGMA foreign_keys").fetchone()[0] != 1:
+                        raise RuntimeError(f"migration {mig_id} left foreign keys disabled")
+                    violations = conn.execute("PRAGMA foreign_key_check").fetchall()
+                    if violations:
+                        raise RuntimeError(
+                            f"migration {mig_id} introduced foreign-key violations: {violations!r}"
+                        )
+                    conn.execute("INSERT INTO schema_migrations (id) VALUES (?)", (mig_id,))
+            finally:
+                # Also restore the connection after a script failure before handing it back
+                # to a caller for diagnostics/retry.
+                if conn.in_transaction:
+                    conn.rollback()
+                conn.execute("PRAGMA foreign_keys=ON")
             newly.append(mig_id)
         return newly
